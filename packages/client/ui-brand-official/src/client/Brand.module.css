@@ -1,0 +1,35 @@
+/* SoleAPI horizontal logo in the sidebar: the glyph and "Sole" follow the text color, so dark mode inverts them. */
+.glyph {
+  display: block;
+  color: var(--dsw-alias-label-primary);
+}
+
+.name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The wordmark's drawing scale matches the 24px glyph (24 / 417 per unit), and it sits as close as the logo's own gap. */
+.wordmark {
+  display: block;
+  flex: none;
+  width: 67.5px;
+  height: 13.8px;
+  margin-left: -3px;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The edition badge inverts the text and surface colors, as on the SoleAPI site. */
+.edition {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary-inverted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  letter-spacing: 0.06em;
+}

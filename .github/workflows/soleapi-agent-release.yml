@@ -1,0 +1,177 @@
+name: Package and publish soleapi-agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Update channel
+        type: choice
+        options: [nightly, stable]
+        default: nightly
+      targets:
+        description: Targets to package; macOS targets need the signing and notary secrets
+        type: choice
+        options: [win-x64, all]
+        default: win-x64
+      publish:
+        description: Publish the verified installers to GitHub Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soleapi-agent-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'soleapi/agent' || github.event.repository.name == 'soleapi-agent'
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # The macOS entries join the list only when all targets are requested.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          inputs.targets == 'all' && '{"runner":"macos-15","target":"mac-arm64","command":"package:desktop:mac:arm64","output":"artifacts","metadata":"-mac"},{"runner":"macos-15-intel","target":"mac-x64","command":"package:desktop:mac:x64","output":"artifacts","metadata":"-mac"},' || '',
+          '{"runner":"windows-2025","target":"win-x64","command":"package:desktop:win:x64:unsigned","output":"unsigned-artifacts","metadata":""}')) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      SOLEAPI_AGENT_RELEASE_REPOSITORY: ${{ github.repository }}
+      DSH_DESKTOP_UPDATE_CHANNEL: ${{ inputs.channel }}
+      DSH_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: Select an update version
+        shell: pwsh
+        if: runner.os == 'Windows' && inputs.channel == 'nightly'
+        run: |
+          $base = node -p "require('./package.json').version"
+          $prefix = if ($base.Contains('-')) { "$base." } else { "$base-test." }
+          $date = (Get-Date).ToUniversalTime().ToString('yyyyMMdd')
+          "DSH_DESKTOP_BUILD_VERSION=$prefix$date.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV
+      - name: Select an update version
+        shell: bash
+        if: runner.os == 'macOS' && inputs.channel == 'nightly'
+        run: |
+          base="$(node -p "require('./package.json').version")"
+          case "$base" in *-*) prefix="$base." ;; *) prefix="$base-test." ;; esac
+          printf 'DSH_DESKTOP_BUILD_VERSION=%s%s.%s.%s\n' "$prefix" "$(date -u +%Y%m%d)" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - name: Prepare Developer ID and notary credentials
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CERTIFICATE: ${{ secrets.SOLEAPI_AGENT_MAC_CERTIFICATE_BASE64 }}
+          CSC_PASSWORD: ${{ secrets.SOLEAPI_AGENT_MAC_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.SOLEAPI_AGENT_MAC_SIGNING_IDENTITY }}
+          TEAM_ID: ${{ secrets.SOLEAPI_AGENT_MAC_TEAM_ID }}
+          NOTARY_APPLE_ID: ${{ secrets.SOLEAPI_AGENT_NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.SOLEAPI_AGENT_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${CERTIFICATE:?}" "${CSC_PASSWORD:?}" "${SIGNING_IDENTITY:?}" "${TEAM_ID:?}" "${NOTARY_APPLE_ID:?}" "${NOTARY_PASSWORD:?}"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/soleapi-agent.p12"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          settings = {
+              'DSH_DESKTOP_APP_ID': 'com.soleapi.agent',
+              'DSH_DESKTOP_MACOS_SIGNING_IDENTITY': os.environ['SIGNING_IDENTITY'],
+              'DSH_DESKTOP_MACOS_TEAM_ID': os.environ['TEAM_ID'],
+              'CSC_LINK': str(Path(os.environ['RUNNER_TEMP']) / 'soleapi-agent.p12'),
+              'CSC_KEY_PASSWORD': os.environ['CSC_PASSWORD'],
+              'APPLE_ID': os.environ['NOTARY_APPLE_ID'],
+              'APPLE_APP_SPECIFIC_PASSWORD': os.environ['NOTARY_PASSWORD'],
+              'APPLE_TEAM_ID': os.environ['TEAM_ID'],
+          }
+          Path('apps/desktop/.env.macos').write_text(''.join(
+              f'{key}={json.dumps(value)}\n' for key, value in settings.items()
+          ))
+          PY
+      - name: Package macOS installer
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          PACKAGE_COMMAND: ${{ matrix.command }}
+        run: pnpm run "$PACKAGE_COMMAND"
+      - name: Package Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PACKAGE_COMMAND: ${{ matrix.command }}
+        run: pnpm run $env:PACKAGE_COMMAND
+      - name: Archive installer and updater metadata
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: soleapi-agent-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            apps/desktop/.desktop-build/targets/${{ matrix.target }}/${{ matrix.output }}/soleapi-agent-*
+            apps/desktop/.desktop-build/targets/${{ matrix.target }}/${{ matrix.output }}/${{ inputs.channel }}${{ matrix.metadata }}.yml
+      - name: Remove temporary signing credentials
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: rm -f apps/desktop/.env.macos "$RUNNER_TEMP/soleapi-agent.p12"
+
+  release:
+    if: inputs.publish
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
+      RELEASE_COMMIT: ${{ github.sha }}
+      RELEASE_TARGETS: ${{ inputs.targets == 'all' && 'mac-arm64 mac-x64 win-x64' || 'win-x64' }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: installers
+      - name: Publish all platforms
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in $RELEASE_TARGETS; do
+            directory="installers/soleapi-agent-$target"
+            if [[ $target == win-x64 ]]; then
+              metadata="$directory/$RELEASE_CHANNEL.yml"
+              test -n "$(find "$directory" -maxdepth 1 -name '*.exe' -print -quit)"
+            else
+              metadata="$directory/$RELEASE_CHANNEL-mac.yml"
+              test -n "$(find "$directory" -maxdepth 1 -name '*.zip' -print -quit)"
+              test -n "$(find "$directory" -maxdepth 1 -name '*.dmg' -print -quit)"
+            fi
+            test -s "$metadata"
+          done
+          for target in $RELEASE_TARGETS; do
+            tag="agent-$RELEASE_CHANNEL-$target"
+            directory="installers/soleapi-agent-$target"
+            if [[ $target == win-x64 ]]; then
+              metadata="$directory/$RELEASE_CHANNEL.yml"
+            else
+              metadata="$directory/$RELEASE_CHANNEL-mac.yml"
+            fi
+            if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+              flags=(--draft --latest=false)
+              if [[ $RELEASE_CHANNEL == nightly ]]; then flags+=(--prerelease); fi
+              gh release create "$tag" --target "$RELEASE_COMMIT" --title "soleapi-agent $RELEASE_CHANNEL · $target" \
+                --notes "Installer and updater feed for $target." "${flags[@]}"
+            fi
+            gh release upload "$tag" "$directory"/soleapi-agent-* --clobber
+            gh release upload "$tag" "$metadata" --clobber
+            gh release edit "$tag" --draft=false --latest=false
+          done

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SoleAPI モデル",
+    "description": "SoleAPI アカウントで利用できるモデルを表示し、リクエストを SoleAPI に送信します。"
+  }
+}

@@ -1,0 +1,8 @@
+/* Font settings: the expanded rows follow the text font-size row with the
+ * same full-width separators, so the group adds none of its own. When the
+ * group is the last row of its card, its last visible row drops the separator. */
+
+:global([data-slot='settings.general.item']):last-child > .group > :last-child,
+:global([data-slot='settings.general.item']):last-child > .group > :last-child > :last-child {
+  border-bottom: 0;
+}

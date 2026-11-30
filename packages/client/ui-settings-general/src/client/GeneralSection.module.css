@@ -1,0 +1,39 @@
+/* General section: one white card per row group under a small heading.
+ * Feature-contributed rows own their chrome and bottom separators; the card
+ * pads them horizontally and strips the separator of its last row. */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.heading {
+  margin: 0 4px;
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.card {
+  padding: 0 20px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-settings-card-fill);
+  box-shadow: var(--dsw-shadow-sm);
+}
+
+.card > :global([data-slot='settings.general.item']):last-child > :last-child {
+  border-bottom: none;
+}

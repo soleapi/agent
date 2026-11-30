@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SoleAPI-Modelle",
+    "description": "Zeigt die für Ihr SoleAPI-Konto verfügbaren Modelle an und sendet Anfragen an SoleAPI."
+  }
+}

@@ -1,0 +1,134 @@
+.root { flex: 1; min-width: 0; }
+.anchor { width: 100%; }
+
+/* Signed-in entry: avatar, name, and balance on a 52px row; collapsed it is the avatar alone. */
+.trigger {
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  box-sizing: border-box;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.trigger[data-open='true'] { background: var(--dsw-alias-interactive-bg-hover); }
+.trigger[data-collapsed='true'] { width: 44px; min-height: 44px; height: 44px; justify-content: center; gap: 0; padding: 0; }
+@media (hover: hover) {
+  .trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.trigger:focus-visible,
+.more:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.avatar {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  corner-shape: round;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.trigger[data-collapsed='true'] .avatar[data-low='true']::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  corner-shape: round;
+  box-sizing: border-box;
+  border: 2px solid var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.identity { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; line-height: 20px; }
+.balanceLine { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.balance {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+.lowBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.lowBadge::before { content: ''; width: 5px; height: 5px; border-radius: 50%; corner-shape: round; background: currentColor; }
+.chevron { flex: none; color: var(--dsw-alias-label-secondary); }
+
+/* Menu card: identity header above the rows. */
+.list[role='menu'] { min-width: 260px; max-width: 320px; padding: 5px; }
+.list [role='menuitem'] { min-height: 36px; gap: 10px; padding: 8px 10px; border-radius: var(--dsw-radius-sm); font-size: 13.5px; }
+.menuHeader { display: flex; align-items: center; gap: 10px; padding: 9px 10px 11px; min-width: 0; }
+.menuAvatar { flex: none; width: 36px; height: 36px; border-radius: 50%; corner-shape: round; font-size: 15px; color: var(--dsw-alias-label-tertiary); }
+.menuIdentity { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.menuName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.menuContact {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Signed-out entry: a card whose one primary action signs in. */
+.signedOutCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 2px;
+  padding: 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-shadow-sm);
+}
+.signedOutHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.signedOutTitle { font-size: 14px; font-weight: 600; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.signedOutDescription { font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.signInButton { width: 100%; margin-top: 8px; }
+.more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .more:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+}

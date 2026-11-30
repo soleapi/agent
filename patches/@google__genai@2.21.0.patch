@@ -1,0 +1,21 @@
+diff --git a/dist/node/index.mjs b/dist/node/index.mjs
+--- a/dist/node/index.mjs
++++ b/dist/node/index.mjs
+@@ -13874,7 +13874,8 @@
+             const attempt = createAttemptSignal(timeout, abortSignal);
+             let response;
+             try {
+-                response = await fetch(url, Object.assign(Object.assign({}, requestInit), { signal: attempt.signal }));
++                const fetcher = this.clientOptions.fetch ?? fetch;
++                response = await fetcher(url, Object.assign(Object.assign({}, requestInit), { signal: attempt.signal }));
+             }
+             catch (e) {
+                 attempt.dispose();
+@@ -26298,6 +26299,7 @@
+             apiKey: this.apiKey,
+             vertexai: this.vertexai,
+             httpOptions: this.httpOptions,
++            fetch: options.fetch,
+             userAgentExtra: LANGUAGE_LABEL_PREFIX + process.version,
+             uploader: new NodeUploader(),
+             downloader: new NodeDownloader(),

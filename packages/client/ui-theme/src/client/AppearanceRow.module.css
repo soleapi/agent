@@ -1,0 +1,159 @@
+/* Appearance row: title over three option cards (mini window preview, label,
+ * radio mark), pad 16/0 with the row hairline the card strips when last. */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 18px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.optionRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.option {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  font: inherit;
+  text-align: left;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+@media (hover: hover) {
+  .option:hover:not(.selected) {
+    border-color: var(--dsw-alias-border-selected);
+  }
+}
+
+/* Selected: accent outline plus the soft accent ring. */
+.selected {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 0.5px var(--dsw-alias-state-business-primary), 0 0 0 3.5px var(--dsw-alias-state-business-tertiary);
+}
+
+/* Mini window: a sidebar strip beside two text lines and an accent line. */
+.preview {
+  display: flex;
+  height: 64px;
+  overflow: hidden;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-specific-theme-preview-light-fill);
+}
+
+.previewSide {
+  width: 28%;
+  background: var(--dsw-specific-theme-preview-light-side);
+  border-right: 0.5px solid var(--dsw-specific-theme-preview-light-line);
+}
+
+.previewBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+}
+
+.previewLine,
+.previewAccent {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--dsw-specific-theme-preview-light-line);
+}
+
+.previewLine:first-child { width: 60%; }
+.previewLine:nth-child(2) { width: 85%; }
+
+.previewAccent {
+  width: 40%;
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.preview[data-preview='dark'] {
+  background: var(--dsw-specific-theme-preview-dark-fill);
+}
+
+.preview[data-preview='dark'] .previewSide {
+  background: var(--dsw-specific-theme-preview-dark-side);
+  border-right-color: var(--dsw-specific-theme-preview-dark-line);
+}
+
+.preview[data-preview='dark'] .previewLine {
+  background: var(--dsw-specific-theme-preview-dark-line);
+}
+
+/* System: the light window cut diagonally by the dark one. */
+.preview[data-preview='system'] {
+  background: linear-gradient(135deg, var(--dsw-specific-theme-preview-light-fill) 50%, var(--dsw-specific-theme-preview-dark-fill) 50%);
+}
+
+.preview[data-preview='system'] .previewSide {
+  background: transparent;
+  border-right-color: color-mix(in srgb, var(--dsw-specific-theme-preview-light-line) 50%, var(--dsw-specific-theme-preview-dark-line));
+}
+
+.preview[data-preview='system'] .previewLine {
+  background: color-mix(in srgb, var(--dsw-specific-theme-preview-light-line) 50%, var(--dsw-specific-theme-preview-dark-line));
+}
+
+.optionFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optionLabel {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.selected .optionLabel {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+/* Radio mark: hollow ring, filled with an inner dot when selected. */
+.radio {
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--dsw-alias-label-caption);
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.selected .radio {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: radial-gradient(circle, var(--dsw-alias-label-on-color) 0 3px, var(--dsw-alias-state-business-primary) 3.5px);
+}
+
+/* Narrow settings panel: the cards keep one row with a shorter preview. */
+@media (max-width: 767px) {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .preview {
+    height: 44px;
+  }
+}
