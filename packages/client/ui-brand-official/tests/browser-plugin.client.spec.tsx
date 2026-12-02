@@ -23,6 +23,8 @@ const HOLES = [
 async function bench(declare = true) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry).await()
+  // The plugin injects `theme` because the whale reads the `useTheme` standard prop that service's owner publishes.
+  ctx.provide('theme', {} as never)
   const slots = ctx.get('slots') as SlotRegistry
   const declareHoles = () => slots.register({
     name: 'root',
@@ -37,8 +39,8 @@ describe('SoleAPI Agent browser branding', () => {
     expect(hostApply).not.toThrow()
   })
 
-  it('declares only the slot service it uses', () => {
-    expect(inject).toEqual(['slots'])
+  it('declares the slot registry and the theme owner of the useTheme prop', () => {
+    expect(inject).toEqual(['slots', 'theme'])
   })
 
   it('mounts the app brand without the upstream blank-home decoration', async () => {
@@ -86,8 +88,7 @@ describe('SoleAPI Agent browser branding', () => {
 
     const mark = render(<SoleapiMark size={34} />)
     expect(mark.container.querySelector('img')?.getAttribute('width')).toBe('34')
-    mark.rerender(<SoleapiMark size={24} className="hero" />)
+    mark.rerender(<SoleapiMark size={24} />)
     expect(mark.container.querySelector('img')?.getAttribute('width')).toBe('24')
-    expect(mark.container.querySelector('img')?.className).toBe('hero')
   })
 })

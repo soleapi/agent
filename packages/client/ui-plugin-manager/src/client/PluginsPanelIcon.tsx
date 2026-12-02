@@ -1,8 +1,8 @@
 /** The sidebar's plugin entry icons; the sidebar owns the button, label, and selected state around them. */
 
 import type { ReactNode } from 'react'
-import { IconAppsAddOutlineRegular, IconPluginPinwheelOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconAppsAddOutlineRegular, IconPluginPinwheelOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
 /**

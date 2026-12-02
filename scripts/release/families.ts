@@ -373,10 +373,11 @@ class DshFamily extends ReleaseFamily {
   }
 }
 
-/** `vendor/*`: every package keeps its own version line. */
+/** `vendor/*` and `vendor/im/*`: every package keeps its own version line, so every package has its own tag. */
 class VendorFamily extends ReleaseFamily {
   readonly id = 'vendor'
-  readonly patterns = ['vendor/*/package.json'] as const
+  readonly patterns = ['vendor/*/package.json', 'vendor/im/*/package.json'] as const
+  readonly tagPrefix = 'vendor-'
 
   /**
    * Accept independent versions; only reject a version this repository cannot publish.

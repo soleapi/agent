@@ -43,6 +43,12 @@ export interface WebSearchRequest {
    * through a chat model may run the search on this model; other providers ignore it.
    */
   readonly llm?: { readonly provider: string; readonly model: string }
+  /**
+   * Provider route id of the model request this search serves. While no search
+   * provider is configured, the seam selects with it, as `searchReady()` selects
+   * with its argument. Omitted = the search serves no model request.
+   */
+  readonly llmProvider?: string
 }
 
 /**

@@ -13,11 +13,11 @@ const BRAND_ACCENT = '#C3ED0B'
 
 /**
  * Render the app icon at the size the conversation hero requests.
- * @param props - mark presentation; the hero also passes its geometry class.
+ * @param props - mark presentation.
  * @returns app icon.
  */
-export function SoleapiMark({ size, className }: HeroBrandMarkOwnerProps) {
-  return <img src={logo} width={size} height={size} className={className} alt="" />
+export function SoleapiMark({ size }: HeroBrandMarkOwnerProps) {
+  return <img src={logo} width={size} height={size} alt="" />
 }
 
 /**

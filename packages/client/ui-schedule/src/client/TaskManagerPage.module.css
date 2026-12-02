@@ -1675,7 +1675,8 @@
   box-shadow: var(--dsw-shadow-sm);
 }
 
-.list:not(:has(.recommendations)) > .empty {
+.list:not(.listWithRecommendations) > .empty {
+  flex: 1;
   justify-content: center;
   min-height: 280px;
   box-sizing: border-box;

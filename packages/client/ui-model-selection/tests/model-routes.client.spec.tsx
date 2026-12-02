@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import { RemoteError, responsiveHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ComponentProps } from 'react'
@@ -57,7 +57,8 @@ function setup(route?: string, setRoute = vi.fn<SetRoute>(async () => ({ ok: tru
     directory.update((snapshot) => { snapshot.current = selection })
     return { ok: true as const, value: undefined }
   })
-  render(<ModelSelect locked={false} available directory={directory} load={vi.fn()} select={select} setRoute={setRoute}
+  render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()} select={select}
+    setRoute={setRoute}
     resolveText={text => typeof text === 'string' ? text : text.en} t={t} renderSlot={(_name, _owner, options) => options?.fallback ?? null} />)
   fireEvent.click(screen.getByRole('button', { name: /^选择模型/ }))
   return { directory, select, setRoute }
@@ -83,7 +84,8 @@ it('shows the pinned group in the root menu and pins another from its pane', asy
 
 it('offers no group row for a model without groups to choose between', () => {
   const directory = createSnapshotStore({ ...state(), current: { provider: 'soleapi', model: 'minimax' } })
-  render(<ModelSelect locked={false} available directory={directory} load={vi.fn()} select={vi.fn()} setRoute={vi.fn()}
+  render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()} select={vi.fn()}
+    setRoute={vi.fn()}
     resolveText={text => typeof text === 'string' ? text : text.en} t={t} renderSlot={(_name, _owner, options) => options?.fallback ?? null} />)
   fireEvent.click(screen.getByRole('button', { name: /^选择模型/ }))
   expect(screen.queryByRole('menuitem', { name: /^分组/ })).toBeNull()

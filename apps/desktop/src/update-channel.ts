@@ -1,12 +1,12 @@
-/** Resolve the update channel sealed into the installed application manifest. */
+/** Desktop update channel identifier shared across local settings, coordinator, and IPC. */
 import type { DesktopUpdatePreferences } from './settings-file.ts'
 
-/** Installer-owned channel, independent of release version and upload environment. */
+/** Update channel identifier (`stable` or `nightly`). */
 export type DesktopUpdateChannel = DesktopUpdatePreferences['channel']
 
 /**
- * Read the packaged channel; older manifests retain their existing nightly behavior.
- * @param manifest Parsed application manifest.
+ * Read the channel the installer build sealed into the application manifest; older manifests keep nightly.
+ * @param manifest - Parsed application manifest.
  * @returns Validated channel. Invalid explicit values reject instead of changing feeds.
  */
 export function desktopUpdateChannel(manifest: unknown): DesktopUpdateChannel {

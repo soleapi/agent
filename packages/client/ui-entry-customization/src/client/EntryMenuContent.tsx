@@ -1,8 +1,8 @@
 /** Folded Conversation Views, the plugin center while reachable, and creation; the left sidebar shows creation inline. */
 import {
   IconAppsAddOutlineRegular, IconCheckOutlineRegular, IconPlusOutlineRegular, MenuItemButton,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import css from './EntryMenu.module.css'

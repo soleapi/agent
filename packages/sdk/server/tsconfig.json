@@ -55,6 +55,15 @@
     },
     {
       "path": "../../interaction/permission-presets"
+    },
+    {
+      "path": "../../util/time"
+    },
+    {
+      "path": "../../mcp/mcp-manager"
+    },
+    {
+      "path": "../../util/timeout"
     }
   ]
 }

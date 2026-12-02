@@ -61,6 +61,7 @@ export class CommandChipNode extends DecoratorNode<JSX.Element> {
     return {
       ...super.exportJSON(),
       type: 'command-chip',
+      // oxlint-disable-next-line typescript/no-deprecated -- lexical 0.53 still requires the legacy field in serialized nodes.
       version: 1,
       text: this.getTextContent(),
     }

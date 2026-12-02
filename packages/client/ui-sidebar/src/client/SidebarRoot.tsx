@@ -18,15 +18,15 @@
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentType, PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
   FishLogo, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, ShortcutKeys, Toast,
   Tooltip, useModalLayer, writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   SidebarActionRowProps, SidebarPanelMetadata, SidebarRootComponentProps, SidebarRootInjected, SidebarSectionHookContext,
   SidebarSectionOwnerProps,
@@ -57,6 +57,7 @@ type PanelRowProps =
 /** Each panel row subscribes only to its own selection state. */
 function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderFactorySlot }: PanelRowProps) {
   const active = usePanelInfo(info => info.activePanelId === id)
+  const trailing = useId()
   return (
     <div className={clsx(css.panelEntry, wide && css.panelEntryWide, active && css.panelEntryActive)}>
       <Tooltip label={label} delayMs={500} disabled={wide}>
@@ -64,6 +65,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderFactorySlo
           type="button"
           className={css.panelRow}
           aria-label={label}
+          aria-describedby={trailing}
           aria-current={active ? 'page' : undefined}
           onClick={() => { selectPanel(id) }}
         >
@@ -75,6 +77,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderFactorySlo
               {label}
             </span>
           )}
+          <span id={trailing} className={css.panelTrailing}>{renderFactorySlot('sidebar.panel.trailing', { id, wide, active })}</span>
         </button>
       </Tooltip>
     </div>
@@ -113,6 +116,7 @@ export function SidebarRoot({
   collapsed,
   width,
   drawer,
+  animating,
   startSession,
   toggleSidebar,
   selectPanel,
@@ -244,6 +248,7 @@ export function SidebarRoot({
         !drawer && collapsed && wide && css.fading, !pointerInside && css.quietBars,
       )}
       style={wide ? { width: !drawer && collapsed ? lastWideWidth.current : width } : undefined}
+      data-sidebar-animating={animating || undefined}
       onPointerEnter={trackPointer}
       onPointerMove={trackPointer}
       onPointerLeave={() => { setPointerInside(false) }}

@@ -5,8 +5,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SoleapiGlyph, SoleapiMark, SoleapiName } from './Brand.tsx'
 
-/** Required service: the UI slot registry. */
-export const inject = ['slots']
+/** Required services: the UI slot registry, and `theme`, whose owner publishes the `useTheme` prop the whale reads. */
+export const inject = ['slots', 'theme']
 
 /** Register the app icon and product name wherever the shell asks for the brand. @param ctx - Client root context. */
 export function apply(ctx: ClientContext): void {

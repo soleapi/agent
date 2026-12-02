@@ -102,6 +102,7 @@ export class ReferenceChipNode extends DecoratorNode<JSX.Element> {
     return {
       ...super.exportJSON(),
       type: 'reference-chip',
+      // oxlint-disable-next-line typescript/no-deprecated -- lexical 0.53 still requires the legacy field in serialized nodes.
       version: 1,
       source: this.__source,
       ref: this.__ref,

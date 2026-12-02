@@ -8,7 +8,7 @@
  * the page declares.
  */
 
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import type { PluginInstallFailureKind } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   Button, IconCheckCircleFillRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineMedium,
@@ -18,11 +18,13 @@ import {
   PluginArtworkDefault, PluginArtworkLoop, PluginArtworkSearch, PluginArtworkSubagent, PluginArtworkTerminal,
   SegmentedControl, SegmentedTabs, type SegmentedTab, StateDot, Switch, Tag, TerminalBlock, Toast, Tooltip,
   type IconProps, type StateDotState, type TerminalBlockLabels,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ClientEntryState } from '@deepseek-ai/dsh-client-modules/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
-import { EXTENSION_BUNDLES, HIDDEN_BUNDLES, MORE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
+import type {
+  InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore,
+} from '@deepseek-ai/dsh-client-ui-slots/client'
+import { DESKTOP_ONLY_BUNDLES, EXTENSION_BUNDLES, HIDDEN_BUNDLES, MORE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { localizedValues, TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { createNavigationStore } from './navigation-store.ts'
 import type { PluginHeaderLayoutFace } from './header-scroll.ts'
@@ -37,8 +39,10 @@ import { managementText, noticeText, packageText, restartText, rowText, type Tra
 import type { PluginPackageRef, PluginRowRef, PluginsSubject, PluginTabSubpage } from './slot-contract.ts'
 import type { ConfigPageForm } from './slot-contract.ts'
 import { UpdateDialog, VersionSection } from './versions.tsx'
+import { BuildApproval } from './BuildApproval.tsx'
 import { BundleDetailSection } from './BundleDetailSection.tsx'
 import { ClientSyncNotice } from './ClientSyncNotice.tsx'
+import { FailureNotice } from './FailureNotice.tsx'
 import css from './PluginManagerPage.module.css'
 
 /** Full component props assembled by the main slot renderer. */
@@ -1143,14 +1147,11 @@ function inputProblemSentence(problem: InstallInputError, t: Translate): string 
 function failureText(failure: InstallState['failure'], t: Translate): string {
   if (failure === null) return t('installFailureGeneric')
   // A compatibility refusal is the package's own answer, whatever pnpm's exit classified the run as.
-  if (failure.code === 'incompatible-version') {
-    const incompatible = failure.incompatible === undefined ? {} : { incompatible: failure.incompatible }
-    return managementText({ code: failure.code, installing: true, ...incompatible }, t)
-  }
+  if (failure.error?.code === 'incompatible-version') return managementText({ ...failure.error, installing: true }, t)
   // Blocked scripts the Host could not name leave the person to allow them in the profile's pnpm settings by hand.
   if (failure.kind === 'build-blocked' && !failure.pendingBuilds?.length) return t('installFailureBuildBlockedManual')
   if (failure.kind !== undefined) return t(FAILURE_KIND_KEYS[failure.kind])
-  if (failure.code !== undefined) return managementText({ code: failure.code, diagnostic: failure.reason }, t)
+  if (failure.error !== undefined) return managementText(failure.error, t)
   if (failure.reason !== '') return failure.reason
   // An enabled install that failed applying the bundle names that step, never the install command it already finished.
   return failure.stage === 'enable' && failure.enabled === true ? t('installFailedEnabling') : t('installFailureGeneric')
@@ -1228,7 +1229,6 @@ function InstallDialog({
 }): ReactNode {
   const errorId = useId()
   const guideId = useId()
-  const approvalId = useId()
   const [guideOpen, setGuideOpen] = useState(false)
   const { phase } = install
   const specComposition = useInstallComposition(install.open && phase === 'idle')
@@ -1414,7 +1414,7 @@ function InstallDialog({
             {phase === 'done' && subject?.bundled ? <p className={css.wizardSub}>{t('installBundledDescription')}</p> : null}
             {phase === 'failed' ? <p className={css.wizardSub}>{failureText(install.failure, t)}</p> : null}
             {phase === 'failed' && failure?.stage === 'enable' && failure.enabled === true
-              && (failure.code !== undefined || failure.reason !== '')
+              && (failure.error !== undefined || failure.reason !== '')
               ? <p className={css.wizardSub}>{t('installFailedEnabling')}</p>
               : null}
             {uncertaintyText === null ? null : <p className={css.wizardSub} role="alert">{uncertaintyText}</p>}
@@ -1424,18 +1424,7 @@ function InstallDialog({
             ? null
             : <SubjectCard subject={phase === 'done' && install.installedVersion !== null ? { ...subject, version: install.installedVersion } : subject} confirmed={install.confirmed} t={t} />}
           {approvable
-            ? (
-              <section className={css.approval} role="group" aria-labelledby={approvalId} data-install-approval>
-                <h3 id={approvalId} className={css.approvalTitle}>{t('installApprovalTitle')}</h3>
-                <p className={css.approvalText}>{t('installApprovalDescription')}</p>
-                <ul className={css.approvalList}>
-                  {pendingBuilds.map(name => <li key={name}><code>{name}</code></li>)}
-                </ul>
-                <p className={css.approvalText}>{t('installApprovalConsequence')}</p>
-                <p className={css.approvalCaution}>{t('installApprovalCaution')}</p>
-                <Button variant="primary" className={css.wide} onClick={onApproveBuilds}>{t('installApproveAndRetry')}</Button>
-              </section>
-            )
+            ? <BuildApproval names={pendingBuilds} t={t} onApprove={onApproveBuilds} />
             : null}
           {phase === 'done' && install.installed === null
             ? <p className={css.result} role="status">{t('installDoneNothing')}</p>
@@ -1579,9 +1568,9 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
   }, [highlight, clearHighlight])
   const noticeLine = state.notice === null || state.notice.kind === 'refresh-failed' ? null : noticeText(state.notice, t)
 
-  // The page omits profile bundles and persistent terminals. Other installed or offered bundles and
-  // unreadable selections remain manageable.
+  const desktop = 'dshDesktop' in globalThis
   const listed = state.packages.filter(pkg => !HIDDEN_BUNDLES.has(pkg.name)
+    && (desktop || !DESKTOP_ONLY_BUNDLES.has(pkg.name))
     && (pkg.listedByDefault !== false || pkg.enabled || pkg.installed || rowsRunning(pkg))
     && (pkg.installed || pkg.official || pkg.error !== undefined))
   const mine = listed.filter(pkg => !pkg.official)
@@ -1743,12 +1732,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
           )}
         {!showsCards && state.status === 'error' && !refreshing
           ? (
-            <div className={css.failure}>
-              <p className={css.statusWithDot} role="alert">
-                <StateDot state="error" />{t(state.refreshStatus === 'failed' ? 'refreshError' : 'error')}
-              </p>
-              <Button variant="outline" size="sm" onClick={props.refresh}>{t('retry')}</Button>
-            </div>
+            <FailureNotice message={t(state.refreshStatus === 'failed' ? 'refreshError' : 'error')} retryLabel={t('retry')} onRetry={props.refresh} />
           )
           : null}
         {loaded && openPkg !== undefined && openRow !== undefined
@@ -1854,6 +1838,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
           onRun={props.runUpdate}
           onClose={props.closeUpdate}
           onToggleOutput={props.toggleUpdateOutput}
+          onApproveBuilds={props.approveUpdateBuildsAndRetry}
         />
       )}
       <InstallDialog
@@ -1908,6 +1893,23 @@ export function PluginCenterPage(props: PluginCenterPageProps): ReactNode {
   const [subpage, setSubpage] = useState<PluginTabSubpage | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const onSubpage = subpage !== null
+  // A page a tab draws itself through `openPage`: it shows only while the tab that opened it stays selected.
+  const [tabPage, setTabPage] = useState<{ readonly tab: string; readonly page: string } | undefined>(undefined)
+  const page = tabPage !== undefined && tabPage.tab === tab ? tabPage.page : undefined
+  const tabLabel = tabs.find(item => item.id === tab)?.label ?? ''
+  const closePage = useCallback((): void => {
+    setTabPage(undefined)
+    setSubpage(null)
+  }, [])
+  const openPage = useCallback((key: string): void => {
+    if (tab === undefined) return
+    setTabPage({ tab, page: key })
+    setSubpage({ title: tabLabel, onBack: closePage })
+  }, [tab, tabLabel, closePage])
+  // Leaving the tab closes the page it opened, crumb included.
+  useEffect(() => {
+    if (tabPage !== undefined && tabPage.tab !== tab) closePage()
+  }, [tabPage, tab, closePage])
   useEffect(() => {
     if (bodyRef.current !== null) bodyRef.current.scrollTop = 0
   }, [onSubpage])
@@ -1959,6 +1961,9 @@ export function PluginCenterPage(props: PluginCenterPageProps): ReactNode {
               update: props.openTabUpdate,
               openPackage: props.openInstalledPackage,
               setSubpage,
+              page,
+              openPage,
+              closePage,
             }, { only: tab })}
           </div>
         )}
@@ -1971,6 +1976,7 @@ export function PluginCenterPage(props: PluginCenterPageProps): ReactNode {
           onRun={props.runUpdate}
           onClose={props.closeUpdate}
           onToggleOutput={props.toggleUpdateOutput}
+          onApproveBuilds={props.approveUpdateBuildsAndRetry}
         />
       )}
       <InstallDialog

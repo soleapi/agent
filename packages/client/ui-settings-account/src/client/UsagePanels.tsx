@@ -1,7 +1,7 @@
 /** Wallet, activity, usage, and top-model panels of the account page; each renders from one usage report. */
 import { useMemo, useState } from 'react'
 import { Big } from 'big.js'
-import { IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { AccountLinks, SoleapiUsage, SoleapiUsagePeriod } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { AccountKey } from './locales.ts'
 import { formatBalance } from './formatBalance.ts'

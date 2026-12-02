@@ -63,6 +63,12 @@ it('withdraws every account surface and the account stream on revocation, and re
         return () => { registered.set(entry.name, registered.get(entry.name)! - 1) }
       },
     },
+    reflect: {
+      provide: (name: string) => {
+        registered.set(name, (registered.get(name) ?? 0) + 1)
+        return () => { registered.set(name, registered.get(name)! - 1) }
+      },
+    },
     remoteAccess: {
       whenAccess: (action: string, install: () => AccessEffect) => {
         guards.push({ action, install, installed: undefined })
@@ -140,6 +146,12 @@ it('drops reads a revoked grant started, and the next grant shows no account sec
         if (entry.name === 'settings.launcher') operations = entry.inject?.()
         registered.set(entry.name, (registered.get(entry.name) ?? 0) + 1)
         return () => { registered.set(entry.name, registered.get(entry.name)! - 1) }
+      },
+    },
+    reflect: {
+      provide: (name: string) => {
+        registered.set(name, (registered.get(name) ?? 0) + 1)
+        return () => { registered.set(name, registered.get(name)! - 1) }
       },
     },
     remoteAccess: {
@@ -232,6 +244,12 @@ function revocationHarness(scripts: StreamScript[]) {
         if (entry.name === 'settings.launcher') operations = entry.inject?.()
         registered.set(entry.name, (registered.get(entry.name) ?? 0) + 1)
         return () => { registered.set(entry.name, registered.get(entry.name)! - 1) }
+      },
+    },
+    reflect: {
+      provide: (name: string) => {
+        registered.set(name, (registered.get(name) ?? 0) + 1)
+        return () => { registered.set(name, registered.get(name)! - 1) }
       },
     },
     remoteAccess: {
