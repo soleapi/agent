@@ -3,13 +3,16 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Welcome } from '../src/client/WelcomePage.tsx'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveDesktopLocale } from '../src/locale.ts'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { WelcomeSaveResult, WelcomeNotice } from '../src/welcome-api.ts'
 
 const html = readFileSync(join(import.meta.dirname, '../renderer/welcome.html'), 'utf8')
 afterEach(cleanup)
+// jsdom has no 2D canvas; the background then keeps only its CSS gradient (ascii-field-canvas covers drawing).
+beforeEach(() => { vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null) })
+afterEach(() => { vi.restoreAllMocks() })
 
 function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined)) {
   cleanup()
@@ -235,4 +238,33 @@ it('cancels the current browser sign-in and returns to the entry page', async ()
   await act(async () => { fireEvent.click(view.button('#auth-cancel')) })
   expect(view.api.cancelSignIn).toHaveBeenCalledExactlyOnceWith(id)
   expect(view.document.activeElement).toBe(view.button('#sign-in'))
+})
+
+it.each(['zh-CN', 'en'])('frames the %s entry with the dictionary tagline and browser hint', (language) => {
+  const view = mount(language)
+  expect(view.document.querySelector('.tagline-description')!.textContent).toBe(view.api.messages.welcomeDescription)
+  expect(view.document.querySelector('.action-hint')!.textContent).toBe(view.api.messages.welcomeSignInHint)
+})
+
+it('switches the decorative background and logo badge with the sign-in phase', () => {
+  const view = mount()
+  const field = () => view.document.querySelector<HTMLElement>('.ascii-field')!
+  const mark = () => view.document.querySelector<HTMLElement>('.brand-mark')!
+  expect(field().getAttribute('aria-hidden')).toBe('true')
+  expect([field().dataset.pattern, field().dataset.palette, mark().dataset.status]).toEqual(['ribbon', 'sapphire', 'idle'])
+  expect(view.document.querySelector('.brand-badge')).toBeNull()
+  expect(field().textContent).toBe('0x53S0x6Fo0x6Cl0x65e0x41A0x50P0x49I')
+  const receive = (phase: 'waiting-browser' | 'expired') => {
+    act(() => {
+      view.api.onAccountState.mock.calls[0]![0]({ status: 'signed-out', links: { consoleUrl: '', usageUrl: '', walletUrl: '', topUpUrl: '' },
+        attempt: { id: phase as NonNullable<AccountView['attempt']>['id'], phase, authorizeUrl: 'https://example.test/login' } })
+    })
+  }
+  receive('waiting-browser')
+  expect([field().dataset.pattern, field().dataset.palette, mark().dataset.status]).toEqual(['vortex', 'sapphire', 'busy'])
+  expect(view.document.querySelector('.brand-badge svg')).toBeNull()
+  receive('expired')
+  expect([field().dataset.pattern, field().dataset.palette, mark().dataset.status]).toEqual(['planet', 'ember', 'failed'])
+  expect(view.document.querySelector('.brand-badge svg')).not.toBeNull()
+  expect(view.document.querySelector('img')!.getAttribute('src')).toBe('assets/welcome-brand.svg')
 })
