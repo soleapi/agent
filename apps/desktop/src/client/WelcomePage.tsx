@@ -4,6 +4,7 @@ import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.ts
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { WelcomeApi } from '../welcome-api.ts'
+import { AsciiField } from './AsciiField.tsx'
 
 type Page = 'entry' | 'account'
 
@@ -117,14 +118,25 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     : waiting ? m.welcomeAuthWaiting : phase === 'expired' ? m.welcomeAuthExpired
       : phase === 'failed' ? m.welcomeAuthFailed : m.welcomeAuthExchanging
   const heading = page === 'entry' ? 'welcome-heading' : 'auth-status'
+  const status = page === 'entry' ? 'idle' : failed ? 'failed' : 'busy'
+  const brandWord = m.welcomeBrand.split(' ')[0] ?? m.welcomeBrand
 
   return <>
     {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    <AsciiField pattern={status === 'idle' ? 'ribbon' : status === 'busy' ? 'vortex' : 'planet'}
+      palette={status === 'failed' ? 'ember' : 'sapphire'} word={brandWord} />
     <div className="titlebar" aria-hidden="true" />
     <main className="welcome" aria-labelledby={heading}>
-      <img className="brand" src="assets/welcome-brand.svg" alt={m.welcomeBrand} width="96" height="96" />
+      <div className="brand-mark" data-status={status}>
+        <img className="brand" src="assets/welcome-brand.svg" alt={m.welcomeBrand} width="104" height="104" />
+        {status !== 'idle' && <span className="brand-badge" aria-hidden="true">
+          {status === 'failed' && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>}
+        </span>}
+      </div>
       <div id="tagline" className="tagline" hidden={page !== 'entry'}>
         <h1 id="welcome-heading"><span>{m.welcomeTaglineBefore}</span><em>{m.welcomeTaglineBrand}</em><span>{m.welcomeTaglineAfter}</span></h1>
+        <p className="tagline-description">{m.welcomeDescription}</p>
       </div>
       <section id="auth-page" className={`key-heading ${waiting ? 'auth-waiting' : phase === 'expired' ? 'auth-expired' : ''}`}
         hidden={page !== 'account'} aria-live="polite">
@@ -145,6 +157,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
       </div>
       <div id="entry-actions" className="actions" hidden={page !== 'entry'}>
         <button ref={signInButton} id="sign-in" className="primary" type="button" onClick={() => { void start() }}>{m.welcomeSignIn}</button>
+        <p className="action-hint">{m.welcomeSignInHint}</p>
       </div>
     </main>
   </>
