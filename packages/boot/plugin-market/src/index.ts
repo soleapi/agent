@@ -1,7 +1,7 @@
 /** Host reader of configured plugin market indexes for the Discover page and the `plugin_market` tool. */
 
 import { isAbsolute, join, resolve } from 'node:path'
-import type { Context, Volatile } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import semver from 'semver'
 import { evaluatePluginCompatibility, getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
@@ -9,7 +9,7 @@ import { marketInstallTarget, type MarketIndex, type MarketPlugin, type MarketVe
 import { parseGitMarketIndexSource } from '@deepseek-ai/dsh-plugin-market-index/source'
 import type { BundleInfo } from '@deepseek-ai/dsh-plugin-manager/types'
 // Also declares the `pluginManager` service this one reads bundles from.
-import { pinnedGitOrigin } from '@deepseek-ai/dsh-plugin-manager'
+import type {} from '@deepseek-ai/dsh-plugin-manager'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -23,9 +23,7 @@ import { normalizeIndexUrl } from './index-url.ts'
 import { RepositoryCache } from './repository-cache.ts'
 import { parseIndexInWorker } from './parse-thread.ts'
 import { MarketSearch } from './search.ts'
-// Type-only: `settings.update`, the Loader's `loader/volatile-update` event, and the `connection` Fetch routes.
-import type {} from '@deepseek-ai/dsh-settings'
-import type {} from '@deepseek-ai/cordis-plugin-loader'
+// Type-only: the `connection` Fetch routes.
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {
   MarketCompatibility, MarketIndexSummary, MarketInstallation, MarketListingEntry, MarketListingVersion, MarketQuery, MarketSearchResult,
@@ -44,9 +42,10 @@ declare module '@deepseek-ai/cordis' {
 
 /** Index sources and fetch limits. */
 export interface Config {
-  /** Index URLs in display order; Settings and `setIndexes` write this field without remounting the service. */
-  indexes: Volatile<string[]>
-  /** Index URLs the deployment lists before `indexes`; `setIndexes` neither writes nor removes them. */
+  /**
+   * Index URLs in display order. Only the deployment lists sources: people cannot add one, because plugins install
+   * only from SoleAPI, which a third-party index cannot extend.
+   */
   fixedIndexes: string[]
   /** Deadline for an HTTP index or detail file request, including its body. */
   fetchTimeoutMs: number
@@ -119,7 +118,6 @@ export default class PluginMarket extends TypertRemoteService {
   static inject = ['pluginManager']
 
   static Config = z.object({
-    indexes: z.array(z.string().pattern(/^(?:https?|git\+(?:https|ssh)):\/\/\S+$/u)).default([]).volatile(),
     fixedIndexes: z.array(z.string().pattern(/^(?:https?|git\+(?:https|ssh)):\/\/\S+$/u)).default([]),
     fetchTimeoutMs: z.natural().min(1).max(MAX_TIMER_DELAY_MS).default(15000),
     maxBytes: z.natural().min(1).default(128 * 1024 * 1024),
@@ -139,13 +137,11 @@ export default class PluginMarket extends TypertRemoteService {
   private readonly cache = new Map<string, CachedIndex>()
   private readonly pending = new Map<string, Promise<IndexDocument>>()
   private readonly errors = new Map<string, string>()
-  private readonly entryId: string | undefined
   private readonly repositories: RepositoryCache
   private readonly details: DetailReader
 
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'pluginMarket')
-    this.entryId = ctx.fiber.entry?.options.id
     const profile = ctx.get('profileContext')
     const cacheDir = profile === undefined
       ? config.detailCacheDir
@@ -168,16 +164,6 @@ export default class PluginMarket extends TypertRemoteService {
         path: DETAIL_FILE_PATH, methods: ['GET'], requestBody: 'buffered', fetch: request => this.serveDetailFile(request),
       }), `plugin-market: ${DETAIL_FILE_PATH}`)
     })
-    ctx.on('loader/volatile-update', () => {
-      const configured = new Set(this.sources().flatMap(source => source.error === undefined ? [source.url] : []))
-      for (const url of [...this.cache.keys(), ...this.errors.keys()]) {
-        if (!configured.has(url)) {
-          this.cache.delete(url)
-          this.errors.delete(url)
-        }
-      }
-      ctx.emit('plugin-market/changed')
-    })
     ctx.effect(() => async () => {
       this.lifetime.abort(new Error('Plugin market disposed'))
       await Promise.allSettled([...this.pending.values(), this.repositories.settled()])
@@ -190,47 +176,15 @@ export default class PluginMarket extends TypertRemoteService {
    */
   @Remote
   listIndexes(): MarketIndexSummary[] {
-    return this.sources().map(({ url, error: invalid, fixed }) => {
+    return this.sources().map(({ url, error: invalid }) => {
       const index = this.cache.get(url)?.document.index
       const error = invalid ?? this.errors.get(url)
       return {
         url,
-        ...fixed ? { fixed } : {},
         ...index === undefined ? {} : { title: index.title, ...index.description === undefined ? {} : { description: index.description } },
         ...error === undefined ? {} : { error },
       }
     })
-  }
-
-  /**
-   * Replace the configured index sources through Settings, without remounting this service.
-   * `plugin-market/changed` announces the committed list. A URL already configured is kept as written, so a client can
-   * add or remove sources beside one that `listIndexes` reports as unusable. Fixed sources stay listed first and are
-   * not part of `urls`.
-   * @param urls - index URLs in display order, without the fixed sources.
-   * @throws {RemoteError} `plugin-market/invalid-index-url` for an invalid new URL, a repeated URL, or a fixed source's URL;
-   * `plugin-market/settings-unavailable` without Settings or a profile entry.
-   */
-  @Remote
-  async setIndexes(urls: string[]): Promise<void> {
-    const configured = new Set(this.config.indexes.get())
-    const normalized = urls.map(url => configured.has(url) ? url : normalizeIndexUrl(url))
-    // A kept URL compares by its canonical form when it has one, so a new spelling of it counts as a repeat.
-    const key = (url: string): string => URL.canParse(url) ? new URL(url).href : url
-    const fixed = new Set(this.config.fixedIndexes.map(key))
-    const keys = normalized.map(key)
-    const repeated = normalized.find((_url, position) => {
-      const at = keys[position] as string
-      return fixed.has(at) || keys.indexOf(at) !== position
-    })
-    if (repeated !== undefined) {
-      throw new RemoteError('plugin-market/invalid-index-url', `Index source listed twice: ${repeated}`, { url: repeated, reason: 'duplicate' })
-    }
-    const settings = this.ctx.get('settings')
-    if (settings === undefined || this.entryId === undefined) {
-      throw new RemoteError('plugin-market/settings-unavailable', 'Index sources require the settings service and a profile entry', {})
-    }
-    await settings.update(this.entryId, { indexes: normalized })
   }
 
   /**
@@ -411,23 +365,18 @@ export default class PluginMarket extends TypertRemoteService {
    * write a noncanonical address, so every use validates it. An unusable source is listed with its error
    * and never fetched, and a repeated URL counts once.
    */
-  private sources(): { readonly url: string; readonly error?: string; readonly fixed: boolean }[] {
+  private sources(): { readonly url: string; readonly error?: string }[] {
     const seen = new Set<string>()
-    const fixed = new Set(this.config.fixedIndexes)
-    return [...this.config.fixedIndexes, ...this.config.indexes.get()].flatMap((url) => {
+    return this.config.fixedIndexes.flatMap((url) => {
       if (seen.has(url)) return []
       seen.add(url)
-      const source = { url, fixed: fixed.has(url) }
+      const source = { url }
       try {
         return normalizeIndexUrl(url) === url ? [source] : [{ ...source, error: `Index URL is not in canonical form; use ${normalizeIndexUrl(url)}` }]
       } catch (error) {
         return [{ ...source, error: messageOf(error) }]
       }
     })
-  }
-
-  private configured(url: string): boolean {
-    return this.sources().some(source => source.url === url && source.error === undefined)
   }
 
   private fetchShared(url: string): Promise<IndexDocument> {
@@ -437,13 +386,11 @@ export default class PluginMarket extends TypertRemoteService {
         // Distinct per URL even when two fetches finish within one millisecond.
         const fetchedAt = Math.max(Date.now(), (this.cache.get(url)?.document.fetchedAt ?? 0) + 1)
         const document = { index, fetchedAt, search: new MarketSearch(index) }
-        if (this.configured(url)) {
-          this.cache.set(url, { document, expiresAt: Date.now() + this.config.cacheTtlMs })
-          this.errors.delete(url)
-        }
+        this.cache.set(url, { document, expiresAt: Date.now() + this.config.cacheTtlMs })
+        this.errors.delete(url)
         return document
       }, (error: unknown) => {
-        if (this.configured(url)) this.errors.set(url, messageOf(error))
+        this.errors.set(url, messageOf(error))
         throw error
       }).finally(() => { this.pending.delete(url) })
       this.pending.set(url, pending)
@@ -537,13 +484,11 @@ function listingOf(
   plugin: MarketPlugin, bundles: readonly BundleInfo[], exemptions: Readonly<Record<string, readonly string[]>>, runtimeVersion: string,
 ): MarketListingEntry {
   const bundle = bundles.find(candidate => candidate.name === plugin.name)
-  // A Git copy updates only to another commit of the repository directory it came from.
-  const origin = bundle?.update === 'git' && bundle.source !== undefined ? pinnedGitOrigin(bundle.source) : undefined
-  const installedVersion = bundle?.version
+  // `pluginManager` updates a copy installed from a registry under its own name to a newer published version.
+  const installedVersion = bundle?.update === 'registry' ? bundle.version : undefined
   const versions = plugin.versions.map((version): MarketListingVersion => {
     const install = marketInstallTarget(plugin.name, version)
-    const update = origin !== undefined && installedVersion !== undefined && semver.gt(version.version, installedVersion)
-      && pinnedGitOrigin(install.spec) === origin
+    const update = installedVersion !== undefined && version.source.type === 'npm' && semver.gt(version.version, installedVersion)
     return { ...version, install, compatibility: compatibilityOf(plugin.name, version, exemptions, runtimeVersion), update }
   })
   const compatible = versions.filter(version => version.compatibility.compatible)

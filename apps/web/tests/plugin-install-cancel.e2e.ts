@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, type Locator, type Page, type Route } from 'playwright'
 import { expect, it } from 'vitest'
 import { launchWebScaffold, captureStableAria, compareOrRefreshGolden, webSnapshotMode, watchConsole, type WebScaffold } from './scaffold.ts'
-import { ZH_BROWSER_LOCALE } from './support.ts'
+import { ZH_BROWSER_LOCALE, stubbedPluginInstallOverlay } from './support.ts'
 
 async function invalidInputStyles(page: Page, input: Locator) {
   const styles = []
@@ -60,7 +60,7 @@ async function invalidInputStyles(page: Page, input: Locator) {
 it('cancels installation, retries and highlights the enabled plugin at 40% alpha, and recovers unknown results', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-install-cancel-'))
   const overlay = join(scratch, 'cordis.patch.yml')
-  await writeFile(overlay, `- id: plugin-manager\n  config: ${JSON.stringify({ pnpmCommand: process.execPath })}\n`)
+  await writeFile(overlay, stubbedPluginInstallOverlay({ 'slow-package': '1.0.0', 'recovered-package': '1.0.0', 'another-package': '1.0.0' }))
   let scaffold: WebScaffold | undefined
   try {
     scaffold = await launchWebScaffold({ profile: { packages: [] }, extraOverlayPath: overlay })
@@ -109,34 +109,19 @@ it('cancels installation, retries and highlights the enabled plugin at 40% alpha
       await page.goto(scaffold.authenticatedUrl)
       await page.waitForSelector('[class*="frame"]')
       if (await page.getByRole('dialog', { name: '设置' }).count() > 0) await page.keyboard.press('Escape')
-      await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
+      await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '已安装插件', exact: true }).click()
       const panel = page.locator('[data-plugin-panel]')
       await panel.getByRole('button', { name: '添加插件', exact: true }).click()
       // The dialog is named after its current screen, so it is found by role alone.
       const dialog = page.getByRole('dialog')
-      await dialog.getByRole('textbox').fill('slow-package')
-      await dialog.getByRole('button', { name: /^安装源/ }).click()
-      const registryMenu = page.locator('[data-install-registry]')
-      const customAddress = registryMenu.getByRole('textbox', { name: '自定义地址', exact: true })
-      await customAddress.fill('invalid-registry')
-      await page.keyboard.press('Escape')
-      await registryMenu.waitFor({ state: 'hidden' })
-      await dialog.getByRole('button', { name: '安装', exact: true }).click()
-      await customAddress.waitFor({ state: 'visible' })
-      await expect.poll(() => customAddress.evaluate(element => document.activeElement === element)).toBe(true)
-      expect(await customAddress.getAttribute('aria-invalid')).toBe('true')
-      const registryStyles = await invalidInputStyles(page, customAddress)
-      const invalidRegistryAria = await captureStableAria(page, '[data-install-registry] > [data-checked="true"]', scaffold.workspaceCwd)
-      await registryMenu.getByRole('radio').first().check()
-      await page.keyboard.press('Escape')
-      await registryMenu.waitFor({ state: 'hidden' })
-      const packageName = dialog.getByRole('textbox', { name: '包名或地址', exact: true })
+      const packageName = dialog.getByRole('textbox', { name: '插件包名', exact: true })
+      // Only a package name installs: a local path is refused before anything asks SoleAPI or runs pnpm.
       await packageName.fill('./relative')
       await packageName.press('Enter')
       await expect.poll(() => packageName.getAttribute('aria-invalid')).toBe('true')
       const packageStyles = await invalidInputStyles(page, packageName)
-      await compareOrRefreshGolden(fileURLToPath(new URL('./expected/plugin-install-cancel/invalid-registry.expected.md', import.meta.url)),
-        `${invalidRegistryAria}\n\n${JSON.stringify({ registry: registryStyles, packageName: packageStyles }, null, 2)}`, webSnapshotMode())
+      await compareOrRefreshGolden(fileURLToPath(new URL('./expected/plugin-install-cancel/invalid-spec.expected.md', import.meta.url)),
+        `${await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)}\n\n${JSON.stringify({ packageName: packageStyles }, null, 2)}`, webSnapshotMode())
       await packageName.fill('slow-package')
       await dialog.getByRole('button', { name: '安装', exact: true }).click()
       await dialog.getByText('正在准备安装…', { exact: true }).waitFor()
@@ -199,7 +184,8 @@ it('cancels installation, retries and highlights the enabled plugin at 40% alpha
       // Successful runs leave the dependency in the manifest and the bundle under node_modules.
       await writeFile(join(profile, 'add'), `
         import('node:fs').then(fs => {
-        const name = process.argv[2];
+        // The Host asks for one exact version, as name@version.
+        const name = process.argv[2].replace(/(?<=.)@[^/]*$/, '');
         fs.mkdirSync('node_modules/' + name, { recursive: true });
         fs.writeFileSync('node_modules/' + name + '/package.json', JSON.stringify({ name, version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }));
         fs.writeFileSync('node_modules/' + name + '/cordis.patch.yml', '[]\\n');

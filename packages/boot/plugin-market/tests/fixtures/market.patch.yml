@@ -8,5 +8,5 @@
     - id: plugin-market
       name: cordis:market
       config:
-        indexes:
+        fixedIndexes:
           - https://first.example/index.json

@@ -579,3 +579,15 @@ export async function hideSessionPanel(page: Page): Promise<void> {
 export function fullscreenBox(viewport: { width: number; height: number }): { x: number; y: number; width: number; height: number } {
   return { x: -1, y: 0, width: viewport.width + 1, height: viewport.height }
 }
+
+/**
+ * An overlay where Node stands in for pnpm, whose `<command>` scripts the test writes into the profile, and SoleAPI's
+ * plugin registry reviews exactly the named plugins at the given versions; every other name is not a reviewed plugin.
+ * @param plugins - package name → the version SoleAPI offers.
+ * @returns the overlay patch text.
+ */
+export function stubbedPluginInstallOverlay(plugins: Readonly<Record<string, string>>): string {
+  const fixture = new URL('./fixtures/reviewed-registry.mjs', import.meta.url).href
+  return `- id: plugin-manager\n  config: ${JSON.stringify({ pnpmCommand: process.execPath })}\n`
+    + `- insert:\n    - id: reviewed-registry-fixture\n      name: ${JSON.stringify(fixture)}\n      config: ${JSON.stringify({ plugins })}\n`
+}

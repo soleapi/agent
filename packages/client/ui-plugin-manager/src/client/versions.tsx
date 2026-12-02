@@ -1,20 +1,19 @@
 /**
- * A registry bundle's Versions section and the update dialog. The section summarizes the Host's version check in one
- * row and unfolds into the newer versions; the dialog confirms one update of a registry or Git copy, follows the
- * Host's steps, and reports how the update ended, including the reinstallation of the removed version after a failed
- * installation.
+ * An updatable bundle's Versions section and the update dialog. The section summarizes the Host's version check in one
+ * row and unfolds into the newer versions SoleAPI offers; the dialog confirms one update, follows the Host's steps,
+ * and reports how the update ended, including the reinstallation of the removed version after a failed installation.
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
 import type {
-  IncompatiblePlugin, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, Registry, RegistryAttempt,
+  IncompatiblePlugin, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   Button, Checkbox, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseOutlineRegular,
-  IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconWarningOutlineRegular, Modal, StateDot, Tag, Tooltip,
+  IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconWarningOutlineRegular, Modal, StateDot, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { installable, updateCandidate, type PackageView, type UpdateSource, type UpdateState, type VersionCheck } from './manager-store.ts'
-import { managementText, registryText, restartText, type Translate } from './presentation.ts'
+import { installable, updateCandidate, type PackageView, type UpdateState, type VersionCheck } from './manager-store.ts'
+import { managementText, restartText, type Translate } from './presentation.ts'
 import css from './PluginManagerPage.module.css'
 
 /** The tone of a summary or outcome glyph. */
@@ -38,27 +37,19 @@ function checkedTime(checkedAt: number): string {
   return `${pad(time.getHours())}:${pad(time.getMinutes())}`
 }
 
-/** The registry by name: npm's own and the mainland mirror by theirs, pnpm's own configuration as the default, any other by host. */
-function registryName(registry: Registry, t: Translate): string {
-  return registryText(registry, t, null).name
-}
-
-/** Where an update installs from: the registry by name, or a pinned Git spec's repository as host and path. */
-function sourceName(source: UpdateSource, t: Translate): string {
-  if (source.kind === 'registry') return registryName(source.registry, t)
-  return source.spec.replace(/^git\+/i, '').replace(/#.*$/s, '').replace(/^[a-z]+:\/\//i, '').replace(/\.git$/i, '')
-}
-
 /** The DSH requirements an incompatible version states, as one phrase: `engines.dsh` or DSH peer ranges. */
 function peersText(incompatible: IncompatiblePlugin): string {
   return Object.entries(incompatible.requirements).map(([name, range]) => `${name} ${range}`).join(', ')
 }
 
-const PROBLEM_KEYS = {
-  'network': 'versionsProblemNetwork',
-  'not-found': 'versionsProblemNotFound',
-  'unknown': 'versionsProblemUnknown',
-} as const
+/** The title of a refused check, by the Host's problem. */
+const REFUSED_KEYS = {
+  'network': 'versionsFailedNetwork',
+  'not-reviewed': 'versionsFailedNotReviewed',
+  'not-found': 'versionsFailedNotReviewed',
+  'not-updatable': 'versionsFailedOther',
+  'unknown': 'versionsFailedOther',
+} as const satisfies Record<Extract<PluginVersionList, { status: 'refused' }>['problem'], string>
 
 function Glyph({ tone, children }: { readonly tone: Tone; readonly children: ReactNode }): ReactNode {
   return <span className={css.versionGlyph} data-tone={tone} aria-hidden="true">{children}</span>
@@ -79,14 +70,7 @@ function summaryOf(check: VersionCheck | undefined, t: Translate): Summary {
   }
   const { list } = check
   if (list.status === 'refused') {
-    const failed = list.attempts.at(-1)
-    return {
-      tone: 'error', glyph: <IconCloseOutlineRegular size={14} />,
-      title: t(list.problem === 'network' ? 'versionsFailedNetwork' : 'versionsFailedOther'),
-      // A check the transport lost asked no registry the page knows of; its words stand alone.
-      sub: failed?.problem === undefined ? list.reason : `${registryName(failed.registry, t)} ${t(PROBLEM_KEYS[failed.problem])}`,
-      newer: 0,
-    }
+    return { tone: 'error', glyph: <IconCloseOutlineRegular size={14} />, title: t(REFUSED_KEYS[list.problem]), sub: list.reason, newer: 0 }
   }
   const candidate = updateCandidate(list)
   if (candidate !== undefined) {
@@ -161,27 +145,7 @@ function VersionRow({ version, installed, t, busy, onUpdate }: {
   )
 }
 
-/** The registries a refused check asked, each with what it answered. */
-function AttemptRows({ attempts, t }: { readonly attempts: readonly RegistryAttempt[]; readonly t: Translate }): ReactNode {
-  return (
-    <ul className={css.versionRows}>
-      {attempts.map((attempt, index) => (
-        <li key={`${String(attempt.registry)}:${String(index)}`} className={css.versionRow}>
-          <div className={css.versionMain}>
-            <div className={css.versionTitle}>
-              <span className={css.versionNumber}>{registryName(attempt.registry, t)}</span>
-              <Tag className={css.statusTag} tone="outline">{t(index === 0 ? 'versionsPrimaryTag' : 'versionsFallbackTag')}</Tag>
-              {attempt.problem === undefined ? null : <Tag className={css.statusTag} tone="danger">{t(PROBLEM_KEYS[attempt.problem])}</Tag>}
-            </div>
-            {attempt.reason === undefined ? null : <code className={css.versionLog}>{attempt.reason}</code>}
-          </div>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-/** The unfolded list: newer versions, the installed one, and where and when the list was read. */
+/** The unfolded list: newer versions, the installed one, and when the list was read. */
 function VersionList({ list, checkedAt, t, busy, onUpdate }: {
   readonly list: Extract<PluginVersionList, { status: 'listed' }>
   readonly checkedAt: number
@@ -191,7 +155,6 @@ function VersionList({ list, checkedAt, t, busy, onUpdate }: {
 }): ReactNode {
   const [prereleases, setPrereleases] = useState(false)
   const shown = list.versions.filter(version => prereleases || !version.prerelease)
-  const fallback = list.attempts.length > 1 ? list.attempts[0] : undefined
   return (
     <div className={css.versionBody}>
       <ul className={css.versionRows}>
@@ -203,17 +166,6 @@ function VersionList({ list, checkedAt, t, busy, onUpdate }: {
       </ul>
       {list.omitted > 0 ? <p className={css.versionNote}>{t('versionsOmitted', { count: String(list.omitted) })}</p> : null}
       <div className={css.versionMeta}>
-        <dl className={css.versionFact}>
-          <dt>{t('versionsRegistry')}</dt>
-          <dd>
-            {registryName(list.registry, t)}
-            {fallback === undefined ? null : (
-              <Tooltip label={t('versionsFallbackHint', { registry: registryName(fallback.registry, t) })} side="top" portal>
-                <span className={css.versionHint} tabIndex={0}><Tag className={css.statusTag} tone="outline">{t('versionsFallbackTag')}</Tag></span>
-              </Tooltip>
-            )}
-          </dd>
-        </dl>
         <dl className={css.versionFact}>
           <dt>{t('versionsCheckedAtLabel')}</dt>
           <dd>{checkedTime(checkedAt)}</dd>
@@ -228,7 +180,7 @@ function VersionList({ list, checkedAt, t, busy, onUpdate }: {
 }
 
 /**
- * The Versions section of a registry bundle's page. It checks once when the page opens and folds the newer versions
+ * The Versions section of an updatable bundle's page. It checks once when the page opens and folds the newer versions
  * behind a summary row.
  */
 export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdate }: {
@@ -250,8 +202,7 @@ export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdat
   const summary = summaryOf(check, t)
   const refused = done?.list.status === 'refused' ? done.list : undefined
   const listed = done?.list.status === 'listed' ? done.list : undefined
-  const unfolds = summary.newer > 0 || (refused !== undefined && refused.attempts.length > 0)
-  const expanded = open && unfolds
+  const expanded = open && summary.newer > 0
   const text = (
     <span className={css.versionSummaryText}>
       <span className={css.versionSummaryTitle}>{summary.title}</span>
@@ -285,12 +236,6 @@ export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdat
             {text}
             {refused === undefined ? null : (
               <span className={css.versionSummaryEnd}>
-                {unfolds ? (
-                  <button type="button" className={css.detailsToggle} aria-expanded={expanded} onClick={() => { setOpen(!open) }}>
-                    {t('versionsDetails')}
-                    <IconChevronDownOutlineRegular className={css.detailsChevron} aria-hidden="true" />
-                  </button>
-                ) : null}
                 <Button variant="outline" size="sm" onClick={onCheck}>{t('retry')}</Button>
               </span>
             )}
@@ -298,9 +243,6 @@ export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdat
         )}
         {expanded && listed !== undefined && done !== undefined
           ? <VersionList list={listed} checkedAt={done.checkedAt} t={t} busy={busy} onUpdate={onUpdate} />
-          : null}
-        {expanded && refused !== undefined
-          ? <div className={css.versionBody}><AttemptRows attempts={refused.attempts} t={t} /></div>
           : null}
       </div>
     </section>
@@ -312,7 +254,7 @@ function stepLabel(step: PluginUpdateStep, update: UpdateState, t: Translate): s
   switch (step) {
     case 'checking': return t('updateStepChecking', { version: update.to })
     case 'removing': return t('updateStepRemoving', { version: update.from })
-    case 'installing': return t('updateStepInstalling', { version: update.to, source: sourceName(update.source, t) })
+    case 'installing': return t('updateStepInstalling', { version: update.to })
     case 'restoring': return t('updateStepRestoring', { version: update.from })
   }
 }
@@ -426,10 +368,6 @@ export function UpdateDialog({ update, title, t, onRun, onClose, onToggleOutput 
               <IconChevronRightOutlineRegular size={14} aria-hidden="true" />
               <span className={css.versionNumber}>{update.to}</span>
             </div>
-            <dl className={css.versionFact}>
-              <dt>{t('updateSource')}</dt>
-              <dd>{sourceName(update.source, t)}</dd>
-            </dl>
             <p className={css.updateText}>{t('updateDescription', { from: update.from, to: update.to })}</p>
           </>
         ) : (

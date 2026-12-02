@@ -739,13 +739,6 @@
   min-width: 0;
 }
 
-.templateHint {
-  margin: -4px 0 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
 /* Where pnpm installs: the profile directory the first run names. */
 .installLocation {
   margin: 0;
@@ -774,20 +767,17 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.installField input[type='text']:focus,
-.registryCustomField:focus {
+.installField input[type='text']:focus {
   border-color: var(--dsw-alias-state-business-primary);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-state-business-primary);
 }
 
-.installField input[type='text'][aria-invalid='true'],
-.registryCustomField[aria-invalid='true'] {
+.installField input[type='text'][aria-invalid='true'] {
   border-color: var(--dsw-alias-state-error-primary);
   box-shadow: none;
 }
 
-.installField input[type='text'][aria-invalid='true']:focus,
-.registryCustomField[aria-invalid='true']:focus {
+.installField input[type='text'][aria-invalid='true']:focus {
   box-shadow: inset 0 0 0 0.5px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
@@ -915,166 +905,13 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* The row under the field: the guide's toggle on the left, the registry's on the right, both folded by default. */
+/* The row under the field: the guide's toggle, folded by default. */
 .optionsRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-}
-
-/* The registry toggle names the registry the install asks first, so the choice reads without unfolding. */
-.registryToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px 0 10px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-2);
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .registryToggle:hover:not(:disabled) {
-    color: var(--dsw-alias-label-primary);
-  }
-}
-
-.registryToggle:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.registryToggle[aria-expanded='true'] {
-  border-color: var(--dsw-alias-border-l3);
-  background: var(--dsw-alias-bg-layer-3);
-}
-
-.registryToggle[aria-expanded='true'] .guideChevron {
-  transform: rotate(180deg);
-}
-
-.registryChosen {
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-
-/* The registry options float from their toggle over the dialog: pnpm's own, the configured mirrors, and a typed
-   address, with the order asked under them. Portaled and fixed, so the dialog keeps its height. */
-.registry {
-  position: fixed;
-  z-index: 1100;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  box-sizing: border-box;
-  width: min(440px, calc(100vw - 24px));
-
-  padding: 8px;
-  border: 0;
-  /* An opaque layer keeps the registry form controls readable over the dialog. */
-  background: var(--dsw-alias-bg-layer-2);
-  border-radius: var(--dsw-radius-lg);
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  box-shadow: var(--dsw-elevation-prominent);
-  min-width: 0;
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
-  overflow-x: hidden;
-  overflow-y: auto;
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  position-area: none;
-  top: max(12px, calc(anchor(bottom) + 6px));
-  bottom: 12px;
-  left: 12px;
-  right: max(12px, anchor(right));
-  position-try-fallbacks: --dsh-registry-window, --dsh-registry-opposite, --dsh-registry-wide-opposite, --dsh-registry-tall, --dsh-registry-viewport;
-  align-self: start;
-  justify-self: end;
-  height: fit-content;
-  min-height: 0;
-  margin: 0;
-}
-
-.registryOption {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--dsw-radius-md);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .registryOption:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-/* An offered registry is one row: the radio beside its title and the line under it. */
-label.registryOption {
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.registryOption input[type='radio'] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--dsw-alias-brand-primary);
-}
-
-.registryTitle {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.registryHint {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow-wrap: anywhere;
-}
-
-.registryCustomPick {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  cursor: pointer;
-}
-
-.registryCustomField {
-  outline: none;
-  height: 32px;
-  margin-left: 26px;
-  padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-3);
-  font: inherit;
-  font-size: 13px;
-  color: var(--dsw-alias-label-primary);
-}
-
-/* The typed address's field, refusal, and line sit under its title, past the radio and its gap. */
-.registryOption > .inputError,
-.registryOption > .registryHint {
-  margin-left: 26px;
 }
 
 /* What the check refused, under the field. */
@@ -1275,7 +1112,7 @@ label.registryOption {
   min-width: 0;
 }
 
-/* The failed screen's actions beside the details toggle: change the registry, retry. */
+/* The failed screen's action beside the details toggle: retry. */
 .wizardActions {
   display: flex;
   align-items: center;
@@ -1288,17 +1125,6 @@ label.registryOption {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-}
-
-.attemptBadge {
-  align-self: flex-start;
-  margin: 0;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-3);
-  font-size: 11px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2327,17 +2153,6 @@ button.versionSummary:focus-visible {
   min-width: 56px;
 }
 
-.versionLog {
-  display: block;
-  margin-top: 4px;
-  font-family: var(--ds-font-family-code);
-  font-size: 11.5px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
 .versionMeta {
   display: flex;
   flex-wrap: wrap;
@@ -2367,17 +2182,6 @@ button.versionSummary:focus-visible {
   margin: 0;
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
-}
-
-.versionHint {
-  display: inline-flex;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.versionHint:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
 }
 
 .versionSpacer {
@@ -2531,55 +2335,9 @@ button.versionSummary:focus-visible {
 
 @media (pointer: coarse) {
   .installField input[type='text'],
-  .registryCustomField,
   .partsFilter input {
     font-size: 16px;
   }
-}
-
-@position-try --dsh-registry-window {
-  position-area: none;
-  top: max(12px, calc(anchor(bottom) + 6px));
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe start;
-}
-
-@position-try --dsh-registry-opposite {
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 6px));
-  align-self: end;
-}
-
-@position-try --dsh-registry-wide-opposite {
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 6px));
-  left: 12px;
-  right: 12px;
-  align-self: end;
-  justify-self: safe start;
-}
-
-@position-try --dsh-registry-tall {
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: 12px;
-  left: 12px;
-  right: max(12px, anchor(right));
-  margin: 0;
-  align-self: safe start;
-  justify-self: end;
-}
-
-@position-try --dsh-registry-viewport {
-  position-area: none;
-  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe start;
 }
 
 /* A chevron-only end belongs to the row's stretched open action. */

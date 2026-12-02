@@ -82,8 +82,7 @@ function remoteFailureOf(result: GitResult, label: string): DetailFailure {
 }
 
 /**
- * The SSH form of an http(s) repository URL: `ssh://git@<host>/<path>` on SSH's default port, the form that
- * `sshGitSpec` in `@deepseek-ai/dsh-plugin-manager` gives installation.
+ * The SSH form of an http(s) repository URL: `ssh://git@<host>/<path>` on SSH's default port.
  * @returns undefined for another scheme, or a URL with credentials or a query.
  */
 function sshUrlOf(url: string): string | undefined {

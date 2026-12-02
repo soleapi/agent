@@ -1,0 +1,11 @@
+- dialog "添加插件":
+  - heading "添加插件" [level=2]
+  - button "关闭"
+  - paragraph: 输入 SoleAPI 插件市场中插件的包名。
+  - textbox "插件包名" [invalid]:
+    - /placeholder: 例如 dsh-plugin-whale-pet
+    - text: left-pad
+  - alert: 只能安装 SoleAPI 插件市场审核过的插件，这个包不在其中：left-pad is not a plugin reviewed on SoleAPI
+  - button "插件安装引导和示例"
+  - note: 请确认插件来源可信。插件在本机以你的权限运行，来源不明的插件可能损坏 SoleAPI Agent，或读取和泄露你的数据。 按需安装的官方插件会在版本与 DSH 不同时提供“更新”。其他插件请先卸载再安装新版。
+  - button "安装"

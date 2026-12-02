@@ -1,11 +1,11 @@
-/** Explicit CLI exemptions use the profile lock and never become pnpm arguments. */
+/** `sole plugin`: explicit exemptions use the profile lock, and package commands go only through the restricted runner. */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileVersionExemptions } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
-import { runPluginCommand, runProfilePnpm } from '@deepseek-ai/dsh-plugin-manager/operations'
+import { PluginCommandError, runPluginCommand, runProfilePnpm } from '@deepseek-ai/dsh-plugin-manager/operations'
 import { runPlugin } from '../src/plugin.ts'
 
 vi.mock('../src/profile-boot.ts', () => ({ INSTALL_ANCHOR: '/installation/package.json' }))
@@ -97,13 +97,26 @@ it('names the exact grant command for each package a compatibility check refused
   ])
 })
 
-it('forwards all other commands unchanged and retains package diagnostics', async () => {
+it('hands package commands to the restricted runner and retains package diagnostics', async () => {
   const { stderr } = fixture()
   vi.mocked(runPluginCommand).mockResolvedValue({ exitCode: 127, output: '', truncated: false, logPath: '/profile/log' })
-  const args = ['add', 'github:example/plugin']
+  const args = ['add', 'example-plugin']
   expect(await runPlugin('test', args)).toBe(127)
   expect(runPluginCommand).toHaveBeenCalledWith(expect.objectContaining({ profile: 'test' }), args, expect.objectContaining({ execution: 'cli' }))
   expect(stderr.mock.calls.map(call => call[0]).join('')).toContain('pnpm was not found')
+})
+
+it('reports a command the runner refuses, such as another source, without a stack', async () => {
+  const { stderr } = fixture()
+  vi.mocked(runPluginCommand).mockRejectedValue(new PluginCommandError('usage: sole plugin add <name>[@<version>] | remove <name> | list'))
+  expect(await runPlugin('test', ['add', 'example-plugin', '--registry=https://registry.npmjs.org/'])).toBe(1)
+  expect(stderr.mock.calls.map(call => call[0])).toEqual(['sole: usage: sole plugin add <name>[@<version>] | remove <name> | list\n'])
+})
+
+it('propagates a runner failure that is not a refusal', async () => {
+  fixture()
+  vi.mocked(runPluginCommand).mockRejectedValue(new Error('disk failed'))
+  await expect(runPlugin('test', ['list'])).rejects.toThrow('disk failed')
 })
 
 it('uses the installation package runtime without changing CLI authentication or output policy', async () => {
@@ -139,23 +152,19 @@ it.each([
   expect(runProfilePnpm).not.toHaveBeenCalled()
 })
 
-it('runs Desktop package operations under the shared writer lock with bundled pnpm', async () => {
+it('runs Desktop package operations through the restricted runner with bundled pnpm', async () => {
   const { home } = fixture()
   const dir = join(home, 'profiles', 'desktop')
   initProfile(dir, PROFILE_TEMPLATES.web!.bundles)
   const manifest = readFileSync(join(dir, 'package.json'), 'utf8')
   const packageManager = { command: '/installation/electron', args: ['/installation/pnpm.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } }
-  vi.mocked(runProfilePnpm).mockImplementation(async (context, args, options) => {
-    expect(context).toEqual({ profile: 'desktop', dir, installAnchor: '/installation/package.json', cwd: process.cwd() })
-    expect(args).toEqual(['list'])
-    expect(options).toMatchObject({ ...packageManager, execution: 'cli' })
-    expect(existsSync(join(dir, 'package.json.lock'))).toBe(true)
-    return { exitCode: 0, output: '', truncated: false, logPath: '/profile/log' }
-  })
+  vi.mocked(runPluginCommand).mockResolvedValue({ exitCode: 0, output: '', truncated: false, logPath: '/profile/log' })
   expect(await runPlugin('desktop', ['list'], packageManager)).toBe(0)
-  expect(runProfilePnpm).toHaveBeenCalledOnce()
-  expect(runPluginCommand).not.toHaveBeenCalled()
-  expect(existsSync(join(dir, 'package.json.lock'))).toBe(false)
+  expect(runPluginCommand).toHaveBeenCalledExactlyOnceWith(
+    { profile: 'desktop', dir, installAnchor: '/installation/package.json', cwd: process.cwd() }, ['list'],
+    expect.objectContaining({ ...packageManager, execution: 'cli' }),
+  )
+  expect(runProfilePnpm).not.toHaveBeenCalled()
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifest)
   expect(existsSync(join(home, 'profiles', 'test'))).toBe(false)
 })

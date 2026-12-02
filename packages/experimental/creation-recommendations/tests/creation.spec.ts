@@ -56,7 +56,7 @@ describe('interface creation', () => {
     const controller = new AbortController()
     f.manager.listBundles.mockImplementationOnce(async () => { controller.abort(); return f.bundles })
     await expect(f.ctx.skills.get('personalized-pages', { signal: controller.signal })).rejects.toThrow()
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
     expect(f.startActivation).not.toHaveBeenCalled()
     await f.propose()
     await f.fiber.dispose()
@@ -82,8 +82,8 @@ describe('interface creation', () => {
     expect(spec.prompt.find(block => block.type === 'text')?.text).toContain(JSON.stringify(guide))
     expect(await readFile(guide, 'utf8')).toContain('conversation.view')
     expect(spec.cwd!.startsWith(join(f.agent.session.header.cwd!, '.dsh-created-plugins'))).toBe(true)
-    expect(f.manager.installBundle).toHaveBeenCalledOnce()
-    const installedDirectory = f.manager.installBundle.mock.calls[0]![0]
+    expect(f.manager.installLocalBundle).toHaveBeenCalledOnce()
+    const installedDirectory = f.manager.installLocalBundle.mock.calls[0]![0]
     expect(spec.cwd).not.toBe(installedDirectory)
     await rm(spec.cwd!, { recursive: true })
     expect(JSON.parse(await readFile(join(installedDirectory, 'package.json'), 'utf8'))).toMatchObject({ name: f.current()?.bundleName })
@@ -162,7 +162,7 @@ describe('interface creation', () => {
     const spec = await f.entered.promise
     expect(spec.cwd!.startsWith(join(f.ctx.profileContext.cwd, '.dsh-created-plugins'))).toBe(true)
     await f.act('cancel', 'sidebar-right', undefined, handle.agent)
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
   })
 
   it('persists a written placement and gives Creator the human request with the existing location references', async () => {
@@ -217,7 +217,7 @@ describe('interface creation', () => {
     access.mockRestore()
     expect(f.act('create')).toBe(cancelling)
     expect(f.current()?.phase).toBe('creating')
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
     cleanup.resolve(undefined)
     expect(await cancelling).toEqual({ status: 'accepted' })
     expect(f.current()?.phase).toBe('cancelled')
@@ -232,7 +232,7 @@ describe('interface creation', () => {
     await vi.waitFor(() => { expect(f.current()?.phase).toBe('installed') })
     expect(f.current()?.bundleName).not.toBe(firstName)
     expect(f.startActivation).toHaveBeenCalledTimes(2)
-    expect(f.manager.installBundle).toHaveBeenCalledOnce()
+    expect(f.manager.installLocalBundle).toHaveBeenCalledOnce()
   })
 
   it('finishes an accepted installation when cancellation arrives too late', async () => {
@@ -241,7 +241,7 @@ describe('interface creation', () => {
     const installing = Promise.withResolvers<undefined>()
     const gate = Promise.withResolvers<ChangeResult>()
     onTestFinished(() => { gate.resolve({ application: 'failed', changed: false, stage: 'install', target: 'fixture' }) })
-    f.manager.installBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
+    f.manager.installLocalBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
     await f.act('create')
     const spec = await f.entered.promise
     const name = f.current()!.bundleName!
@@ -357,7 +357,7 @@ describe('interface creation', () => {
     await f.entered.promise
     f.result.resolve({ output: [], stopReason, structured: { ready: false } })
     await vi.waitFor(() => { expect(f.current()?.phase).toBe('failed') })
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
   })
 
   it('does not install generated files when Creator ends without a completion receipt', async () => {
@@ -368,7 +368,7 @@ describe('interface creation', () => {
     await writeBundle(spec.cwd!, f.current()!.bundleName!)
     f.result.resolve({ output: [], stopReason: 'completed' })
     await vi.waitFor(() => { expect(f.current()?.phase).toBe('failed') })
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
     expect(f.dispose).toHaveBeenCalledOnce()
   })
 
@@ -416,7 +416,7 @@ describe('interface creation', () => {
     expect(spec.signal.aborted).toBe(true)
     expect(f.dispose).toHaveBeenCalledOnce()
     expect(f.current()?.phase).toBe('interrupted')
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
     expect(f.manager.removeBundle).not.toHaveBeenCalled()
     expect(await f.act('create')).toEqual({ status: 'refused', reason: 'unavailable' })
   })
@@ -482,7 +482,7 @@ describe('interface creation', () => {
     const gate = Promise.withResolvers<ChangeResult>()
     onTestFinished(() => { gate.resolve({ application: 'failed', changed: false, stage: 'install', target: 'fixture' }) })
     const installing = Promise.withResolvers<undefined>()
-    f.manager.installBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
+    f.manager.installLocalBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
     await f.act('create')
     const spec = await f.entered.promise
     await writeBundle(spec.cwd!, f.current()!.bundleName!)
@@ -532,7 +532,7 @@ describe('interface creation', () => {
     await f.fiber.dispose()
     expect(f.current()?.phase).toBe('interrupted')
     expect(f.dispose).toHaveBeenCalledOnce()
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
   })
 
   it('reports cleanup failure without leaving a live child or installing its files', async () => {
@@ -543,7 +543,7 @@ describe('interface creation', () => {
     f.dispose.mockImplementation(async () => { f.result.resolve({ output: [], stopReason: 'aborted' }); throw new Error('cleanup failure') })
     await f.fiber.dispose()
     expect(f.current()?.phase).toBe('interrupted')
-    expect(f.manager.installBundle).not.toHaveBeenCalled()
+    expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
   })
 
   it('rejects a conflicting reserved name and reports an install that added no bundle', async () => {
@@ -555,10 +555,10 @@ describe('interface creation', () => {
       const name = f.current()!.bundleName!
       await writeBundle(spec.cwd!, name)
       if (collision) f.bundles.push(installedBundle(name))
-      else f.manager.installBundle.mockResolvedValueOnce({ application: 'failed', changed: false, stage: 'install', target: name })
+      else f.manager.installLocalBundle.mockResolvedValueOnce({ application: 'failed', changed: false, stage: 'install', target: name })
       f.result.resolve({ output: [], stopReason: 'completed', structured: { ready: true } })
       await vi.waitFor(() => { expect(f.current()?.phase).toBe('failed') })
-      expect(f.manager.installBundle).toHaveBeenCalledTimes(collision ? 0 : 1)
+      expect(f.manager.installLocalBundle).toHaveBeenCalledTimes(collision ? 0 : 1)
     }
   })
 
@@ -567,7 +567,7 @@ describe('interface creation', () => {
     await f.propose()
     const installing = Promise.withResolvers<undefined>()
     const gate = Promise.withResolvers<ChangeResult>()
-    f.manager.installBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
+    f.manager.installLocalBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
     await f.act('create')
     const spec = await f.entered.promise
     const name = f.current()!.bundleName!
@@ -594,7 +594,7 @@ describe('interface creation', () => {
     const installing = Promise.withResolvers<undefined>()
     const gate = Promise.withResolvers<ChangeResult>()
     onTestFinished(() => { gate.resolve({ application: 'failed', changed: false, stage: 'install', target: 'fixture' }) })
-    f.manager.installBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
+    f.manager.installLocalBundle.mockImplementation(() => { installing.resolve(undefined); return gate.promise })
     await f.act('create')
     const spec = await f.entered.promise
     const name = f.current()!.bundleName!
@@ -660,21 +660,21 @@ describe('interface creation', () => {
     await f.complete()
     const bundleName = f.current()!.bundleName!
     const directory = join(f.directory, 'created-plugins', bundleName.slice('@dsh-local/view-'.length))
-    expect(f.manager.installBundle).toHaveBeenCalledExactlyOnceWith(directory)
+    expect(f.manager.installLocalBundle).toHaveBeenCalledExactlyOnceWith(directory)
     await f.act('undo')
     expect(f.current()).toMatchObject({ phase: 'removed', application: 'applied' })
     const access = vi.spyOn(f.ctx.remoteAccess, 'allows').mockReturnValue(false)
     expect(await f.act('restore')).toEqual({ status: 'refused', reason: 'access-denied' })
     access.mockRestore()
     let installing: unknown
-    f.manager.installBundle.mockImplementationOnce(async (path: string) => {
+    f.manager.installLocalBundle.mockImplementationOnce(async (path: string) => {
       installing = f.current()
       f.bundles.push(installedBundle(bundleName))
       return { application: 'applied', changed: true, stage: 'install', target: path }
     })
     expect(await f.act('restore')).toEqual(settled('installed', { slot: 'page', bundleName, application: 'applied' }))
     expect(installing).toEqual({ cardId, phase: 'installing', slot: 'page', bundleName })
-    expect(f.manager.installBundle).toHaveBeenLastCalledWith(directory)
+    expect(f.manager.installLocalBundle).toHaveBeenLastCalledWith(directory)
     expect(f.current()).toEqual({ cardId, phase: 'installed', slot: 'page', bundleName, application: 'applied' })
     expect(f.startActivation).toHaveBeenCalledOnce()
   })
@@ -685,14 +685,14 @@ describe('interface creation', () => {
     await f.act('create')
     await f.complete()
     await f.act('undo')
-    await rm(f.manager.installBundle.mock.calls[0]![0], { recursive: true })
+    await rm(f.manager.installLocalBundle.mock.calls[0]![0], { recursive: true })
     const logged = f.events.length
     expect(await f.act('restore')).toEqual({ status: 'refused', reason: 'source-missing' })
     expect(f.events).toHaveLength(logged)
     expect(f.current()?.phase).toBe('removed')
     recordCard(f.agent.session, { cardId, phase: 'removed', slot: 'page' })
     expect(await f.act('restore')).toEqual({ status: 'refused', reason: 'unavailable' })
-    expect(f.manager.installBundle).toHaveBeenCalledOnce()
+    expect(f.manager.installLocalBundle).toHaveBeenCalledOnce()
   })
 
   it('records a failed receipt instead of leaving Restore installing when the reinstallation throws', async () => {
@@ -702,7 +702,7 @@ describe('interface creation', () => {
     await f.complete()
     const bundleName = f.current()!.bundleName!
     await f.act('undo')
-    f.manager.installBundle.mockRejectedValueOnce(new Error('profile locked'))
+    f.manager.installLocalBundle.mockRejectedValueOnce(new Error('profile locked'))
     expect(await f.act('restore')).toEqual(settled('failed', { slot: 'page', bundleName }))
     expect(f.current()).toEqual({ cardId, phase: 'failed', slot: 'page', bundleName })
     expect(f.startActivation).toHaveBeenCalledOnce()
@@ -720,7 +720,7 @@ describe('interface creation', () => {
     f.bundles.push(installedBundle(installed.bundleName!))
     expect(await f.act('restore')).toEqual(settled('installed', { slot: 'page', bundleName: installed.bundleName }))
     expect(f.current()).toEqual({ cardId, phase: 'installed', slot: 'page', bundleName: installed.bundleName })
-    expect(f.manager.installBundle).toHaveBeenCalledOnce()
+    expect(f.manager.installLocalBundle).toHaveBeenCalledOnce()
   })
 
   it.each(['lookup', 'install', 'outcome lookup'] as const)('releases Restore when the plugin unloads during %s', async (stage) => {
@@ -735,7 +735,7 @@ describe('interface creation', () => {
     onTestFinished(() => { lookup.resolve(f.bundles); installing.resolve({ application: 'applied', changed: true, stage: 'install', target: 'fixture' }) })
     const blocked = () => { entered.resolve(undefined); return lookup.promise }
     if (stage === 'lookup') f.manager.listBundles.mockImplementationOnce(blocked)
-    else if (stage === 'install') f.manager.installBundle.mockImplementationOnce(() => { entered.resolve(undefined); return installing.promise })
+    else if (stage === 'install') f.manager.installLocalBundle.mockImplementationOnce(() => { entered.resolve(undefined); return installing.promise })
     else f.manager.listBundles.mockImplementationOnce(async () => f.bundles).mockImplementationOnce(blocked)
     const restoring = f.act('restore')
     await entered.promise
@@ -745,14 +745,14 @@ describe('interface creation', () => {
     await disposing
     expect(await restoring).toEqual({ status: stage === 'lookup' ? 'refused' : 'unconfirmed', reason: 'closing' })
     expect(f.current()?.phase).toBe(stage === 'lookup' ? 'removed' : 'installing')
-    expect(f.manager.installBundle).toHaveBeenCalledTimes(stage === 'lookup' ? 1 : 2)
+    expect(f.manager.installLocalBundle).toHaveBeenCalledTimes(stage === 'lookup' ? 1 : 2)
   })
 
   it('does not publish an install result returned in the same callback that unloads its owner', async () => {
     const f = await fixture()
     await f.propose()
     const disposed = Promise.withResolvers<undefined>()
-    f.manager.installBundle.mockImplementation(async () => {
+    f.manager.installLocalBundle.mockImplementation(async () => {
       void f.fiber.dispose().then(() => { disposed.resolve(undefined) }, disposed.reject)
       return { application: 'applied', changed: true, stage: 'install', target: 'fixture' }
     })

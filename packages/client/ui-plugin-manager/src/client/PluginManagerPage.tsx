@@ -9,15 +9,14 @@
  */
 
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import type { PluginInstallFailureKind, Registry } from '@deepseek-ai/dsh-api-remotes/client'
+import type { PluginInstallFailureKind } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   Button, IconCheckCircleFillRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineMedium,
   IconChevronRightOutlineRegular, IconCloseOutlineMedium,
   IconDownloadOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
-  IconSearchOutlineRegular, IconWarningOutlineRegular, Input, Menu, MenuItemButton, Modal, pointerModality,
+  IconSearchOutlineRegular, IconWarningOutlineRegular, Input, Menu, MenuItemButton, Modal,
   PluginArtworkDefault, PluginArtworkLoop, PluginArtworkSearch, PluginArtworkSubagent, PluginArtworkTerminal,
-  SegmentedControl, SegmentedTabs, type SegmentedTab, StateDot, Switch, Tag, TerminalBlock, Toast, Tooltip, useDismissOnOutsidePointer,
+  SegmentedControl, SegmentedTabs, type SegmentedTab, StateDot, Switch, Tag, TerminalBlock, Toast, Tooltip,
   type IconProps, type StateDotState, type TerminalBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ClientEntryState } from '@deepseek-ai/dsh-client-modules/client'
@@ -28,13 +27,13 @@ import { localizedValues, TextSearchIndex } from '@deepseek-ai/dsh-util-text-sea
 import type { createNavigationStore } from './navigation-store.ts'
 import type { PluginHeaderLayoutFace } from './header-scroll.ts'
 import { rowConfigKey, type OfficialItem, type SettingsSectionItem } from './config-ledger.ts'
-import { INSTALL_GIT_EXAMPLE, INSTALL_PATH_EXAMPLE, type PluginManagerLocaleKey } from './locales.ts'
+import type { PluginManagerLocaleKey } from './locales.ts'
 import {
-  bundleBusy, asksMirror, githubRecoveryRegistry, isInstallPending, offeredRegistries, rowKey, updateCandidate,
+  bundleBusy, isInstallPending, rowKey, updateCandidate,
   type InstallInputError, type InstallState, type InstallSubject, type PackageRow, type PackageView,
-  type PluginManagerFace, type RegistryChoice, type VersionCheck,
+  type PluginManagerFace, type VersionCheck,
 } from './manager-store.ts'
-import { managementText, noticeText, packageText, registryText, restartText, rowText, type Translate } from './presentation.ts'
+import { managementText, noticeText, packageText, restartText, rowText, type Translate } from './presentation.ts'
 import type { PluginPackageRef, PluginRowRef, PluginsSubject, PluginTabSubpage } from './slot-contract.ts'
 import type { ConfigPageForm } from './slot-contract.ts'
 import { UpdateDialog, VersionSection } from './versions.tsx'
@@ -217,7 +216,7 @@ function sourceKind(pkg: PackageView): SourceKind | undefined {
   if (pkg.official) return undefined
   const spec = pkg.source ?? pkg.installTarget?.spec ?? ''
   if (spec.startsWith('link:') || spec.startsWith('file:')) return 'local'
-  return pkg.update === 'git' || spec.startsWith('git+') ? 'git' : 'npm'
+  return spec.startsWith('git+') ? 'git' : 'npm'
 }
 
 /** Whether a bundle's row reports a problem: a Host error, a failed row, or a selected bundle that is not running. */
@@ -1085,8 +1084,8 @@ const INPUT_PROBLEM_KEYS = {
   'invalid-spec': 'installProblemInvalid',
   'already-installed': 'installProblemInstalled',
   'shipped': 'installProblemShipped',
+  'not-reviewed': 'installProblemNotReviewed',
   'not-found': 'installProblemNotFound',
-  'not-a-package': 'installProblemNotPackage',
   'not-a-bundle': 'installProblemNotBundle',
   'network': 'installProblemNetwork',
   'unknown': 'installProblemUnknown',
@@ -1132,40 +1131,16 @@ const SCREEN_TITLE_KEYS = {
   failed: 'installFailedTitle',
 } satisfies Record<Exclude<InstallState['phase'], 'idle' | 'checking'>, PluginManagerLocaleKey>
 
-/** What the spec's kind reads as when the package carries no description of its own. */
-const SUBJECT_KIND_KEYS = {
-  registry: undefined,
-  path: 'installSubjectPath',
-  git: 'installSubjectGit',
-  tarball: 'installSubjectTarball',
-} satisfies Record<InstallSubject['kind'], PluginManagerLocaleKey | undefined>
-
-/** A check no registry answered names every registry asked; any other refusal reads by its problem. */
-function inputProblemSentence(problem: InstallInputError, t: Translate, resolved: string | null): string {
-  const asked = problem.registries ?? []
-  return problem.problem === 'network' && asked.length > 1
-    ? t('installProblemNetworkAll', { registries: registryList(asked, t, resolved) })
-    : t(INPUT_PROBLEM_KEYS[problem.problem], { reason: problem.reason })
-}
-
-/** The registries asked, by name, in the dictionary's list form. */
-function registryList(registries: readonly Registry[], t: Translate, resolved: string | null): string {
-  return registries.map(registry => registryText(registry, t, resolved).name).join(t('registryListSeparator'))
-}
-
-/** An option's name with its host in tertiary text, unless the host is the name. */
-function registryOption(registry: Registry, t: Translate, resolved: string | null): ReactNode {
-  const { name, host } = registryText(registry, t, resolved)
-  return name === host ? name : <>{name}{' '}<span className={css.registryHint}>{host}</span></>
+/** The sentence under the field for a refused spec. */
+function inputProblemSentence(problem: InstallInputError, t: Translate): string {
+  return t(INPUT_PROBLEM_KEYS[problem.problem], { reason: problem.reason })
 }
 
 /**
  * The failed screen's one line: a pnpm failure by its kind, a refusal by its
  * code, any other failure in the Host's words; the run's output stays behind the details.
- * A run the Host laid at the spec's own host says so; one it laid at a registry
- * names every registry asked when there were several.
  */
-function failureText(failure: InstallState['failure'], t: Translate, install?: Pick<InstallState, 'attempts' | 'subject' | 'registries'>): string {
+function failureText(failure: InstallState['failure'], t: Translate): string {
   if (failure === null) return t('installFailureGeneric')
   // A compatibility refusal is the package's own answer, whatever pnpm's exit classified the run as.
   if (failure.code === 'incompatible-version') {
@@ -1174,12 +1149,6 @@ function failureText(failure: InstallState['failure'], t: Translate, install?: P
   }
   // Blocked scripts the Host could not name leave the person to allow them in the profile's pnpm settings by hand.
   if (failure.kind === 'build-blocked' && !failure.pendingBuilds?.length) return t('installFailureBuildBlockedManual')
-  const host = install?.subject?.host
-  if (failure.failedAt === 'spec-host' && host !== undefined) return t('installFailureNetworkHost', { host })
-  const asked = install?.attempts?.registries ?? []
-  if (failure.failedAt === 'registry' && (failure.kind === 'network' || failure.kind === 'timeout') && asked.length > 1) {
-    return t('installFailureNetworkAll', { registries: registryList(asked, t, install?.registries?.resolved ?? null) })
-  }
   if (failure.kind !== undefined) return t(FAILURE_KIND_KEYS[failure.kind])
   if (failure.code !== undefined) return managementText({ code: failure.code, diagnostic: failure.reason }, t)
   if (failure.reason !== '') return failure.reason
@@ -1214,12 +1183,11 @@ function SubjectCard({ subject, confirmed, t }: {
   readonly confirmed: InstallState['confirmed']
   readonly t: Translate
 }): ReactNode {
-  const kindKey = SUBJECT_KIND_KEYS[subject.kind]
   return (
     <SubjectBlock t={t} lines={{
       spec: subject.spec,
-      title: confirmed?.title ?? subject.name ?? subject.spec,
-      description: subject.description ?? (kindKey === undefined ? undefined : t(kindKey)),
+      title: confirmed?.title ?? subject.name,
+      description: subject.description,
       version: subject.version ?? confirmed?.version,
       showSpec: confirmed !== undefined,
     }} />
@@ -1246,7 +1214,6 @@ function useInstallComposition(active: boolean) {
  */
 function InstallDialog({
   install, t, onClose, onEditSpec, onRun, onCancel, onReconcile, onToggleDetails, onEnableNow, onApproveBuilds,
-  onToggleRegistry, onChooseRegistry, onChangeRegistry, onUseGithubMirror,
 }: {
   readonly install: InstallState
   readonly t: Translate
@@ -1258,74 +1225,13 @@ function InstallDialog({
   readonly onToggleDetails: () => void
   readonly onEnableNow: () => void
   readonly onApproveBuilds: () => void
-  readonly onToggleRegistry: () => void
-  readonly onChooseRegistry: (choice: RegistryChoice) => void
-  /** From the failed screen: back to the spec with the registry options unfolded. */
-  readonly onChangeRegistry: () => void
-  readonly onUseGithubMirror: () => void
 }): ReactNode {
   const errorId = useId()
-  const templateHintId = useId()
   const guideId = useId()
   const approvalId = useId()
-  const registryId = useId()
-  const registryErrorId = useId()
   const [guideOpen, setGuideOpen] = useState(false)
-  const [customRegistryDraft, setCustomRegistryDraft] = useState('')
   const { phase } = install
-  // The registry options float over the dialog from their toggle, so unfolding them never adds to its height;
-  // the store folds them when a run starts, so they show at the spec only.
-  const registryToggleRef = useRef<HTMLButtonElement | null>(null)
-  const registryPanelRef = useRef<HTMLFieldSetElement | null>(null)
-  const registryCustomRef = useRef<HTMLInputElement | null>(null)
-  const registryShown = install.registryOpen && phase === 'idle'
   const specComposition = useInstallComposition(install.open && phase === 'idle')
-  const registryComposition = useInstallComposition(install.open && registryShown)
-  const registryAnchorName = `--dsh-registry-${registryId.replaceAll(':', '')}`
-  useEffect(() => {
-    if (registryShown && install.registryError) registryCustomRef.current?.focus()
-  }, [registryShown, install.registryError])
-  // The hook only ever asks to close.
-  useDismissOnOutsidePointer(registryToggleRef, registryShown, onToggleRegistry, registryPanelRef)
-  useEffect(() => {
-    if (!registryShown) return
-    // Escape folds the options and goes no further: the dialog under them listens for the same key.
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      onToggleRegistry()
-    }
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => { document.removeEventListener('keydown', onKeyDown, true) }
-  }, [registryShown, onToggleRegistry])
-  if (githubRecoveryRegistry(install) !== undefined) {
-    const anotherWay = asksMirror(install)
-    return (
-      <Modal
-        open={install.open}
-        onClose={onClose}
-        title={t(install.failure?.kind === 'timeout' ? 'installGithubTimeoutTitle' : 'installGithubFailedTitle')}
-        closeLabel={t('close')}
-        description={t('installGithubFailedDescription')}
-        footer={(
-          <>
-            <Button variant="outline" onClick={onClose}>{t('cancel')}</Button>
-            <Button
-              variant="primary"
-              autoFocus
-              onClick={() => {
-                // The mirror is already asked, so the form opens with the package-name guide.
-                if (anotherWay) setGuideOpen(true)
-                onUseGithubMirror()
-              }}
-            >
-              {t(anotherWay ? 'installTryAnotherWay' : 'installUseGithubMirror')}
-            </Button>
-          </>
-        )}
-      />
-    )
-  }
   if ((phase === 'idle' || phase === 'checking') && install.confirmed !== undefined) {
     // A confirmed spec has no form to return to: the dialog names the plugin and version above the spec, with its
     // check, a refusal with a retry, or, after a cancelled run, Install.
@@ -1352,7 +1258,7 @@ function InstallDialog({
             : problem === null
               ? null
               : (
-                <p className={css.inputError} role="alert">{inputProblemSentence(problem, t, install.registries?.resolved ?? null)}</p>
+                <p className={css.inputError} role="alert">{inputProblemSentence(problem, t)}</p>
               )}
         </div>
       </Modal>
@@ -1361,20 +1267,14 @@ function InstallDialog({
   if (phase === 'idle' || phase === 'checking') {
     const checking = phase === 'checking'
     const empty = install.spec.trim() === ''
-    const choice = install.registry
-    const resolved = install.registries?.resolved ?? null
-    const chosenTitle = choice.kind === 'custom' ? t('registryCustom') : registryText(choice.registry, t, resolved).name
-    const inputSentence = install.inputError === null ? null : inputProblemSentence(install.inputError, t, resolved)
-    const templateHint = install.spec === INSTALL_GIT_EXAMPLE
-      ? t('installGitTemplateHint')
-      : install.spec === INSTALL_PATH_EXAMPLE ? t('installPathTemplateHint') : null
+    const inputSentence = install.inputError === null ? null : inputProblemSentence(install.inputError, t)
     return (
       <Modal
         open={install.open}
         onClose={onClose}
         title={t('installTitle')}
         closeLabel={t('close')}
-        {...install.mirrorRecovery ? {} : { description: t('installDescription') }}
+        description={t('installDescription')}
         className={css.installDialog as string}
         contentClassName={css.installContent as string}
         footer={(
@@ -1397,14 +1297,13 @@ function InstallDialog({
           <div className={css.installField}>
             <input
               type="text"
-              autoFocus={install.mirrorRecovery === true}
               data-modal-autofocus
               value={install.spec}
               placeholder={t('installSpecPlaceholder')}
               disabled={checking}
-              aria-label={t(install.mirrorRecovery ? 'installPackageLabel' : 'installSpecLabel')}
+              aria-label={t('installSpecLabel')}
               aria-invalid={install.inputError !== null}
-              aria-describedby={inputSentence !== null ? errorId : templateHint !== null ? templateHintId : undefined}
+              aria-describedby={inputSentence !== null ? errorId : undefined}
               onChange={(event) => { onEditSpec(event.currentTarget.value) }}
               onCompositionStart={specComposition.onCompositionStart}
               onCompositionEnd={specComposition.onCompositionEnd}
@@ -1418,9 +1317,6 @@ function InstallDialog({
           {inputSentence === null
             ? null
             : <p id={errorId} className={css.inputError} role="alert">{inputSentence}</p>}
-          {inputSentence === null && templateHint !== null
-            ? <p id={templateHintId} className={css.templateHint} role="status">{templateHint}</p>
-            : null}
           <div className={css.optionsRow}>
             <button
               type="button"
@@ -1431,22 +1327,6 @@ function InstallDialog({
             >
               <IconChevronDownOutlineRegular className={css.guideChevron} aria-hidden="true" />
               <span>{t(guideOpen ? 'installGuideHide' : 'installGuideToggle')}</span>
-            </button>
-            <button
-              ref={registryToggleRef}
-              style={{ anchorName: registryAnchorName }}
-              type="button"
-              className={css.registryToggle}
-              aria-expanded={install.registryOpen}
-              aria-controls={registryId}
-              aria-haspopup="dialog"
-              disabled={checking}
-              onClick={onToggleRegistry}
-            >
-              <span>{t('registryToggle')}</span>
-              {' '}
-              <span className={css.registryChosen}>{chosenTitle}</span>
-              <IconChevronDownOutlineRegular className={css.guideChevron} aria-hidden="true" />
             </button>
           </div>
           {guideOpen
@@ -1478,89 +1358,6 @@ function InstallDialog({
               </div>
             )
             : null}
-          {registryShown
-            ? createPortal(
-              <fieldset
-                ref={registryPanelRef}
-                id={registryId}
-                className={css.registry}
-                style={{ positionAnchor: registryAnchorName }}
-                data-install-registry
-                aria-label={t('registryLegend')}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || event.nativeEvent.isComposing) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  const radio = event.currentTarget.querySelector<HTMLInputElement>('input[type="radio"]:checked')
-                  const field = registryCustomRef.current
-                  if (event.shiftKey && event.target === field) radio?.focus()
-                  else if (!event.shiftKey && event.target !== field) field?.focus()
-                  else {
-                    onToggleRegistry()
-                    registryToggleRef.current?.focus()
-                  }
-                }}
-              >
-                {offeredRegistries(install.registries).map((registry) => {
-                  const checked = choice.kind === 'offered' && choice.registry === registry
-                  return (
-                    <label key={registry ?? ''} className={css.registryOption} data-checked={checked}>
-                      <input type="radio" name={registryId} checked={checked} onChange={() => {
-                        if (choice.kind === 'custom') setCustomRegistryDraft(choice.url)
-                        onChooseRegistry({ kind: 'offered', registry })
-                      }} />
-                      <span className={css.registryTitle}>{registryOption(registry, t, resolved)}</span>
-                    </label>
-                  )
-                })}
-                <div className={css.registryOption} data-checked={choice.kind === 'custom'}
-                  onClick={(event) => {
-                    // Keep label activation from moving focus back to the radio.
-                    if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
-                    registryCustomRef.current?.focus()
-                  }}>
-                  <label className={css.registryCustomPick}>
-                    <input
-                      type="radio"
-                      name={registryId}
-                      checked={choice.kind === 'custom'}
-                      onChange={() => {
-                        onChooseRegistry({ kind: 'custom', url: customRegistryDraft })
-                        registryCustomRef.current?.focus()
-                      }}
-                    />
-                    <span className={css.registryTitle}><span>{t('registryCustom')}</span></span>
-                  </label>
-                  <input
-                    ref={registryCustomRef}
-                    type="text"
-                    className={css.registryCustomField}
-                    aria-label={t('registryCustom')}
-                    placeholder={t('registryCustomPlaceholder')}
-                    value={choice.kind === 'custom' ? choice.url : customRegistryDraft}
-                    aria-invalid={install.registryError}
-                    aria-describedby={install.registryError ? registryErrorId : undefined}
-                    onFocus={() => {
-                      if (pointerModality() && choice.kind !== 'custom') onChooseRegistry({ kind: 'custom', url: customRegistryDraft })
-                    }}
-                    onChange={(event) => { onChooseRegistry({ kind: 'custom', url: event.currentTarget.value }) }}
-                    onCompositionStart={registryComposition.onCompositionStart}
-                    onCompositionEnd={registryComposition.onCompositionEnd}
-                    onBlur={registryComposition.onBlur}
-                    onKeyDown={(event) => {
-                      if (registryComposition.isComposing(event.nativeEvent)) return
-                      if (event.key === 'Enter' && !empty) onRun()
-                    }}
-                  />
-                  {install.registryError
-                    ? <p id={registryErrorId} className={css.inputError} role="alert">{t('registryCustomInvalid')}</p>
-                    : null}
-                  <span className={css.registryHint}>{t('registryCustomHint')}</span>
-                </div>
-              </fieldset>,
-              document.body,
-            )
-            : null}
         </div>
       </Modal>
     )
@@ -1581,19 +1378,6 @@ function InstallDialog({
   const pendingBuilds = phase === 'failed' ? install.failure?.pendingBuilds ?? [] : []
   const approvable = pendingBuilds.length > 0
   const firstRun = install.runs[0]
-  // The registries the Host asked, once there is more than one: the attempt under way while it runs, a badge on each run.
-  const asked = install.attempts !== null && install.attempts.registries.length > 1 ? install.attempts : null
-  const current = asked === null ? undefined : asked.registries.at(-1)
-  const previous = asked === null ? undefined : asked.registries.at(-2)
-  const resolved = install.registries?.resolved ?? null
-  const attemptLine = pending && asked !== null && current !== undefined && previous !== undefined
-    ? t('installAttempt', {
-      previous: registryText(previous, t, resolved).name, registry: registryText(current, t, resolved).name,
-      index: String(asked.registries.length), total: String(asked.total),
-    })
-    : null
-  // Another registry is worth offering only for a failure the Host laid at the one it asked.
-  const changeable = phase === 'failed' && !approvable && install.failure?.failedAt === 'registry' && install.confirmed === undefined
   const subject = install.subject
   return (
     <Modal open={install.open} onClose={onClose} title={heading} headless className={css.installDialog as string}>
@@ -1628,12 +1412,11 @@ function InstallDialog({
             </span>
             <h2 className={css.wizardTitle} role={phase === 'failed' ? 'alert' : 'status'}>{heading}</h2>
             {phase === 'done' && subject?.bundled ? <p className={css.wizardSub}>{t('installBundledDescription')}</p> : null}
-            {phase === 'failed' ? <p className={css.wizardSub}>{failureText(install.failure, t, install)}</p> : null}
+            {phase === 'failed' ? <p className={css.wizardSub}>{failureText(install.failure, t)}</p> : null}
             {phase === 'failed' && failure?.stage === 'enable' && failure.enabled === true
               && (failure.code !== undefined || failure.reason !== '')
               ? <p className={css.wizardSub}>{t('installFailedEnabling')}</p>
               : null}
-            {attemptLine === null ? null : <p className={css.wizardSub}>{attemptLine}</p>}
             {uncertaintyText === null ? null : <p className={css.wizardSub} role="alert">{uncertaintyText}</p>}
             {phase === 'unknown' ? <p className={css.wizardSub}>{t('installUnknownDescription')}</p> : null}
           </div>
@@ -1660,18 +1443,6 @@ function InstallDialog({
           {phase === 'done' && install.restartRequired
             ? <p className={css.resultWarn} role="status">{restartText('installDoneRestart', install.restartReason, t)}</p>
             : null}
-          {phase === 'done' && subject?.kind === 'registry' && subject.name !== undefined && subject.version !== undefined
-            && install.installedVersion !== null && install.installedVersion !== subject.version
-            // A fallback registry can serve another release than the one inspected, so only a single-registry run is explained.
-            && (install.attempts?.registries.length ?? 1) === 1
-            ? (
-              <p className={css.resultWarn} role="status">
-                {t('installDoneOtherVersion', {
-                  installed: install.installedVersion, version: subject.version, exact: `${subject.name}@${subject.version}`,
-                })}
-              </p>
-            )
-            : null}
           {phase === 'done' && install.approvedBuilds.length > 0
             ? <p className={css.result} role="status">{t('installDoneApproved', { names: install.approvedBuilds.join(', ') })}</p>
             : null}
@@ -1693,9 +1464,6 @@ function InstallDialog({
             {phase === 'failed' && !approvable
               ? (
                 <span className={css.wizardActions}>
-                  {changeable
-                    ? <Button variant="outline" size="sm" className={css.footAction} onClick={onChangeRegistry}>{t('installChangeRegistry')}</Button>
-                    : null}
                   <Button variant="primary" size="sm" className={css.footAction} onClick={onRun}>{t('installRetry')}</Button>
                 </span>
               )
@@ -1709,13 +1477,9 @@ function InstallDialog({
                   : settledDetails
                     ? <p className={css.installLocation}>{t('installDetailsNoOutput')}</p>
                     : null}
-                {install.runs.map((run, index) => {
-                  const registry = asked?.registries[index]
+                {install.runs.map((run) => {
                   return (
                     <div key={run.jobId} className={css.run}>
-                      {registry === undefined
-                        ? null
-                        : <p className={css.attemptBadge}>{t('installAttemptBadge', { index: String(index + 1), registry: registryText(registry, t, resolved).name })}</p>}
                       <TerminalBlock
                         command={run.command}
                         output={run.output}
@@ -2103,10 +1867,6 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
         onToggleDetails={props.toggleInstallDetails}
         onEnableNow={() => { setActivation(state.install.installed); props.enableInstalled() }}
         onApproveBuilds={props.approveBuildsAndRetry}
-        onToggleRegistry={props.toggleRegistryOptions}
-        onChooseRegistry={props.chooseRegistry}
-        onChangeRegistry={props.changeRegistry}
-        onUseGithubMirror={props.useGithubMirror}
       />
       {state.confirm === null
         ? null
@@ -2196,7 +1956,7 @@ export function PluginCenterPage(props: PluginCenterPageProps): ReactNode {
               : {}}>
             {renderSlot('plugins.tab', {
               install: props.installFrom,
-              update: props.openGitUpdate,
+              update: props.openTabUpdate,
               openPackage: props.openInstalledPackage,
               setSubpage,
             }, { only: tab })}
@@ -2224,10 +1984,6 @@ export function PluginCenterPage(props: PluginCenterPageProps): ReactNode {
         onToggleDetails={props.toggleInstallDetails}
         onEnableNow={props.enableInstalled}
         onApproveBuilds={props.approveBuildsAndRetry}
-        onToggleRegistry={props.toggleRegistryOptions}
-        onChooseRegistry={props.chooseRegistry}
-        onChangeRegistry={props.changeRegistry}
-        onUseGithubMirror={props.useGithubMirror}
       />
     </section>
   )

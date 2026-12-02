@@ -32,7 +32,7 @@ async function fixture(indexes: readonly string[] = [URL_A]) {
     listVersionExemptions() { return { exemptions: {}, warnings: [] } }
   }
   await ctx.plugin(Manager)
-  await ctx.plugin(PluginMarket, { indexes: [...indexes], detailCacheDir: UNUSED_CACHE })
+  await ctx.plugin(PluginMarket, { fixedIndexes: [...indexes], detailCacheDir: UNUSED_CACHE })
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
@@ -85,7 +85,7 @@ it('lists usable Git addresses without exposing invalid Git addresses from the p
   expect((await call({ action: 'list_indexes' })).json).toEqual({ indexes: [{ url: git, title: null }] })
 })
 
-it('pages plugins with the default version\'s install target and registry plugin_manager accepts', async () => {
+it('pages plugins with the default version\'s install target plugin_manager accepts', async () => {
   serve(document)
   const { call } = await fixture()
   const first = await call({ action: 'list_plugins', target: URL_A, limit: 2 })
@@ -98,7 +98,7 @@ it('pages plugins with the default version\'s install target and registry plugin
         labels: ['official'], sortKeys: { downloads: 5 }, installation: { status: 'not-installed' },
         defaultVersion: {
           version: '1.0.0', published: '2026-09-27T02:40:00.000Z', compatibility: { compatible: true },
-          install: { target: 'dsh-a@1.0.0', registry: 'https://r.example/' },
+          install: { target: 'dsh-a@1.0.0' },
         },
         versionCount: 2,
       },
@@ -225,7 +225,7 @@ it('registers the tool only while the pluginMarket service is mounted', async ()
   await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(tool)
   expect(ctx.tools.get('plugin_market')).toBeUndefined()
-  const market = await ctx.plugin(PluginMarket, { indexes: [], detailCacheDir: UNUSED_CACHE })
+  const market = await ctx.plugin(PluginMarket, { fixedIndexes: [], detailCacheDir: UNUSED_CACHE })
   await vi.waitFor(() => { expect(ctx.tools.get('plugin_market')).toBeDefined() })
   await market.dispose()
   await vi.waitFor(() => { expect(ctx.tools.get('plugin_market')).toBeUndefined() })

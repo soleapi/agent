@@ -125,7 +125,7 @@ it('keeps an unstarted proposal across later human messages and lets the next pr
     status: 'settled', decision: { cardId, action: ACTION, phase: 'replaced' },
   })
   expect(f.startActivation).not.toHaveBeenCalled()
-  expect(f.manager.installBundle).not.toHaveBeenCalled()
+  expect(f.manager.installLocalBundle).not.toHaveBeenCalled()
 })
 
 it('keeps accepted work and its retry available across later user messages', async () => {

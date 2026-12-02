@@ -1,13 +1,10 @@
 /** Persistent manager behavior through a real profile Include and Loader. */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { once } from 'node:events'
-import { createServer } from 'node:http'
-import type { Socket } from 'node:net'
+import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { execa } from 'execa'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
 import {
@@ -23,8 +20,7 @@ import Timer from '@deepseek-ai/cordis-plugin-timer'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { Group } from '@deepseek-ai/cordis-plugin-loader'
 import * as operations from '../src/operations.ts'
-import * as githubConnection from '../src/github-connection.ts'
-import * as gitTransport from '../src/git-transport.ts'
+import * as reviewed from '../src/reviewed.ts'
 import { parse, parseDocument } from 'yaml'
 import { isolateGitCommandLineConfig } from './git-environment.ts'
 
@@ -32,6 +28,48 @@ import { isolateGitCommandLineConfig } from './git-environment.ts'
 let restoreGitCommandLineConfig: () => void
 beforeAll(() => { restoreGitCommandLineConfig = isolateGitCommandLineConfig() })
 afterAll(() => { restoreGitCommandLineConfig() })
+// Plugins install from SoleAPI's own registry unless the environment names a staging origin.
+beforeAll(() => { vi.stubEnv('DSH_SOLEAPI_ORIGIN', '') })
+afterAll(() => { vi.unstubAllEnvs() })
+
+/** SoleAPI's plugin registry, as the manager uses it when DSH_SOLEAPI_ORIGIN names no other origin. */
+const REGISTRY = 'https://soleapi.com/api/public/plugins/npm/'
+
+/** The pnpm arguments `installBundle` passes for a reviewed `name@version`; a scoped name pins its scope to SoleAPI too. */
+function reviewedArgs(name: string, version = '1.0.0'): string[] {
+  const scope = /^(@[^/]+)\//.exec(name)?.[1]
+  return [
+    'add', `${name}@${version}`, '--save-exact', `--registry=${REGISTRY}`,
+    ...scope === undefined ? [] : [`--config.${scope}:registry=${REGISTRY}`], `--config.minimumReleaseAgeExclude=${name}`,
+  ]
+}
+
+/**
+ * SoleAPI's answer for a reviewed plugin: each version a bundle unless its manifest says otherwise, `latest` the last one.
+ * @param name - the package name.
+ * @param versions - published versions with their manifest fields.
+ * @param time - publication times.
+ * @returns the reviewed answer.
+ */
+function reviewedAnswer(
+  name: string, versions: Record<string, Record<string, unknown>> = { '1.0.0': {} }, time: Record<string, string> = {},
+): reviewed.ReviewedPackage {
+  const listed = Object.keys(versions)
+  return {
+    status: 'reviewed',
+    packument: {
+      'dist-tags': listed.length === 0 ? {} : { latest: listed.at(-1) as string },
+      'versions': Object.fromEntries(Object.entries(versions).map(([version, manifest]) =>
+        [version, { name, version, dsh: { bundle: { patch: './cordis.patch.yml' } }, ...manifest }])),
+      time,
+    },
+  }
+}
+
+/** The package an `add` names, without the exact version `installBundle` pins. */
+function addedName(args: readonly string[]): string {
+  return String(args[1]).replace(/(?<=.)@[^@/]*$/, '')
+}
 
 async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, prepare?: (ctx: Context) => void, config: Config = {}, packageManager?: ProfileContext['packageManager'], prepareFiles?: (dir: string) => void, sourceInstallation = false) {
   const temporaryHome = mkdtempSync(join(tmpdir(), 'plugin-manager-'))
@@ -79,11 +117,9 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
     ctx.provide('profileContext', profile)
     ctx.loader.builtins.manager = PluginManager
   })
-  // What pnpm's own configuration names is read from pnpm before every registry plan; the fixture answers npm's own registry.
-  const registry = vi.spyOn(operations, 'readProfileRegistry').mockResolvedValue('https://registry.npmjs.org/')
-  const connection = vi.spyOn(githubConnection, 'checkGithubConnection').mockResolvedValue(undefined)
-  const gitConnection = vi.spyOn(githubConnection, 'checkGitConnection').mockResolvedValue(undefined)
-  onTestFinished(() => { registry.mockRestore(); connection.mockRestore(); gitConnection.mockRestore() })
+  // SoleAPI answers every name as a reviewed plugin at 1.0.0 unless a test says otherwise.
+  const review = vi.spyOn(reviewed, 'readReviewedPackage').mockImplementation((_registry, name) => Promise.resolve(reviewedAnswer(name)))
+  onTestFinished(() => { review.mockRestore() })
   let stopHmr = async () => {}
   if (reload === 'live') {
     await ctx.plugin(Timer)
@@ -91,7 +127,7 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
     stopHmr = () => owner.dispose()
     await ctx.hmr.runExclusive(async () => {})
   }
-  return { ctx, dir, manager: ctx.pluginManager, bundle, profile, stopHmr, overlayPath, connection, gitConnection }
+  return { ctx, dir, manager: ctx.pluginManager, bundle, profile, stopHmr, overlayPath, review }
 }
 
 it.each(['live', 'startup'] as const)('refuses an unsupported bundle before saving or applying it with %s reload', async (reload) => {
@@ -127,227 +163,6 @@ it('allows supported bundle activation and permits deselecting an unsupported sa
   writeFileSync(path, JSON.stringify(metadata))
   expect(await manager.setBundleEnabled('extra', false)).toMatchObject({ changed: true, application: 'applied' })
 })
-
-it.each(['network', 'timeout'] as const)('stops a GitHub %s before pnpm and attributes it to the repository', async (kind) => {
-  const { ctx, manager, dir, connection } = await fixture()
-  const chunks: PluginInstallLogChunk[] = []
-  ctx.on('plugin-manager/install-log', (chunk) => { chunks.push(chunk) })
-  const before = readFileSync(join(dir, 'package.json'), 'utf8')
-  const argv = ['git', '-c', 'credential.helper=', 'ls-remote', '--', 'https://github.com/acme/dsh-plugin.git', 'HEAD']
-  const checked = {
-    argv, exitCode: 1, output: 'GitHub check failed', truncated: false, logPath: join(dir, 'git.log'), kind,
-    ...kind === 'timeout' ? { timedOut: true } : {},
-  }
-  connection.mockResolvedValue(checked)
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm')
-  onTestFinished(() => { pnpm.mockRestore() })
-  const requestId = '824103ec-bc45-489d-bb85-5b4fe0aefc78' as PluginInstallRequestId
-  const result = await manager.installBundle('https://github.com/acme/dsh-plugin.git', { requestId })
-  expect(result).toMatchObject({
-    application: 'failed', changed: false, stage: 'install', failedAt: 'spec-host',
-    packageResult: { exitCode: 1, output: 'GitHub check failed', truncated: false, logPath: join(dir, 'git.log'), kind },
-  })
-  // The command line belongs to the streamed run only; the answer stays a plain package result.
-  expect(result.packageResult).not.toHaveProperty('argv')
-  expect(pnpm).not.toHaveBeenCalled()
-  expect(connection).toHaveBeenCalledWith(expect.objectContaining({ host: 'github.com' }), dir, expect.objectContaining({ timeoutMs: 5000 }))
-  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
-  // The check is the installation's only run, so its diagnostic reaches the details panel. A timed-out Git has no exit
-  // code of its own, so its chunk reports none instead of the status the timeout coerced.
-  expect(chunks).toEqual([{
-    requestId, jobId: expect.any(String) as string, argv, cwd: dir, stream: 'stderr', text: 'GitHub check failed',
-    exitCode: kind === 'timeout' ? null : 1,
-  }])
-  // Without a request id there is no installation to stream the failed check under.
-  chunks.length = 0
-  expect(await manager.installBundle('https://github.com/acme/dsh-plugin.git')).toMatchObject({ failedAt: 'spec-host' })
-  expect(chunks).toEqual([])
-})
-
-it('leaves non-network GitHub errors to pnpm and forwards profile Git environment and deadline', async () => {
-  const env = { GIT_CONFIG_GLOBAL: '/application/git.config' }
-  const { ctx, manager, connection } = await fixture('live', false, undefined, { githubConnectionTimeoutMs: 8000 }, { command: 'pnpm', args: [], env })
-  const chunks: PluginInstallLogChunk[] = []
-  ctx.on('plugin-manager/install-log', (chunk) => { chunks.push(chunk) })
-  connection.mockResolvedValue({
-    argv: ['git', '-c', 'credential.helper=', 'ls-remote', '--', 'https://github.com/acme/private-plugin', 'HEAD'],
-    exitCode: 128, output: 'fatal: Authentication failed', truncated: false, logPath: 'git.log', kind: 'unknown',
-  })
-  const failure = { exitCode: 1, output: 'pnpm owns authentication', truncated: false, logPath: 'pnpm.log', kind: 'unknown' as const }
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue(failure)
-  onTestFinished(() => { pnpm.mockRestore() })
-  const result = await manager.installBundle('github:acme/private-plugin')
-  expect(result.application).toBe('failed')
-  expect(result.packageResult).toEqual(failure)
-  expect(pnpm).toHaveBeenCalledOnce()
-  expect(result.failedAt).toBeUndefined()
-  expect(connection).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ timeoutMs: 8000, env }))
-  // A check failure pnpm may resolve streams no run of its own.
-  expect(chunks.filter(chunk => chunk.argv[0] === 'git')).toEqual([])
-})
-
-it('cancels an active GitHub check before starting pnpm', async () => {
-  const { manager, connection } = await fixture()
-  const entered = Promise.withResolvers<undefined>()
-  connection.mockImplementation(async (_spec, _dir, options) => {
-    entered.resolve(undefined)
-    await new Promise<void>((resolve) => { options.signal.addEventListener('abort', () => { resolve() }, { once: true }) })
-    return {
-      argv: ['git', '-c', 'credential.helper=', 'ls-remote', '--', 'https://github.com/acme/dsh-plugin', 'HEAD'],
-      exitCode: 1, output: 'cancelled', truncated: false, logPath: 'git.log', kind: 'unknown',
-    }
-  })
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm')
-  onTestFinished(() => { pnpm.mockRestore() })
-  const requestId = '824103ec-bc45-489d-bb85-5b4fe0aefc78' as PluginInstallRequestId
-  const installing = manager.installBundle('github:acme/dsh-plugin', { requestId })
-  await entered.promise
-  expect(await manager.cancelInstall(requestId)).toEqual({ status: 'cancelled' })
-  expect(await installing).toMatchObject({ application: 'cancelled', changed: false })
-  expect(pnpm).not.toHaveBeenCalled()
-})
-
-it('installs the spec the Git transport probe chooses with the profile Git environment and deadline', async () => {
-  const env = { GIT_CONFIG_GLOBAL: '/application/git.config' }
-  const { manager, dir } = await fixture('live', false, undefined, { gitTransportTimeoutMs: 7000 }, { command: 'pnpm', args: [], env })
-  const spec = 'git+https://git.example/team/sub/plugin.git#main'
-  const transport = vi.spyOn(gitTransport, 'chooseGitTransport').mockResolvedValue('git+ssh://git@git.example/team/sub/plugin.git#main')
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue({ exitCode: 1, output: 'stop', truncated: false, logPath: 'pnpm.log', kind: 'unknown' })
-  onTestFinished(() => { transport.mockRestore(); pnpm.mockRestore() })
-  expect((await manager.installBundle(spec)).application).toBe('failed')
-  expect(transport).toHaveBeenCalledWith(expect.objectContaining({ kind: 'git', spec }), dir, expect.objectContaining({ timeoutMs: 7000, env }))
-  expect(pnpm.mock.calls[0]?.[1]).toEqual(['add', 'git+ssh://git@git.example/team/sub/plugin.git#main'])
-})
-
-it('attributes a failure to the host of the SSH spec the probe chose, which carries no HTTPS port', async () => {
-  const { manager } = await fixture()
-  const transport = vi.spyOn(gitTransport, 'chooseGitTransport').mockResolvedValue('git+ssh://git@git.example/team/plugin.git#main')
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue({
-    exitCode: 1, output: 'ssh: Could not resolve hostname git.example: nodename nor servname provided', truncated: false, logPath: 'pnpm.log',
-  })
-  onTestFinished(() => { transport.mockRestore(); pnpm.mockRestore() })
-  expect(await manager.installBundle('git+https://git.example:8443/team/plugin.git#main')).toMatchObject({ application: 'failed', failedAt: 'spec-host' })
-  expect(pnpm).toHaveBeenCalledOnce()
-})
-
-it('cancels an active Git transport probe before starting pnpm', async () => {
-  const { manager } = await fixture()
-  const entered = Promise.withResolvers<undefined>()
-  const transport = vi.spyOn(gitTransport, 'chooseGitTransport').mockImplementation(async (spec, _dir, options) => {
-    entered.resolve(undefined)
-    await new Promise<void>((resolve) => { options.signal.addEventListener('abort', () => { resolve() }, { once: true }) })
-    return spec.spec
-  })
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm')
-  onTestFinished(() => { transport.mockRestore(); pnpm.mockRestore() })
-  const requestId = '5f0c1f8e-3f5e-4a59-9a43-1d0c5c3f7a21' as PluginInstallRequestId
-  const installing = manager.installBundle('git+https://git.example/team/plugin.git', { requestId })
-  await entered.promise
-  expect(await manager.cancelInstall(requestId)).toEqual({ status: 'cancelled' })
-  expect(await installing).toMatchObject({ application: 'cancelled', changed: false })
-  expect(pnpm).not.toHaveBeenCalled()
-})
-
-it('waits for the GitHub check before installing and activating the bundle', async () => {
-  const { manager, dir, bundle, connection } = await fixture()
-  const entered = Promise.withResolvers<undefined>()
-  const release = Promise.withResolvers<undefined>()
-  connection.mockImplementation(async () => { entered.resolve(undefined); await release.promise; return undefined })
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async () => {
-    bundle('addon', [])
-    const manifest = readProfileManifest('test', dir)
-    manifest.dependencies = { ...manifest.dependencies, addon: '1.0.0' }
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-    return { exitCode: 0, output: 'installed', truncated: false, logPath: join(dir, 'pnpm.log') }
-  })
-  const installing = manager.installBundle('github:acme/addon')
-  onTestFinished(async () => { release.resolve(undefined); await installing; pnpm.mockRestore() })
-  await entered.promise
-  expect(pnpm).not.toHaveBeenCalled()
-  release.resolve(undefined)
-  expect(await installing).toMatchObject({ application: 'applied', changed: true, bundle: 'addon' })
-  expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toContain('addon')
-})
-
-it('disposal waits for an active GitHub check to stop', async () => {
-  const { ctx, manager, connection } = await fixture('startup')
-  const entered = Promise.withResolvers<undefined>()
-  const released = Promise.withResolvers<undefined>()
-  connection.mockImplementation(async (_spec, _dir, options) => {
-    entered.resolve(undefined)
-    await new Promise<void>((resolve) => { options.signal.addEventListener('abort', () => { resolve() }, { once: true }) })
-    released.resolve(undefined)
-    return {
-      argv: ['git', '-c', 'credential.helper=', 'ls-remote', '--', 'https://github.com/acme/addon', 'HEAD'],
-      exitCode: 1, output: 'cancelled', truncated: false, logPath: 'git.log', kind: 'unknown',
-    }
-  })
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm')
-  onTestFinished(() => { pnpm.mockRestore() })
-  const installing = manager.installBundle('github:acme/addon')
-  await entered.promise
-  await ctx.fiber.dispose()
-  await released.promise
-  expect(await installing).toMatchObject({ application: 'cancelled', changed: false })
-  expect(pnpm).not.toHaveBeenCalled()
-})
-
-it.each(['github:acme/connected', 'https://github.com/acme/connected.git', 'git+ssh://git@github.com/acme/connected.git'])(
-  'installs %s through real Git and pnpm with private repository SSH fallback', async (spec) => {
-    const pnpm = fileURLToPath(new URL('../../../../apps/desktop/node_modules/pnpm/bin/pnpm.mjs', import.meta.url))
-    const env = { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1' }
-    const { manager, dir, connection } = await fixture('startup', false, undefined, {}, {
-      command: process.execPath, args: ['--expose-internals', pnpm], env,
-    })
-    connection.mockRestore()
-    const repository = join(dir, 'repository')
-    mkdirSync(repository)
-    env.GIT_CONFIG_GLOBAL = join(dir, 'git.config')
-    writeFileSync(env.GIT_CONFIG_GLOBAL, '')
-    const git = (args: string[]) => execa('git', args, { cwd: repository, env })
-    await git(['init', '--initial-branch=main'])
-    const name = '@test/github-connected'
-    writeFileSync(join(repository, 'package.json'), JSON.stringify({ name, version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-    writeFileSync(join(repository, 'cordis.patch.yml'), '[]\n')
-    await git(['add', '.'])
-    await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture bundle'])
-    const requests: string[] = []
-    const sockets = new Set<Socket>()
-    const proxy = createServer((_request, response) => {
-      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="fixture"' })
-      response.end()
-    })
-    proxy.on('connection', (socket) => {
-      sockets.add(socket)
-      socket.once('close', () => { sockets.delete(socket) })
-    })
-    proxy.on('connect', (request, socket) => {
-      requests.push(request.url ?? '')
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
-    })
-    onTestFinished(async () => {
-      for (const socket of sockets) socket.destroy()
-      await new Promise<void>((resolve, reject) => { proxy.close((error) => { if (error) reject(error); else resolve() }) })
-    })
-    proxy.listen(0, '127.0.0.1')
-    await once(proxy, 'listening')
-    const address = proxy.address()
-    if (address === null || typeof address === 'string') throw new Error('proxy did not bind a TCP port')
-    const proxyUrl = `http://127.0.0.1:${String(address.port)}`
-    writeFileSync(env.GIT_CONFIG_GLOBAL, `[url "${pathToFileURL(repository).href}"]\n insteadOf = ssh://git@github.com/acme/connected.git\n insteadOf = git@github.com:acme/connected.git\n[url "${proxyUrl}/"]\n insteadOf = https://github.com/\n[http]\n proxy =\n`)
-    // pnpm probes HTTPS with Node before falling back to SSH, even for an SSH spec.
-    // Route that HTTP request to our proxy too; Git's URL rewrite alone cannot isolate it.
-    const manifest = readProfileManifest('test', dir)
-    delete manifest.dependencies
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-    writeFileSync(join(dir, '.npmrc'), `store-dir=${join(dir, 'store').replaceAll('\\', '/')}\nhttps-proxy=${proxyUrl}\nproxy=${proxyUrl}\nnoproxy=\n`)
-    const result = await manager.installBundle(spec, { enabled: false })
-    expect(result.error).toBeUndefined()
-    expect(result).toMatchObject({ changed: true, bundle: name, packageResult: { exitCode: 0 } })
-    expect(readProfileManifest('test', dir).dependencies).toHaveProperty(name)
-    expect(requests).toContain('github.com:443')
-  },
-)
 
 it.each(['missing package', 'invalid manifest', 'not a bundle', 'missing patch', 'invalid patch'])(
   'boots with %s, lists its error, and permits deselection without enabling the broken bundle', async (failure) => {
@@ -771,7 +586,7 @@ it('installs only valid bundle declarations and honors installation without acti
   delete initial.dependencies
   writeFileSync(join(dir, 'package.json'), JSON.stringify(initial))
   const install = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async (_context, args) => {
-    const name = String(args[1])
+    const name = addedName(args)
     bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
     if (name === 'another-bundle') {
       writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
@@ -838,56 +653,27 @@ it('retains approved policy and reports it as changed when the registry fails be
 
 it('runs a real pnpm dependency script only after approval and retry', async () => {
   const { manager, dir, profile } = await fixture('startup')
-  const addon = join(profile.cwd, 'addon')
+  // A local tarball is copied into the profile, so pnpm runs its install script; a bare directory would be linked.
+  const addon = join(profile.cwd, 'package')
   mkdirSync(addon)
   writeFileSync(join(addon, 'package.json'), JSON.stringify({ name: 'approval-fixture-addon', version: '1.0.0',
     scripts: { install: 'node build.cjs' }, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
   writeFileSync(join(addon, 'build.cjs'), 'require("node:fs").writeFileSync("built.txt", "built")\n')
   writeFileSync(join(addon, 'cordis.patch.yml'), '[]\n')
+  const tarball = join(profile.cwd, 'approval-fixture-addon-1.0.0.tgz')
+  execFileSync('tar', ['-czf', tarball, '-C', profile.cwd, 'package'])
   writeFileSync(join(dir, 'package.json'), '{"name":"approval-fixture","private":true}\n')
   const policy = parseDocument(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'))
   policy.set('offline', true)
   policy.set('storeDir', join(profile.cwd, 'store'))
   writeFileSync(join(dir, 'pnpm-workspace.yaml'), String(policy))
-  const blocked = await manager.installBundle('file:./addon', { enabled: false })
+  const blocked = await manager.installLocalBundle(tarball, { enabled: false })
   expect(blocked, JSON.stringify(blocked)).toMatchObject({ application: 'failed', packageResult: { kind: 'build-blocked' } })
   expect(blocked.pendingBuilds).toHaveLength(1)
   const built = join(dir, 'node_modules', 'approval-fixture-addon', 'built.txt')
   expect(existsSync(built)).toBe(false)
   expect(readProfileManifest('test', dir).dependencies?.['approval-fixture-addon']).toBeUndefined()
-  const allowed = await manager.installBundle('file:./addon', { enabled: false, approvedBuilds: blocked.pendingBuilds! })
-  expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
-  expect(readFileSync(built, 'utf8')).toBe('built')
-})
-
-it('offers approval for a real git-hosted package pnpm refused to prepare', async () => {
-  // Both the fixture's Git and the manager's pnpm child read only this empty configuration.
-  const env = { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1' }
-  const pnpm = fileURLToPath(new URL('../../../../apps/desktop/node_modules/pnpm/bin/pnpm.mjs', import.meta.url))
-  const { manager, dir, profile } = await fixture('startup', false, undefined, {}, { command: process.execPath, args: ['--expose-internals', pnpm], env })
-  const repository = join(profile.cwd, 'repository')
-  mkdirSync(repository)
-  env.GIT_CONFIG_GLOBAL = join(profile.cwd, 'git.config')
-  writeFileSync(env.GIT_CONFIG_GLOBAL, '')
-  const git = (args: string[]) => execa('git', args, { cwd: repository, env })
-  await git(['init', '--initial-branch=main'])
-  writeFileSync(join(repository, 'package.json'), JSON.stringify({ name: '@test/git-prepared', version: '1.0.0',
-    scripts: { prepare: 'node build.cjs' }, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  writeFileSync(join(repository, 'build.cjs'), 'require("node:fs").writeFileSync("built.txt", "built")\n')
-  writeFileSync(join(repository, 'cordis.patch.yml'), '[]\n')
-  await git(['add', '.'])
-  await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture bundle'])
-  writeFileSync(join(dir, 'package.json'), '{"name":"git-approval-fixture","private":true}\n')
-  const policy = parseDocument(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'))
-  policy.set('storeDir', join(profile.cwd, 'store'))
-  writeFileSync(join(dir, 'pnpm-workspace.yaml'), String(policy))
-  const spec = `git+${pathToFileURL(repository).href}`
-  const blocked = await manager.installBundle(spec, { enabled: false })
-  expect(blocked, JSON.stringify(blocked)).toMatchObject({ application: 'failed', packageResult: { kind: 'build-blocked' } })
-  expect(blocked.pendingBuilds).toEqual([expect.stringMatching(/^@test\/git-prepared@git\+file:.*#[0-9a-f]{40}$/)])
-  const built = join(dir, 'node_modules', '@test', 'git-prepared', 'built.txt')
-  expect(existsSync(built)).toBe(false)
-  const allowed = await manager.installBundle(spec, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
+  const allowed = await manager.installLocalBundle(tarball, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
   expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
   expect(readFileSync(built, 'utf8')).toBe('built')
 })
@@ -967,12 +753,12 @@ it('restores the manifest and lockfile after a failed package run, classifying t
   })
   onTestFinished(() => { install.mockRestore() })
   const before = readFileSync(join(dir, 'package.json'), 'utf8')
-  // A registry that does not answer sends the installation on to the configured fallback; the failure reported is the last one's.
   expect(await manager.installBundle('partial')).toMatchObject({
     changed: false, application: 'failed', stage: 'install', target: 'partial',
     error: { code: 'operation-error', diagnostic: expect.stringContaining('ENOTFOUND') as string },
-    packageResult: { exitCode: 42, kind: 'network' }, registries: [null, MIRROR],
+    packageResult: { exitCode: 42, kind: 'network' },
   })
+  expect(install).toHaveBeenCalledOnce()
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
   // A lockfile the run created is removed; one that existed is put back.
   expect(existsSync(lockPath)).toBe(false)
@@ -980,7 +766,7 @@ it('restores the manifest and lockfile after a failed package run, classifying t
   expect(await manager.installBundle('partial')).toMatchObject({ changed: false, application: 'failed' })
   expect(readFileSync(lockPath, 'utf8')).toBe('original lockfile\n')
   expect((await manager.listBundles()).some(row => row.name === 'partial')).toBe(false)
-  expect(install).toHaveBeenCalledTimes(4)
+  expect(install).toHaveBeenCalledTimes(2)
 })
 
 it('keeps saved changes after activation failure and allows a corrected configuration to retry', async () => {
@@ -1086,28 +872,53 @@ it('restores the manifest when the package pnpm added declares no bundle', async
   expect((await manager.listBundles()).some(row => row.name === 'plain')).toBe(false)
 })
 
-it('refuses to install over an installed package, by name, version or local directory, without running pnpm', async () => {
+it('refuses to install over an installed package, by name or local directory, without running pnpm', async () => {
   const { manager, dir } = await fixture()
   const install = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue({ exitCode: 0, output: '', truncated: false, logPath: '/operation.log' })
   onTestFinished(() => { install.mockRestore() })
-  for (const spec of ['extra', 'extra@2', join(dir, 'node_modules', 'extra'), `link:${join(dir, 'node_modules', 'extra')}`]) {
-    expect(await manager.installBundle(spec)).toMatchObject({ application: 'failed', stage: 'install', changed: false, error: { code: 'already-installed' } })
-  }
-  // A tarball saved as a path relative to the profile, and a refused install's script approvals, write nothing.
-  const manifest = readProfileManifest('test', dir)
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...manifest, dependencies: { extra: 'file:../extra-1.0.0.tgz' } }))
   const workspace = join(dir, 'pnpm-workspace.yaml')
   const settings = existsSync(workspace) ? readFileSync(workspace, 'utf8') : undefined
-  expect(await manager.installBundle(join(dir, '..', 'extra-1.0.0.tgz'), { approvedBuilds: ['native-provider'] }))
-    .toMatchObject({ application: 'failed', changed: false, error: { code: 'already-installed' } })
+  // A refused install's script approvals write nothing.
+  for (const result of [
+    await manager.installBundle('extra'), await manager.installBundle('extra@1.0.0', { approvedBuilds: ['native-provider'] }),
+    await manager.installLocalBundle(join(dir, 'node_modules', 'extra')),
+  ]) {
+    expect(result).toMatchObject({ application: 'failed', stage: 'install', changed: false, error: { code: 'already-installed' } })
+  }
   expect(existsSync(workspace) ? readFileSync(workspace, 'utf8') : undefined).toBe(settings)
-  // A self-hosted HTTPS Git spec matches the SSH form an earlier installation saved.
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...manifest, dependencies: { extra: 'git+ssh://git@git.example/team/sub/extra.git#main' } }))
-  expect(await manager.installBundle('git+https://git.example/team/sub/extra.git#main'))
-    .toMatchObject({ application: 'failed', changed: false, error: { code: 'already-installed' } })
-  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
   expect(install).not.toHaveBeenCalled()
   expect(readProfileManifest('test', dir).dependencies).toEqual({ extra: '1.0.0' })
+})
+
+it('installs only what SoleAPI reviewed or the installation offers, refusing every other source before pnpm runs', async () => {
+  const { manager, dir, profile, review } = await fixture()
+  const before = readFileSync(join(dir, 'package.json'), 'utf8')
+  const install = vi.spyOn(operations, 'runProfilePnpm')
+  onTestFinished(() => { install.mockRestore() })
+  for (const spec of [
+    join(profile.home, 'dev', 'dsh-local'), `link:${join(dir, 'node_modules', 'extra')}`, join(profile.home, 'pack.tgz'),
+    'https://cdn.example.com/x/dsh-x-1.0.0.tgz', 'github:acme/dsh-remote', 'git+https://git.example/team/sub/extra.git#main',
+    'dsh-alias@npm:left-pad@1.3.0', './relative', '', '-g',
+  ]) {
+    expect(await manager.installBundle(spec), spec).toMatchObject({ application: 'failed', changed: false, stage: 'install', error: { code: 'invalid-spec' } })
+  }
+  const calls = review.mock.calls.length
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'not-reviewed', reason: 'left-pad is not a plugin reviewed on SoleAPI' })
+  expect(await manager.installBundle('left-pad')).toMatchObject({ application: 'failed', changed: false, error: { code: 'not-reviewed' } })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'not-found', reason: 'SoleAPI does not offer withdrawn now' })
+  expect(await manager.installBundle('withdrawn')).toMatchObject({ application: 'failed', error: { code: 'not-reviewed' } })
+  expect(await manager.installBundle('dsh-x@2')).toMatchObject({ application: 'failed', error: { code: 'not-reviewed' } })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'network', reason: 'https://soleapi.com/api/public/plugins/npm/far: fetch failed' })
+  expect(await manager.installBundle('far')).toMatchObject({
+    application: 'failed', error: { code: 'operation-error', diagnostic: 'https://soleapi.com/api/public/plugins/npm/far: fetch failed' },
+  })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'unknown', reason: 'HTTP 418' })
+  expect(await manager.installBundle('odd')).toMatchObject({ application: 'failed', error: { code: 'operation-error', diagnostic: 'HTTP 418' } })
+  expect(review).toHaveBeenCalledTimes(calls + 5)
+  // A relative local directory installs nothing either.
+  expect(await manager.installLocalBundle('dev/dsh-local')).toMatchObject({ application: 'failed', changed: false, error: { code: 'invalid-spec' } })
+  expect(install).not.toHaveBeenCalled()
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
 })
 
 it('keeps a valid installed bundle when its subsequent activation fails', async () => {
@@ -1161,8 +972,9 @@ it('recognizes a repeated installation without HMR that leaves the saved depende
   const { manager, dir } = await fixture('startup')
   const install = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue({ exitCode: 0, output: '', truncated: false, logPath: join(dir, 'pnpm.log') })
   onTestFinished(() => { install.mockRestore() })
-  expect(await manager.installBundle(`link:${join(dir, 'node_modules', 'extra')}`, { enabled: false }))
+  expect(await manager.installLocalBundle(join(dir, 'node_modules', 'extra'), { enabled: false }))
     .toMatchObject({ changed: false, application: 'restart-required', bundle: 'extra', enabled: false })
+  expect(install.mock.calls[0]?.[1]).toEqual(['add', join(dir, 'node_modules', 'extra')])
 })
 
 it('reports ambiguous package changes as failures', async () => {
@@ -1178,41 +990,6 @@ it('reports ambiguous package changes as failures', async () => {
   expect(readProfileManifest('test', dir).dependencies).toEqual({ extra: '1.0.0' })
 })
 
-it('removes a package with the registry it was installed from, so pnpm verifies its lockfile entries there', async () => {
-  const { manager, dir, bundle } = await fixture()
-  const corp = 'https://npm.corp.example/'
-  const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async (_context, args) => {
-    const name = String(args[1])
-    const manifest = readProfileManifest('test', dir)
-    if (args[0] === 'add') {
-      bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
-      manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
-    } else {
-      delete manifest.dependencies?.[name]
-    }
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-    return { exitCode: 0, output: '', truncated: false, logPath: join(dir, 'pnpm.log') }
-  })
-  onTestFinished(() => { pnpm.mockRestore() })
-  expect(await manager.installBundle('mirrored', { enabled: false, registry: corp })).toMatchObject({ application: 'applied' })
-  expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'applied' })
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`])
-  // A failed installation records no registry, and a failed removal keeps the recorded one for the retry.
-  pnpm.mockResolvedValueOnce({ exitCode: 1, output: 'failed', truncated: false, logPath: join(dir, 'pnpm.log') })
-  expect(await manager.installBundle('failing', { enabled: false, registry: corp })).toMatchObject({ application: 'failed' })
-  expect(await manager.installBundle('mirrored', { enabled: false, registry: corp })).toMatchObject({ application: 'applied' })
-  pnpm.mockResolvedValueOnce({ exitCode: 1, output: 'remove failed', truncated: false, logPath: join(dir, 'pnpm.log') })
-  expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'failed' })
-  expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'applied' })
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`])
-  // A package this manager did not install is removed with the registry an installation asks first.
-  bundle('mirrored', [])
-  const manifest = readProfileManifest('test', dir)
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...manifest, dependencies: { ...manifest.dependencies, mirrored: '1.0.0' } }))
-  await manager.removeBundle('mirrored')
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored'])
-})
-
 it('streams pnpm output, reports the installation phases, and names the installed bundle', async () => {
   const { ctx, manager, dir, bundle } = await fixture()
   const chunks: PluginInstallLogChunk[] = []
@@ -1224,7 +1001,7 @@ it('streams pnpm output, reports the installation phases, and names the installe
   const install = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async (_context, args, options) => {
     options.onOutput?.('Progress: resolved 1\n', 'stdout')
     options.onOutput?.('warning\n', 'stderr')
-    const name = String(args[1])
+    const name = addedName(args)
     bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
     const manifest = readProfileManifest('test', dir)
     manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
@@ -1234,19 +1011,20 @@ it('streams pnpm output, reports the installation phases, and names the installe
   onTestFinished(() => { install.mockRestore() })
   const requestId = 'f2340b6d-40bb-46b7-8b94-217bdf5010bd' as PluginInstallRequestId
   expect(await manager.installBundle('streamed', { enabled: false, requestId })).toMatchObject({ application: 'applied', changed: true, bundle: 'streamed' })
-  expect(install).toHaveBeenCalledWith(expect.objectContaining({ profile: 'test' }), ['add', 'streamed'],
-    expect.objectContaining({ command: 'pnpm', execution: 'service' }))
+  expect(install).toHaveBeenCalledWith(expect.objectContaining({ profile: 'test' }), reviewedArgs('streamed'),
+    expect.objectContaining({ command: 'pnpm', execution: 'service', expected: { name: 'streamed', version: '1.0.0' } }))
   const jobId = chunks[0]?.jobId
+  const argv = ['pnpm', ...reviewedArgs('streamed')]
   expect(chunks).toEqual([
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stdout', text: 'Progress: resolved 1\n' },
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stderr', text: 'warning\n' },
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stdout', text: '', exitCode: 0 },
+    { requestId, jobId, argv, cwd: dir, stream: 'stdout', text: 'Progress: resolved 1\n' },
+    { requestId, jobId, argv, cwd: dir, stream: 'stderr', text: 'warning\n' },
+    { requestId, jobId, argv, cwd: dir, stream: 'stdout', text: '', exitCode: 0 },
   ])
-  expect(phases).toEqual([{ requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } }, { requestId, phase: 'applying' }])
+  expect(phases).toEqual([{ requestId, phase: 'installing' }, { requestId, phase: 'applying' }])
   expect(changes).toEqual([{ reason: 'install' }])
   // A run without a request id streams too, unidentified.
   await manager.removeBundle('streamed')
-  expect(chunks.at(-1)).toMatchObject({ argv: ['pnpm', 'remove', 'streamed'], stream: 'stdout', exitCode: 0 })
+  expect(chunks.at(-1)).toMatchObject({ argv: ['pnpm', 'remove', 'streamed', `--config.registry=${REGISTRY}`], stream: 'stdout', exitCode: 0 })
   expect(chunks.at(-1)).not.toHaveProperty('requestId')
   expect(changes).toEqual([{ reason: 'install' }, { reason: 'remove' }])
 })
@@ -1279,11 +1057,11 @@ it('stops a run on request, restores the files, and answers not-running or too-l
   expect(await manager.waitForInstall(requestId)).toBeNull()
   expect(cancelled).toMatchObject({ application: 'cancelled', changed: false, stage: 'install', packageResult: { exitCode: 1 } })
   expect(cancelled.error).toBeUndefined()
-  expect(phases).toEqual([{ requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } }, { requestId, phase: 'cancelling' }])
+  expect(phases).toEqual([{ requestId, phase: 'installing' }, { requestId, phase: 'cancelling' }])
   expect(await manager.cancelInstall(requestId)).toEqual({ status: 'not-running' })
   // Once pnpm has exited and the bundle is being applied, the run cannot be stopped.
   install.mockImplementation(async (_context, args) => {
-    const name = String(args[1])
+    const name = addedName(args)
     bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
     const manifest = readProfileManifest('test', dir)
     manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
@@ -1308,73 +1086,35 @@ it('stops a run on request, restores the files, and answers not-running or too-l
   expect(await queued).toMatchObject({ application: 'cancelled', changed: false })
 })
 
-it('reads what a spec names before installing it', async () => {
-  const { manager, dir, profile } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000, pnpmCommand: 'pnpm-test', fallbackRegistries: [] })
-  const view = vi.spyOn(operations, 'viewProfilePackage')
-  onTestFinished(() => { view.mockRestore() })
-  const answers = (stdout: string) => view.mockResolvedValueOnce({ exitCode: 0, stdout, stderr: '', timedOut: false })
-  answers(JSON.stringify({ name: 'dsh-x', version: '1.4.2', description: 'A sidebar.', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  expect(await manager.inspect('dsh-x')).toEqual({
-    status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.4.2', description: 'A sidebar.', bundle: true, registry: null,
-  })
-  expect(view).toHaveBeenCalledWith(dir, 'dsh-x', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, registry: null })
+it('reads what a spec names before installing it, from SoleAPI and the Official catalog only', async () => {
+  const { manager, dir, profile, review } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000 })
+  review.mockResolvedValueOnce(reviewedAnswer('dsh-x', { '1.0.0': {}, '1.4.2': { description: 'A sidebar.' } }))
+  expect(await manager.inspect('dsh-x')).toEqual({ status: 'accepted', name: 'dsh-x', version: '1.4.2', description: 'A sidebar.' })
+  expect(review).toHaveBeenLastCalledWith(REGISTRY, 'dsh-x', expect.objectContaining({ timeoutMs: 1000 }))
   const signal = AbortSignal.abort()
-  answers(JSON.stringify([{ name: 'dsh-lib', version: '1.0.0', dsh: { bundle: {} } }, { name: 'dsh-lib', version: '1.1.0', dsh: null }]))
-  expect(await manager.inspect('dsh-lib@^1', undefined, signal)).toEqual({ status: 'refused', problem: 'not-a-bundle', reason: 'dsh-lib declares no dsh.bundle', registries: [null] })
-  expect(view).toHaveBeenLastCalledWith(dir, 'dsh-lib@^1', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, signal, registry: null })
-  // An answer that names no package keeps the name the spec gave; colour escapes around the JSON are dropped.
-  answers('\x1b[36m' + JSON.stringify({ version: '0.0.1', description: '', dsh: { bundle: { patch: './p.yml' } } }) + '\x1b[39m\n')
-  expect(await manager.inspect('dsh-bare')).toEqual({ status: 'accepted', kind: 'registry', name: 'dsh-bare', version: '0.0.1', bundle: true, registry: null })
-  const failure = (stderr: string, exitCode: number | null = 1, more: Partial<operations.PackageViewResult> = {}) =>
-    view.mockResolvedValueOnce({ exitCode, stdout: '', stderr, timedOut: false, ...more })
-  failure('npm error code E404\nnpm error 404 Not Found - GET https://registry/nope\n')
-  expect(await manager.inspect('nope')).toMatchObject({ status: 'refused', problem: 'not-found', reason: expect.stringContaining('E404') as string })
-  failure('ERR_PNPM_NO_MATCHING_VERSION  No matching version found for old@9\n')
-  expect(await manager.inspect('old@9')).toMatchObject({ status: 'refused', problem: 'not-found' })
-  failure('ERR_PNPM_META_FETCH_FAIL  request failed, reason: getaddrinfo ENOTFOUND registry\n')
-  expect(await manager.inspect('far')).toMatchObject({ status: 'refused', problem: 'network' })
-  view.mockResolvedValueOnce({ exitCode: 3, stdout: 'plain text\n', stderr: '', timedOut: false })
-  expect(await manager.inspect('odd')).toEqual({ status: 'refused', problem: 'unknown', reason: 'plain text', registries: [null] })
-  failure('', 4)
-  expect(await manager.inspect('quiet')).toEqual({ status: 'refused', problem: 'unknown', reason: 'pnpm view exited with 4', registries: [null] })
-  failure('', null, { timedOut: true })
-  // A registry that never answered within the bound is unreachable.
-  expect(await manager.inspect('slow')).toEqual({ status: 'refused', problem: 'network', reason: 'pnpm view timed out after 1000ms', registries: [null] })
-  failure('', null, { cause: Object.assign(new Error('spawn pnpm ENOENT'), { code: 'ENOENT' }) })
-  expect(await manager.inspect('gone')).toMatchObject({ status: 'refused', problem: 'unknown', reason: expect.stringContaining('ENOENT') as string })
-  answers('not json')
-  expect(await manager.inspect('garbled')).toMatchObject({ status: 'refused', problem: 'unknown', reason: expect.stringContaining('unreadable pnpm view output') as string })
-  answers('"just a string"')
-  expect(await manager.inspect('scalar')).toEqual({ status: 'refused', problem: 'unknown', reason: 'pnpm view answered no package', registries: [null] })
-  answers('')
-  expect(await manager.inspect('silent')).toEqual({ status: 'refused', problem: 'unknown', reason: 'pnpm view answered no package', registries: [null] })
-  // What is installed, or supplied by the installation, is refused before the registry is asked.
+  review.mockResolvedValueOnce(reviewedAnswer('dsh-lib', { '1.0.0': {}, '1.1.0': { dsh: null } }))
+  expect(await manager.inspect('dsh-lib@^1', signal)).toEqual({ status: 'refused', problem: 'not-a-bundle', reason: 'dsh-lib declares no dsh.bundle' })
+  expect(review).toHaveBeenLastCalledWith(REGISTRY, 'dsh-lib', expect.objectContaining({ timeoutMs: 1000, signal }))
+  // An empty description is no description.
+  review.mockResolvedValueOnce(reviewedAnswer('dsh-bare', { '0.0.1': { description: '' } }))
+  expect(await manager.inspect('dsh-bare')).toEqual({ status: 'accepted', name: 'dsh-bare', version: '0.0.1' })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'not-reviewed', reason: 'left-pad is not a plugin reviewed on SoleAPI' })
+  expect(await manager.inspect('left-pad')).toEqual({ status: 'refused', problem: 'not-reviewed', reason: 'left-pad is not a plugin reviewed on SoleAPI' })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'network', reason: 'unreachable' })
+  expect(await manager.inspect('far')).toEqual({ status: 'refused', problem: 'network', reason: 'unreachable' })
+  expect(await manager.inspect('dsh-x@9')).toEqual({ status: 'refused', problem: 'not-found', reason: 'SoleAPI offers no version of dsh-x matching 9' })
+  // What is installed, or supplied by the installation, is refused.
   expect(await manager.inspect('extra')).toEqual({ status: 'refused', problem: 'already-installed', reason: 'extra is already installed' })
-  expect(await manager.inspect('./relative')).toEqual({ status: 'refused', problem: 'invalid-spec', reason: 'a local path must be absolute' })
-  expect(await manager.inspect('github:acme/dsh-remote')).toEqual({ status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' })
-  const tarball = join(profile.home, 'pack.tgz')
-  expect(await manager.inspect(tarball)).toEqual({ status: 'refused', problem: 'not-a-package', reason: 'the tarball does not exist' })
-  writeFileSync(tarball, '')
-  expect(await manager.inspect(tarball)).toEqual({ status: 'accepted', kind: 'tarball', bundle: null, registry: null })
-  expect(await manager.inspect('https://cdn.example.com/x/y/z/dsh-x-1.0.0.tgz')).toEqual({ status: 'accepted', kind: 'tarball', bundle: null, registry: null, host: 'cdn.example.com' })
-  // A directory answers from its own manifest.
-  const local = join(profile.home, 'dev', 'dsh-local')
-  mkdirSync(local, { recursive: true })
-  expect(await manager.inspect(join(profile.home, 'dev', 'missing'))).toEqual({ status: 'refused', problem: 'not-a-package', reason: 'the path does not exist' })
-  expect(await manager.inspect(local)).toMatchObject({ status: 'refused', problem: 'not-a-package', reason: expect.stringContaining('no readable package.json') as string })
-  writeFileSync(join(local, 'package.json'), '{"version":"1.0.0"}')
-  expect(await manager.inspect(local)).toEqual({ status: 'refused', problem: 'not-a-package', reason: 'the package.json names no package' })
-  writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'dsh-local', version: '0.1.0', description: 'Local.' }))
-  expect(await manager.inspect(local)).toEqual({ status: 'refused', problem: 'not-a-bundle', reason: 'dsh-local declares no dsh.bundle' })
-  writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'dsh-local', version: '0.1.0', description: 'Local.', dsh: { bundle: { patch: './p.yml' } } }))
-  expect(await manager.inspect(`file:${local}`)).toEqual({ status: 'accepted', kind: 'path', name: 'dsh-local', version: '0.1.0', description: 'Local.', bundle: true, registry: null })
-  writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'core', dsh: { bundle: { patch: './p.yml' } } }))
-  expect(await manager.inspect(local)).toEqual({ status: 'refused', problem: 'already-installed', reason: 'core is already installed' })
+  // Every other source is refused before SoleAPI is asked.
+  const calls = review.mock.calls.length
+  for (const spec of ['./relative', 'github:acme/dsh-remote', join(profile.home, 'pack.tgz'), join(profile.home, 'dev', 'dsh-local'), 'dsh-alias@npm:left-pad@1']) {
+    expect(await manager.inspect(spec), spec).toMatchObject({ status: 'refused', problem: 'invalid-spec' })
+  }
+  expect(review).toHaveBeenCalledTimes(calls)
   // A profile and an installation that list nothing know nothing.
   writeFileSync(join(dir, 'package.json'), '{}')
   writeFileSync(profile.installAnchor, '{}')
-  expect(await manager.inspect(local)).toEqual({ status: 'accepted', kind: 'path', name: 'core', bundle: true, registry: null })
-  expect(view).toHaveBeenCalledTimes(13)
+  expect(await manager.inspect('core')).toEqual({ status: 'accepted', name: 'core', version: '1.0.0' })
 })
 
 it('announces each manager operation as a change, and a patch generation applied outside it not at all', async () => {
@@ -1525,7 +1265,7 @@ it('installs and removes with the bundled pnpm when PATH contains no pnpm', asyn
   const manifest = readProfileManifest('test', dir)
   delete manifest.dependencies
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  const installed = await manager.installBundle(target)
+  const installed = await manager.installLocalBundle(target)
   expect(installed.error).toBeUndefined()
   expect(installed.packageResult?.exitCode).toBe(0)
   expect(readProfileManifest('test', dir).dependencies).toHaveProperty('@test/desktop-manager')
@@ -1533,150 +1273,6 @@ it('installs and removes with the bundled pnpm when PATH contains no pnpm', asyn
   expect(removed.error).toBeUndefined()
   expect(removed.packageResult?.exitCode).toBe(0)
   expect(readProfileManifest('test', dir).dependencies ?? {}).not.toHaveProperty('@test/desktop-manager')
-})
-
-const MIRROR = 'https://registry.npmmirror.com/'
-const OFFICIAL = 'https://registry.npmjs.org/'
-
-/** What pnpm's own configuration names in the profile, for the tests that need something other than npm's own registry. */
-function pnpmNames(url: string | null = OFFICIAL) {
-  return vi.spyOn(operations, 'readProfileRegistry').mockResolvedValue(url)
-}
-
-it('asks the registries in turn while one is unreachable or stale, and names the one that answered', async () => {
-  const { manager, dir } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000, fallbackRegistries: ['https://REGISTRY.npmmirror.com'] })
-  const read = pnpmNames()
-  const view = vi.spyOn(operations, 'viewProfilePackage')
-  onTestFinished(() => { view.mockRestore() })
-  const failure = (stderr: string, exitCode = 1) => view.mockResolvedValueOnce({ exitCode, stdout: '', stderr, timedOut: false })
-  const answers = (stdout: string) => view.mockResolvedValueOnce({ exitCode: 0, stdout, stderr: '', timedOut: false })
-  const asked = (from: number) => view.mock.calls.slice(from).map(call => call[2].registry)
-  const manifest = JSON.stringify({ name: 'dsh-x', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } })
-  // pnpm's own registry is unreachable; the mirror answers and the install is told to start there.
-  failure('ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/dsh-x: ETIMEDOUT\n')
-  answers(manifest)
-  expect(await manager.inspect('dsh-x')).toEqual({ status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.0.0', bundle: true, registry: MIRROR })
-  expect(asked(0)).toEqual([null, MIRROR])
-  expect(read).toHaveBeenCalledWith(dir, { command: 'pnpm', timeoutMs: 1000 })
-  expect(view).toHaveBeenLastCalledWith(expect.any(String), 'dsh-x', { command: 'pnpm', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, registry: MIRROR })
-  // pnpm prints a refusal as JSON on stdout with nothing on stderr: it is read the same way, and the reason is its message.
-  view.mockResolvedValueOnce({ exitCode: 1, stdout: '{\n  "error": {\n    "code": "ERR_PNPM_META_FETCH_FAIL",\n    "message": "GET https://registry.npmjs.org/dsh-x: fetch failed"\n  }\n}\n', stderr: '', timedOut: false })
-  answers(manifest)
-  expect(await manager.inspect('dsh-x')).toMatchObject({ status: 'accepted', registry: MIRROR })
-  expect(asked(2)).toEqual([null, MIRROR])
-  // A requested registry goes first. A mirror's 404 may be a copy not yet synced, so the lookup goes on; every registry's 404 is not-found.
-  view.mockResolvedValueOnce({ exitCode: 1, stdout: '{"error":{"code":"ERR_PNPM_FETCH_404","message":"GET https://registry.npmmirror.com/dsh-x: Not Found - 404"}}', stderr: '', timedOut: false })
-  failure('ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/dsh-x: Not Found - 404\n')
-  expect(await manager.inspect('dsh-x', { registry: MIRROR })).toMatchObject({
-    status: 'refused', problem: 'not-found', reason: 'ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/dsh-x: Not Found - 404', registries: [MIRROR, null],
-  })
-  expect(asked(4)).toEqual([MIRROR, null])
-  // A registry outside the configured set is asked alone.
-  failure('ERR_PNPM_META_FETCH_FAIL  GET https://npm.corp.example/dsh-x: ECONNREFUSED\n')
-  expect(await manager.inspect('dsh-x', { registry: 'https://npm.corp.example' })).toMatchObject({ status: 'refused', problem: 'network', registries: ['https://npm.corp.example/'] })
-  expect(asked(6)).toEqual(['https://npm.corp.example/'])
-  // A failure no registry changes ends the round at once.
-  failure('', 4)
-  expect(await manager.inspect('dsh-x')).toMatchObject({ status: 'refused', problem: 'unknown', registries: [null] })
-  expect(asked(7)).toEqual([null])
-  // A registry that never answered is unreachable, like one that refused the connection: the round goes on, and the
-  // refusal is a network one.
-  view.mockResolvedValueOnce({ exitCode: null, stdout: '', stderr: '', timedOut: true })
-  view.mockResolvedValueOnce({ exitCode: null, stdout: '', stderr: '', timedOut: true })
-  expect(await manager.inspect('dsh-x')).toEqual({ status: 'refused', problem: 'network', reason: 'pnpm view timed out after 1000ms', registries: [null, MIRROR] })
-  expect(asked(8)).toEqual([null, MIRROR])
-  // A lookup the caller dropped is not carried to the next registry.
-  const controller = new AbortController()
-  view.mockImplementationOnce(async () => { controller.abort(); return { exitCode: 1, stdout: '', stderr: 'ECONNRESET\n', timedOut: false } })
-  expect(await manager.inspect('dsh-x', {}, controller.signal)).toMatchObject({ status: 'refused', problem: 'network', registries: [null] })
-  expect(asked(10)).toEqual([null])
-  // The other forms ask no registry and carry the one the install starts with.
-  expect(await manager.inspect('github:acme/dsh-remote', { registry: MIRROR })).toEqual({ status: 'accepted', kind: 'git', bundle: null, registry: MIRROR, host: 'github.com' })
-  expect(await manager.inspect('github:acme/dsh-remote')).toEqual({ status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' })
-  expect(view).toHaveBeenCalledTimes(11)
-})
-
-it('keeps pnpm\'s own registry alone when it names a private one, or cannot be read', async () => {
-  const { manager } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000 })
-  const read = pnpmNames('https://npm.corp.example/')
-  const view = vi.spyOn(operations, 'viewProfilePackage')
-  onTestFinished(() => { view.mockRestore() })
-  view.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'ERR_PNPM_META_FETCH_FAIL  GET https://npm.corp.example/dsh-x: ETIMEDOUT\n', timedOut: false })
-  expect(await manager.inspect('dsh-x')).toMatchObject({ status: 'refused', problem: 'network', registries: [null] })
-  expect(await manager.inspect('dsh-x', { registry: MIRROR })).toMatchObject({ status: 'refused', problem: 'network', registries: [MIRROR] })
-  read.mockResolvedValue(null)
-  expect(await manager.inspect('dsh-x')).toMatchObject({ status: 'refused', problem: 'network', registries: [null] })
-  expect(await manager.registries()).toEqual({ registry: null, fallbackRegistries: [MIRROR], resolved: null })
-  expect(view).toHaveBeenCalledTimes(3)
-})
-
-it('installs from the next registry after one is unreachable, restoring the files between attempts', async () => {
-  const { ctx, manager, dir, bundle } = await fixture()
-  const phases: PluginInstallProgress[] = []
-  const chunks: PluginInstallLogChunk[] = []
-  ctx.on('plugin-manager/install-state', (progress) => { phases.push(progress) })
-  ctx.on('plugin-manager/install-log', (chunk) => { chunks.push(chunk) })
-  const lockPath = join(dir, 'pnpm-lock.yaml')
-  const install = vi.spyOn(operations, 'runProfilePnpm')
-    .mockImplementationOnce(async () => {
-      writeFileSync(lockPath, 'partial lockfile\n')
-      return { exitCode: 1, output: 'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/fallen: ETIMEDOUT', truncated: false, logPath: join(dir, 'pnpm.log') }
-    })
-    .mockImplementationOnce(async (_context, args) => {
-      // The failed attempt's lockfile is gone before the next registry is asked.
-      expect(existsSync(lockPath)).toBe(false)
-      const name = String(args[1])
-      bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
-      const manifest = readProfileManifest('test', dir)
-      manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
-      writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-      return { exitCode: 0, output: 'installed', truncated: false, logPath: join(dir, 'pnpm.log') }
-    })
-  onTestFinished(() => { install.mockRestore() })
-  const requestId = 'f2340b6d-40bb-46b7-8b94-217bdf5010bd' as PluginInstallRequestId
-  const result = await manager.installBundle('fallen', { enabled: false, requestId })
-  expect(result).toMatchObject({ application: 'applied', bundle: 'fallen', registries: [null, MIRROR], packageResult: { exitCode: 0 } })
-  expect(result.failedAt).toBeUndefined()
-  expect(install.mock.calls.map(call => call[1])).toEqual([['add', 'fallen'], ['add', 'fallen', `--registry=${MIRROR}`]])
-  expect(phases).toEqual([
-    { requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } },
-    { requestId, phase: 'installing', attempt: { registry: MIRROR, index: 2, total: 2 } },
-    { requestId, phase: 'applying' },
-  ])
-  // Each attempt streams as its own run, the command line naming the registry it asked.
-  expect(new Set(chunks.map(chunk => chunk.jobId)).size).toBe(2)
-  expect(chunks.at(-1)).toMatchObject({ requestId, argv: ['pnpm', 'add', 'fallen', `--registry=${MIRROR}`], exitCode: 0 })
-})
-
-it('does not ask the next registry after the manager terminated a silent run', async () => {
-  const { manager } = await fixture()
-  const install = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue({
-    exitCode: 1, output: 'installing\nsole: pnpm printed nothing for 600000ms and was terminated\n',
-    truncated: false, logPath: '/dev/null', timedOut: true,
-  })
-  onTestFinished(() => { install.mockRestore() })
-  const stalled = await manager.installBundle('silent')
-  expect(stalled).toMatchObject({ application: 'failed', registries: [null], packageResult: { kind: 'timeout', timedOut: true } })
-  expect(stalled.failedAt).toBeUndefined()
-  expect(install).toHaveBeenCalledTimes(1)
-})
-
-it('drops the earlier registry failure once a later attempt is terminated for silence', async () => {
-  const { manager } = await fixture()
-  const install = vi.spyOn(operations, 'runProfilePnpm')
-    .mockResolvedValueOnce({
-      exitCode: 1, output: 'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/flaky: ETIMEDOUT',
-      truncated: false, logPath: '/dev/null',
-    })
-    .mockResolvedValueOnce({
-      exitCode: 1, output: 'installing\nsole: pnpm printed nothing for 600000ms and was terminated\n',
-      truncated: false, logPath: '/dev/null', timedOut: true,
-    })
-  onTestFinished(() => { install.mockRestore() })
-  const stalled = await manager.installBundle('flaky')
-  expect(stalled).toMatchObject({ application: 'failed', registries: [null, MIRROR], packageResult: { kind: 'timeout', timedOut: true } })
-  expect(stalled.failedAt).toBeUndefined()
-  expect(install).toHaveBeenCalledTimes(2)
 })
 
 it('bounds each package run with the configured silence timeout', async () => {
@@ -1688,53 +1284,21 @@ it('bounds each package run with the configured silence timeout', async () => {
   expect(install.mock.calls[0]?.[2]).toMatchObject({ idleTimeoutMs: 1234 })
 })
 
-it('stops at a failure no registry changes, at a host the spec itself is fetched from, and after a registry outside the configured set', async () => {
-  const { manager } = await fixture()
-  const failing = (output: string) => ({ exitCode: 1, output, truncated: false, logPath: '/dev/null' })
-  const install = vi.spyOn(operations, 'runProfilePnpm').mockResolvedValue(failing('ERR_PNPM_IGNORED_BUILDS  Ignored build scripts: native'))
-  onTestFinished(() => { install.mockRestore() })
-  const blocked = await manager.installBundle('blocked')
-  expect(blocked).toMatchObject({ application: 'failed', registries: [null], packageResult: { kind: 'build-blocked' } })
-  expect(blocked.failedAt).toBeUndefined()
-  expect(install).toHaveBeenCalledTimes(1)
-  install.mockResolvedValue(failing('fatal: unable to access \'https://github.com/acme/dsh-x/\': Could not resolve host: github.com'))
-  expect(await manager.installBundle('github:acme/dsh-x')).toMatchObject({ application: 'failed', registries: [null], failedAt: 'spec-host', packageResult: { kind: 'network' } })
-  expect(install).toHaveBeenCalledTimes(2)
-  install.mockResolvedValue(failing('ERR_PNPM_META_FETCH_FAIL  GET https://npm.corp.example/dsh-x: ECONNREFUSED'))
-  expect(await manager.installBundle('dsh-x', { registry: 'https://npm.corp.example' })).toMatchObject({
-    application: 'failed', registries: ['https://npm.corp.example/'], failedAt: 'registry', packageResult: { kind: 'network' },
-  })
-  expect(install).toHaveBeenCalledTimes(3)
-  expect(install).toHaveBeenLastCalledWith(expect.anything(), ['add', 'dsh-x', '--registry=https://npm.corp.example/'], expect.anything())
-  // Every configured registry unreachable: the failure is the last attempt's, and all of them are named.
-  install.mockResolvedValue(failing('ERR_PNPM_META_FETCH_FAIL  GET https://registry/dsh-x: ETIMEDOUT'))
-  expect(await manager.installBundle('dsh-x')).toMatchObject({ application: 'failed', registries: [null, MIRROR], failedAt: 'registry', packageResult: { kind: 'network' } })
-  expect(install).toHaveBeenCalledTimes(5)
-})
-
-it('reports a stop that lands before a run starts, while the registries are read, as cancelled', async () => {
-  const { manager } = await fixture()
+it('reports a stop that lands before a run starts, while SoleAPI is asked, as cancelled', async () => {
+  const { manager, review } = await fixture()
   const requestId = 'f2340b6d-40bb-46b7-8b94-217bdf5010bd' as PluginInstallRequestId
-  // The stop lands while the plan is being read: the run after it must not start on a dead signal.
-  const read = vi.spyOn(operations, 'readProfileRegistry').mockImplementation(async () => {
+  // The stop lands while the target is being resolved: the run after it must not start on a dead signal.
+  review.mockImplementationOnce(async (_registry, name) => {
     void manager.cancelInstall(requestId)
     await Promise.resolve()
-    return OFFICIAL
+    return reviewedAnswer(name)
   })
   const install = vi.spyOn(operations, 'runProfilePnpm')
-  onTestFinished(() => { read.mockRestore(); install.mockRestore() })
+  onTestFinished(() => { install.mockRestore() })
   const result = await manager.installBundle('dsh-x', { requestId })
-  expect(result).toMatchObject({ application: 'cancelled', registries: [] })
+  expect(result).toMatchObject({ application: 'cancelled' })
   expect(result.error).toBeUndefined()
   expect(install).not.toHaveBeenCalled()
-})
-
-it('answers the configured registries in pnpm\'s comparison form with what pnpm names, and refuses one that is not an http(s) URL at load', async () => {
-  expect(await (await fixture()).manager.registries()).toEqual({ registry: null, fallbackRegistries: [MIRROR], resolved: OFFICIAL })
-  const { manager } = await fixture(undefined, false, undefined, { registry: 'https://NPM.corp.example', fallbackRegistries: [] })
-  expect(await manager.registries()).toEqual({ registry: 'https://npm.corp.example/', fallbackRegistries: [], resolved: OFFICIAL })
-  expect(() => PluginManager.Config({ registry: 'npm.corp.example' })).toThrow()
-  expect(() => PluginManager.Config({ fallbackRegistries: ['ftp://npm.corp.example/'] })).toThrow()
 })
 
 it.each(['live', 'startup'] as const)('requires exact risk acknowledgement and preserves exemptions in a %s profile', async (mode) => {
@@ -1781,7 +1345,8 @@ it.each(['live', 'startup'] as const)('requires exact risk acknowledgement and p
 })
 
 it.each(['dsh-x', 'dsh-x@^2.0.0'])('retains the refused package identity for %s', async (spec) => {
-  const { manager, ctx } = await fixture()
+  const { manager, ctx, review } = await fixture()
+  review.mockResolvedValue(reviewedAnswer('dsh-x', { '1.0.0': {}, '2.0.0': {} }))
   const facts: PluginOperation[] = []
   ctx.on('plugin-manager/operation', (event) => { facts.push(event) })
   const incompatible = [{ name: 'dsh-x', version: '2.0.0', runtimeVersion: getDshRuntimeVersion(), requirements: { '@deepseek-ai/dsh': '999.0.0' } }]
@@ -1821,10 +1386,9 @@ it.each([false, true])('rechecks installed bundle peers before accepting a disab
 })
 
 it('lists absent Official entries offline without resolving their packages or consulting registries', async () => {
-  const { manager } = await fixture()
+  const { manager, review: registry } = await fixture()
   const resolve = vi.spyOn(operations, 'bundleManifest')
-  const registry = vi.spyOn(operations, 'viewProfilePackage')
-  onTestFinished(() => { resolve.mockRestore(); registry.mockRestore() })
+  onTestFinished(() => { resolve.mockRestore() })
   const bundles = await manager.listBundles()
   for (const entry of OFFICIAL_ON_DEMAND_CATALOG) {
     expect(bundles.filter(bundle => bundle.name === entry.packageName)).toHaveLength(1)
@@ -1880,7 +1444,7 @@ it('distinguishes an unreadable profile dependency from an absent catalog select
 })
 
 it('uses the generic exact installer and keeps an Official entry through on, off, and removal', async () => {
-  const { manager, dir, bundle, profile } = await fixture()
+  const { manager, dir, bundle, profile, review } = await fixture()
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   const version = getDshRuntimeVersion()
   const pnpm = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async (_dir, args) => {
@@ -1899,12 +1463,16 @@ it('uses the generic exact installer and keeps an Official entry through on, off
     return { exitCode: 0, output: '', truncated: false, logPath: '/install.log' }
   })
   onTestFinished(() => { pnpm.mockRestore() })
-  expect(await manager.installBundle(`${name}@${version}`, { saveExact: true })).toMatchObject({ application: 'applied', enabled: true })
-  expect(pnpm.mock.calls[0]?.[1]).toContain('--save-exact')
+  expect(await manager.installBundle(`${name}@${version}`)).toMatchObject({ application: 'applied', enabled: true })
+  // The installation offers the Official target itself; SoleAPI is not asked for it.
+  expect(pnpm.mock.calls[0]?.[1]).toEqual(reviewedArgs(name, version))
+  expect(pnpm.mock.calls[0]?.[2]).toMatchObject({ expected: { name, version } })
+  expect(review).not.toHaveBeenCalled()
   expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({ official: true, availability: 'profile', enabled: true, version })
   expect(await manager.setBundleEnabled(name, false)).toMatchObject({ application: 'applied' })
   expect(readProfileManifest('test', dir).dependencies?.[name]).toBe(version)
   expect(await manager.removeBundle(name)).toMatchObject({ application: 'applied' })
+  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', name, `--config.registry=${REGISTRY}`])
   expect((await manager.listBundles()).filter(item => item.name === name)).toHaveLength(1)
   expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({ official: true, availability: 'missing', enabled: false, installed: false })
 })
@@ -1923,7 +1491,7 @@ it('restores dependency and selection after an exact version is unavailable', as
     return { exitCode: 1, output: 'No matching version', truncated: false, logPath: '/install.log', kind: 'no-matching-version' }
   })
   onTestFinished(() => { pnpm.mockRestore() })
-  expect(await manager.installBundle(`${name}@${getDshRuntimeVersion()}`, { saveExact: true })).toMatchObject({ application: 'failed', stage: 'install' })
+  expect(await manager.installBundle(`${name}@${getDshRuntimeVersion()}`)).toMatchObject({ application: 'failed', stage: 'install' })
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
 })
 
@@ -1938,7 +1506,7 @@ it('retains a successful installation and saved selection when Official activati
     return { exitCode: 0, output: '', truncated: false, logPath: '/install.log' }
   })
   onTestFinished(() => { pnpm.mockRestore() })
-  expect(await manager.installBundle(`${name}@${getDshRuntimeVersion()}`, { saveExact: true })).toMatchObject({ application: 'failed', stage: 'enable' })
+  expect(await manager.installBundle(`${name}@${getDshRuntimeVersion()}`)).toMatchObject({ application: 'failed', stage: 'enable' })
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toContain(name)
   expect(readProfileManifest('test', dir).dependencies?.[name]).toBe(getDshRuntimeVersion())
 })
@@ -2017,48 +1585,53 @@ it.each(['absent', 'bundle', 'not-bundle', 'unreadable'])('keeps a missing sourc
   expect((await manager.listBundles()).find(item => item.name === name)?.installTarget).toBeUndefined()
 })
 
-/** A `pnpm view` stand-in answering by spec and printed fields. */
-function viewAnswers(
-  answer: (spec: string, fields: readonly string[], registry: string | null | undefined) => operations.PackageViewResult | object | string,
-) {
-  const view = vi.spyOn(operations, 'viewProfilePackage').mockImplementation(async (_dir, spec, options) => {
-    const value = answer(spec, options.fields, options.registry)
-    if (typeof value === 'object' && 'exitCode' in value) return value
-    return { exitCode: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '', timedOut: false }
-  })
-  onTestFinished(() => { view.mockRestore() })
-  return view
-}
-
 const BUNDLE = { bundle: { patch: './cordis.patch.yml' } }
 
-/** The published `extra` versions the version tests offer; the installed copy is 1.0.0. */
-function extraRegistry(spec: string, fields: readonly string[]): object {
-  if (fields.includes('versions')) {
-    return {
-      versions: ['0.9.0', '1.0.0', '1.1.0', '1.2.0-beta.1', '1.2.0', '2.0.0', 'not-semver'],
-      time: { '1.1.0': '2026-09-01T00:00:00.000Z', '2.0.0': '2026-10-10T00:00:00.000Z' },
-      'dist-tags': { latest: '2.0.0', next: '1.2.0-beta.1' },
-    }
-  }
-  const version = spec.slice('extra@'.length)
-  if (version === '2.0.0') return { name: 'extra', version, peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE }
-  if (version === '1.1.0') return { name: 'extra', version, deprecated: 'use 1.2.0', dsh: BUNDLE }
-  if (version === '1.2.0-beta.1') return { name: 'extra', version }
-  // An own `engines.dsh` decides compatibility alone, so its unmet peer range does not make this version incompatible.
-  if (version === '1.2.0') {
-    return { name: 'extra', version, engines: { dsh: '>=0.0.0-0' }, peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE }
-  }
-  return { name: 'extra', version, dsh: BUNDLE }
+/** The `extra` versions the version tests offer; the installed copy is 1.0.0. */
+const EXTRA_PACKUMENT: reviewed.Packument = {
+  'dist-tags': { latest: '2.0.0', next: '1.2.0-beta.1' },
+  'time': { '1.1.0': '2026-09-01T00:00:00.000Z', '2.0.0': '2026-10-10T00:00:00.000Z' },
+  'versions': {
+    '0.9.0': { name: 'extra', version: '0.9.0', dsh: BUNDLE },
+    '1.0.0': { name: 'extra', version: '1.0.0', dsh: BUNDLE },
+    '1.1.0': { name: 'extra', version: '1.1.0', deprecated: 'use 1.2.0', dsh: BUNDLE },
+    '1.2.0-beta.1': { name: 'extra', version: '1.2.0-beta.1' },
+    // An own `engines.dsh` decides compatibility alone, so its unmet peer range does not make this version incompatible.
+    '1.2.0': { name: 'extra', version: '1.2.0', engines: { dsh: '>=0.0.0-0' }, peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE },
+    '2.0.0': { name: 'extra', version: '2.0.0', peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE },
+    'not-semver': {},
+  },
 }
 
-it('lists newer registry versions with tags, times, deprecation, bundle declaration, and DSH compatibility', async () => {
-  const config = { inspectTimeoutMs: 1000, versionListLimit: 3, versionLookupConcurrency: 2 }
-  const { manager, dir } = await fixture(undefined, false, undefined, config)
-  const view = viewAnswers(extraRegistry)
-  const listed = await manager.listVersions('extra')
-  expect(listed).toEqual({
-    status: 'listed', installed: '1.0.0', registry: null, attempts: [{ registry: null }], omitted: 1,
+/** SoleAPI's answer for {@link EXTRA_PACKUMENT}. */
+const EXTRA: reviewed.ReviewedPackage = { status: 'reviewed', packument: EXTRA_PACKUMENT }
+
+/** The review stub's implementation setter. */
+type ReviewStub = { mockImplementation: (answer: (registry: string, name: string) => Promise<reviewed.ReviewedPackage>) => unknown }
+
+/** Answer `extra` with {@link EXTRA} and every other name as the fixture does. */
+function offerExtra(review: ReviewStub): void {
+  review.mockImplementation((_registry, name) => Promise.resolve(name === 'extra' ? EXTRA : reviewedAnswer(name)))
+}
+
+/** {@link EXTRA} with a 1.5.0 whose DSH peer range is not a string, which compatibility cannot evaluate. */
+const EXTRA_INVALID_PEER: reviewed.ReviewedPackage = {
+  status: 'reviewed',
+  packument: {
+    ...EXTRA_PACKUMENT,
+    versions: {
+      ...EXTRA_PACKUMENT.versions,
+      '1.5.0': { name: 'extra', version: '1.5.0', peerDependencies: { '@deepseek-ai/dsh': 7 }, dsh: BUNDLE },
+    },
+  },
+}
+
+it('lists newer SoleAPI versions with tags, times, deprecation, bundle declaration, and DSH compatibility', async () => {
+  const { manager, review } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000, versionListLimit: 3 })
+  offerExtra(review)
+  const signal = new AbortController().signal
+  expect(await manager.listVersions('extra', signal)).toEqual({
+    status: 'listed', installed: '1.0.0', omitted: 1,
     versions: [
       {
         version: '2.0.0', publishedAt: '2026-10-10T00:00:00.000Z', tags: ['latest'], prerelease: false, bundle: true,
@@ -2068,57 +1641,45 @@ it('lists newer registry versions with tags, times, deprecation, bundle declarat
       { version: '1.2.0-beta.1', tags: ['next'], prerelease: true, bundle: false },
     ],
   })
-  // The list itself, then one lookup per listed version on the registry that answered.
-  expect(view.mock.calls.map(call => call[1])).toEqual(expect.arrayContaining(['extra', 'extra@2.0.0', 'extra@1.2.0', 'extra@1.2.0-beta.1']))
-  expect(view).toHaveBeenCalledTimes(4)
-  expect(view).toHaveBeenCalledWith(dir, 'extra', expect.objectContaining({ fields: ['versions', 'time', 'dist-tags'], timeoutMs: 1000 }))
-  expect(view).toHaveBeenCalledWith(dir, 'extra@1.2.0', expect.objectContaining({ fields: ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh'], registry: null }))
+  expect(review).toHaveBeenLastCalledWith(REGISTRY, 'extra', { timeoutMs: 1000, signal })
+  // A deprecated version carries its message.
+  review.mockResolvedValueOnce(reviewedAnswer('extra', { '1.0.0': {}, '1.1.0': { deprecated: 'use 1.2.0' } }))
+  expect(await manager.listVersions('extra')).toEqual({
+    status: 'listed', installed: '1.0.0', omitted: 0, versions: [{ version: '1.1.0', tags: ['latest'], prerelease: false, bundle: true, deprecated: 'use 1.2.0' }],
+  })
+  // A version exempted for the running DSH lists as compatible.
+  expect(await manager.setVersionExemption('extra@2.0.0', getDshRuntimeVersion(), true, true)).toMatchObject({ application: 'applied' })
+  const exempted = await manager.listVersions('extra')
+  expect(exempted).toMatchObject({ status: 'listed' })
+  expect(exempted.status === 'listed' ? exempted.versions[0] : undefined).not.toHaveProperty('incompatible')
+  expect(review).toHaveBeenLastCalledWith(REGISTRY, 'extra', { timeoutMs: 1000 })
 })
 
-it('lists versions from the next registry while one is unreachable, and refuses what no registry answered', async () => {
-  const { manager } = await fixture(undefined, false, undefined, { inspectTimeoutMs: 1000 })
-  const unreachable = { exitCode: 1, stdout: '', stderr: 'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/extra: ETIMEDOUT\n', timedOut: false }
-  viewAnswers((spec, fields, registry) => registry === null ? unreachable
-    : fields.includes('versions') ? { versions: ['1.0.0', '1.1.0'], 'dist-tags': { latest: '1.1.0' } } : extraRegistry(spec, fields))
-  // A requested registry is asked first.
-  expect(await manager.listVersions('extra', { registry: MIRROR })).toMatchObject({ status: 'listed', registry: MIRROR, attempts: [{ registry: MIRROR }] })
-  expect(await manager.listVersions('extra')).toMatchObject({
-    status: 'listed', registry: MIRROR,
-    attempts: [{ registry: null, problem: 'network', reason: unreachable.stderr.trim() }, { registry: MIRROR }],
-    versions: [{ version: '1.1.0', deprecated: 'use 1.2.0', tags: ['latest'] }],
-  })
-  viewAnswers(() => unreachable)
-  expect(await manager.listVersions('extra')).toEqual({
-    status: 'refused', problem: 'network', reason: unreachable.stderr.trim(),
-    attempts: [{ registry: null, problem: 'network', reason: unreachable.stderr.trim() }, { registry: MIRROR, problem: 'network', reason: unreachable.stderr.trim() }],
-  })
-  // One version that cannot be read refuses the list, naming the registry that failed it.
-  viewAnswers((spec, fields) => spec === 'extra@1.1.0' ? { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false } : extraRegistry(spec, fields))
-  expect(await manager.listVersions('extra')).toMatchObject({ status: 'refused', problem: 'unknown', reason: 'boom', attempts: [{ registry: null, problem: 'unknown' }] })
-  viewAnswers(() => ({ 'dist-tags': {} }))
-  expect(await manager.listVersions('extra')).toMatchObject({ status: 'refused', problem: 'unknown', reason: 'pnpm view answered no versions' })
-  viewAnswers((spec, fields) => fields.includes('versions') ? { versions: '1.0.0' } : extraRegistry(spec, fields))
-  expect(await manager.listVersions('extra')).toMatchObject({ status: 'listed', versions: [], omitted: 0 })
-  viewAnswers((_spec, fields) => fields.includes('versions') ? { versions: ['1.1.0'] } : { name: 'extra', version: '1.1.0', peerDependencies: { '@deepseek-ai/dsh': 3 } })
+it('refuses a version list SoleAPI does not answer, and one whose compatibility cannot be read', async () => {
+  const { manager, review } = await fixture()
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'not-reviewed', reason: 'extra is not a plugin reviewed on SoleAPI' })
+  expect(await manager.listVersions('extra')).toEqual({ status: 'refused', problem: 'not-reviewed', reason: 'extra is not a plugin reviewed on SoleAPI' })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'network', reason: 'unreachable' })
+  expect(await manager.listVersions('extra')).toEqual({ status: 'refused', problem: 'network', reason: 'unreachable' })
+  review.mockResolvedValueOnce(EXTRA_INVALID_PEER)
   expect(await manager.listVersions('extra')).toMatchObject({ status: 'refused', problem: 'unknown', reason: expect.stringContaining('must be a string') as string })
 })
 
 it('refuses to list versions of a package not installed from a registry', async () => {
-  const { manager, dir, bundle } = await fixture()
-  const view = viewAnswers(extraRegistry)
-  const refusal = (reason: string) => ({ status: 'refused', problem: 'not-updatable', reason, attempts: [] })
+  const { manager, dir, bundle, review: view } = await fixture()
+  const refusal = (reason: string) => ({ status: 'refused', problem: 'not-updatable', reason })
   expect(await manager.listVersions('core')).toEqual(refusal('core is not a third-party package installed in this profile'))
   expect(await manager.listVersions('absent')).toEqual(refusal('absent is not a third-party package installed in this profile'))
   bundle('linked', [])
   const manifest = readProfileManifest('test', dir)
   manifest.dependencies = { ...manifest.dependencies, linked: `link:${join(dir, 'node_modules', 'linked')}` }
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  expect(await manager.listVersions('linked')).toEqual(refusal('linked is installed neither from a registry under its own name nor from a Git commit'))
+  expect(await manager.listVersions('linked')).toEqual(refusal('linked is not installed from a registry under its own name'))
   // An alias saves another package under the dependency's name; its versions are not the alias's.
   const aliased = readProfileManifest('test', dir)
   aliased.dependencies = { ...aliased.dependencies, linked: 'npm:other-plugin@1.0.0' }
   writeFileSync(join(dir, 'package.json'), JSON.stringify(aliased))
-  expect(await manager.listVersions('linked')).toEqual(refusal('linked is installed neither from a registry under its own name nor from a Git commit'))
+  expect(await manager.listVersions('linked')).toEqual(refusal('linked is not installed from a registry under its own name'))
   writeFileSync(join(dir, 'node_modules', 'extra', 'package.json'), JSON.stringify({ name: 'extra', version: 'nightly', dsh: BUNDLE }))
   expect(await manager.listVersions('extra')).toEqual(refusal('extra declares no semver version'))
   // A bundle carrying plugin management cannot be removed, so it is not offered for an update.
@@ -2155,17 +1716,17 @@ function extraPnpm(dir: string, bundle: (name: string, rows: unknown[]) => void,
 }
 
 it('updates a registry bundle by removing it and installing the exact newer version with its selection', async () => {
-  const { ctx, manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { ctx, manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle)
   const steps: string[] = []
   ctx.on('plugin-manager/update-state', ({ step }) => { steps.push(step) })
   const requestId = 'c2b8f1a4-6f0e-4b52-9a51-0a8e5f0b7d11' as PluginInstallRequestId
-  const updated = await manager.updateBundle('extra', '1.2.0', { registry: MIRROR, requestId })
+  const updated = await manager.updateBundle('extra', '1.2.0', { requestId })
   expect(updated).toMatchObject({ from: '1.0.0', to: '1.2.0', step: 'install', result: { application: 'applied', version: '1.2.0', enabled: true } })
   expect(updated.restore).toBeUndefined()
   expect(steps).toEqual(['checking', 'removing', 'installing'])
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra', `--config.registry=${REGISTRY}`], reviewedArgs('extra', '1.2.0')])
   // The run itself is undone unless it installs this package at this version.
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.2.0' } })
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.2.0')
@@ -2173,11 +1734,10 @@ it('updates a registry bundle by removing it and installing the exact newer vers
 })
 
 it('installs the removed version again when the target fails to install', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle, ['extra@1.2.0'])
-  // The removed copy came from the mirror, so it is installed again from there.
-  await manager.updateBundle('extra', '1.1.0', { registry: MIRROR })
+  await manager.updateBundle('extra', '1.1.0')
   pnpm.mockClear()
   const updated = await manager.updateBundle('extra', '1.2.0')
   expect(updated).toMatchObject({
@@ -2185,10 +1745,7 @@ it('installs the removed version again when the target fails to install', async 
     restore: { application: 'applied', version: '1.1.0' },
   })
   expect(pnpm.mock.calls.map(call => call[1])).toEqual([
-    // The update starts at the registry the package came from; a 404 there may be a mirror not yet synced, so pnpm's
-    // own registry is asked too before the installation gives up.
-    ['remove', 'extra', `--config.registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact'],
-    ['add', 'extra@1.1.0', '--save-exact', `--registry=${MIRROR}`],
+    ['remove', 'extra', `--config.registry=${REGISTRY}`], reviewedArgs('extra', '1.2.0'), reviewedArgs('extra', '1.1.0'),
   ])
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.1.0')
 })
@@ -2197,8 +1754,8 @@ it.each([
   ['cancelled', 'cancelled'],
   ['rejected', 'rejected'],
 ] as const)('installs the removed version again when the target installation is %s', async (_name, outcome) => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   extraPnpm(dir, bundle)
   const install = manager.installBundle.bind(manager)
   const spy = vi.spyOn(manager, 'installBundle').mockImplementation(async (spec, options) => {
@@ -2215,8 +1772,8 @@ it.each([
 })
 
 it('removes a target that installed but could not start before installing the removed version again', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle)
   const install = manager.installBundle.bind(manager)
   const spy = vi.spyOn(manager, 'installBundle').mockImplementation(async (spec, options) => {
@@ -2232,8 +1789,8 @@ it('removes a target that installed but could not start before installing the re
 })
 
 it('reports a removal that rejects as the update\'s last step', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle)
   const spy = vi.spyOn(manager, 'removeBundle').mockRejectedValue(new Error('lock wait timed out'))
   onTestFinished(() => { spy.mockRestore() })
@@ -2244,8 +1801,8 @@ it('reports a removal that rejects as the update\'s last step', async () => {
 })
 
 it('reports a reinstallation that fails too, leaving the package uninstalled', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   extraPnpm(dir, bundle, ['extra@1.2.0', 'extra@1.0.0'])
   const updated = await manager.updateBundle('extra', '1.2.0')
   expect(updated).toMatchObject({ step: 'install', result: { application: 'failed' }, restore: { application: 'failed' } })
@@ -2253,10 +1810,8 @@ it('reports a reinstallation that fails too, leaving the package uninstalled', a
 })
 
 it('refuses an update before changing anything when the target is not a newer compatible bundle', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers((spec, fields) => spec === 'extra@3.0.0' ? { exitCode: 1, stdout: '', stderr: 'ERR_PNPM_NO_MATCHING_VERSION  No matching version found for extra@3.0.0', timedOut: false }
-    : spec === 'extra@1.5.0' ? { name: 'extra', version: '1.5.0', peerDependencies: { '@deepseek-ai/dsh': 7 }, dsh: BUNDLE }
-      : extraRegistry(spec, fields))
+  const { manager, dir, bundle, review } = await fixture()
+  review.mockImplementation((_registry, name) => Promise.resolve(name === 'extra' ? EXTRA_INVALID_PEER : reviewedAnswer(name)))
   const pnpm = extraPnpm(dir, bundle)
   const before = readFileSync(join(dir, 'package.json'), 'utf8')
   const refused = async (name: string, version: string) => (await manager.updateBundle(name, version)).result.error
@@ -2265,16 +1820,21 @@ it('refuses an update before changing anything when the target is not a newer co
   expect(await refused('core', '2.0.0')).toEqual({ code: 'invalid-spec', diagnostic: 'core is not a third-party package installed in this profile' })
   expect(await refused('extra', '2.0.0')).toMatchObject({ code: 'incompatible-version', incompatible: [{ name: 'extra', version: '2.0.0' }] })
   expect(await refused('extra', '1.2.0-beta.1')).toEqual({ code: 'not-bundle' })
-  expect(await refused('extra', '3.0.0')).toMatchObject({ code: 'operation-error', diagnostic: expect.stringContaining('No matching version') as string })
+  // A version SoleAPI does not offer, a name it does not offer now, and an unreachable SoleAPI.
+  expect(await refused('extra', '3.0.0')).toEqual({ code: 'not-reviewed' })
   expect(await refused('extra', '1.5.0')).toMatchObject({ code: 'operation-error', diagnostic: expect.stringContaining('must be a string') as string })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'not-found', reason: 'SoleAPI does not offer extra now' })
+  expect(await refused('extra', '1.2.0')).toEqual({ code: 'not-reviewed' })
+  review.mockResolvedValueOnce({ status: 'refused', problem: 'network', reason: 'unreachable' })
+  expect(await refused('extra', '1.2.0')).toEqual({ code: 'operation-error', diagnostic: 'unreachable' })
   expect(await manager.updateBundle('extra', '0.9.0')).toMatchObject({ from: '1.0.0', to: '0.9.0', step: 'check', result: { application: 'failed', changed: false, stage: 'install', target: 'extra' } })
   expect(pnpm).not.toHaveBeenCalled()
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
 })
 
 it('reports a removal the profile refuses as the update\'s last step', async () => {
-  const { manager, dir, bundle } = await fixture()
-  viewAnswers(extraRegistry)
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle)
   pnpm.mockResolvedValueOnce({ exitCode: 1, output: 'EBUSY', truncated: false, logPath: '/remove.log', kind: 'unknown' })
   expect(await manager.updateBundle('extra', '1.2.0')).toMatchObject({ step: 'remove', result: { application: 'failed', stage: 'remove' } })
@@ -2282,8 +1842,8 @@ it('reports a removal the profile refuses as the update\'s last step', async () 
 })
 
 it('installs over the running version without HMR and reports the restart', async () => {
-  const { ctx, manager, dir, bundle } = await fixture('startup')
-  viewAnswers(extraRegistry)
+  const { ctx, manager, dir, bundle, review } = await fixture('startup')
+  offerExtra(review)
   const pnpm = extraPnpm(dir, bundle)
   const steps: string[] = []
   ctx.on('plugin-manager/update-state', ({ step }) => { steps.push(step) })
@@ -2292,7 +1852,7 @@ it('installs over the running version without HMR and reports the restart', asyn
     step: 'install', result: { application: 'restart-required', restartReason: 'no-hmr', version: '1.2.0' },
   })
   expect(steps).toEqual(['checking', 'installing'])
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', 'extra@1.2.0', '--save-exact']])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([reviewedArgs('extra', '1.2.0')])
 })
 
 it.each(['extra@^1.0.0', ' extra@1.0.0 ', 'https://user:secret@example.com/pkg'])('omits invalid exemption identity for %s', async (input) => {
@@ -2344,25 +1904,12 @@ it('omits exemption identity when only the runtime version is invalid', async ()
   }
 })
 
-const GIT_REPOSITORY = 'git+https://gitlab.example/g/plugins.git'
-/** A Git spec of the `extra` directory pinned to one commit. */
-const gitSpec = (commit: string): string => `${GIT_REPOSITORY}#${commit.repeat(40)}&path:/packages/extra`
-const GIT_A = gitSpec('a')
-const GIT_B = gitSpec('b')
-
-/** Save the fixture's `extra` 1.0.0 as installed from `spec`. */
-function installedFromGit(dir: string, spec = GIT_A): void {
-  const manifest = readProfileManifest('test', dir)
-  manifest.dependencies = { ...manifest.dependencies, extra: spec }
-  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-}
-
 /**
- * A pnpm stand-in that removes the package a `remove` names and installs the package `installs` maps a Git spec to. A run
- * whose package differs from the one the caller expects, or declares no bundle, is refused without changes, as
+ * A pnpm stand-in that removes the package a `remove` names and installs the package `installs` maps an added spec to. A
+ * run whose package differs from the one the caller expects, or declares no bundle, is refused without changes, as
  * `runProfilePnpm` undoes it.
  */
-function gitPnpm(
+function mappedPnpm(
   dir: string, bundle: (name: string, rows: unknown[]) => void,
   installs: Readonly<Record<string, { name: string; version: string; bundle?: false }>>,
 ) {
@@ -2374,7 +1921,7 @@ function gitPnpm(
       delete manifest.dependencies?.[spec]
       rmSync(join(dir, 'node_modules', spec), { recursive: true, force: true })
     } else if (installed === undefined) {
-      return { exitCode: 1, output: `ERR_PNPM_GIT_CHECKOUT_FAILED  ${spec}`, truncated: false, logPath: '/install.log', kind: 'unknown' as const }
+      return { exitCode: 1, output: `ERR_PNPM_FETCH_404  ${spec}`, truncated: false, logPath: '/install.log', kind: 'not-found' as const }
     } else if (options.expected !== undefined && `${installed.name}@${installed.version}` !== `${options.expected.name}@${options.expected.version}`) {
       const found = `${installed.name}@${installed.version}`
       const output = `sole: installation rejected: ${found} is installed where ${options.expected.name}@${options.expected.version} was expected`
@@ -2385,7 +1932,7 @@ function gitPnpm(
     } else {
       bundle(installed.name, [{ id: `${installed.name}-row`, name: './plugin.mjs', config: { service: `${installed.name}Probe` } }])
       writeFileSync(join(dir, 'node_modules', installed.name, 'package.json'), JSON.stringify({ name: installed.name, version: installed.version, dsh: BUNDLE }))
-      manifest.dependencies = { ...manifest.dependencies, [installed.name]: spec }
+      manifest.dependencies = { ...manifest.dependencies, [installed.name]: installed.version }
     }
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
     return { exitCode: 0, output: '', truncated: false, logPath: '/install.log' }
@@ -2394,51 +1941,14 @@ function gitPnpm(
   return pnpm
 }
 
-it('lists a copy pinned to a Git commit for an update and refuses to list its versions', async () => {
-  const { manager, dir } = await fixture()
-  const view = viewAnswers(extraRegistry)
-  installedFromGit(dir)
-  expect((await manager.listBundles()).find(item => item.name === 'extra')).toMatchObject({ source: GIT_A, update: 'git' })
-  expect(await manager.listVersions('extra')).toEqual({
-    status: 'refused', problem: 'not-updatable', reason: 'extra is installed from Git, which lists no versions', attempts: [],
-  })
-  // A branch moves, so reinstalling it would not bring back the removed version.
-  installedFromGit(dir, `${GIT_REPOSITORY}#main&path:/packages/extra`)
-  expect((await manager.listBundles()).find(item => item.name === 'extra')?.update).toBeUndefined()
-  expect((await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).result.error).toEqual({
-    code: 'invalid-spec', diagnostic: 'extra is installed neither from a registry under its own name nor from a Git commit',
-  })
-  expect(view).not.toHaveBeenCalled()
-})
-
-it('updates a Git copy by removing it and installing the expected package from another commit with its selection', async () => {
-  const { ctx, manager, dir, bundle } = await fixture()
-  const view = viewAnswers(extraRegistry)
-  installedFromGit(dir)
-  const pnpm = gitPnpm(dir, bundle, { [GIT_B]: { name: 'extra', version: '1.1.0' } })
-  const steps: string[] = []
-  ctx.on('plugin-manager/update-state', ({ step }) => { steps.push(step) })
-  const requestId = '0b6f3c2a-9d8e-4f71-a5b4-3c2d1e0f9a8b' as PluginInstallRequestId
-  const updated = await manager.updateBundle('extra', '1.1.0', { spec: GIT_B, requestId })
-  expect(updated).toMatchObject({ from: '1.0.0', to: '1.1.0', step: 'install', result: { application: 'applied', bundle: 'extra', version: '1.1.0', enabled: true } })
-  expect(updated.restore).toBeUndefined()
-  expect(steps).toEqual(['checking', 'removing', 'installing'])
-  // The Git target names its own commit, so nothing is viewed on a registry and the save is not exact.
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B]])
-  expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.1.0' } })
-  expect(view).not.toHaveBeenCalled()
-  expect(readProfileManifest('test', dir).dependencies?.extra).toBe(GIT_B)
-  expect(ctx.get('extraProbe')).toBe(true)
-})
-
 it.each([
   ['another package', { name: 'other', version: '1.1.0' }],
   ['another version', { name: 'extra', version: '1.0.5' }],
-] as const)('installs the removed Git copy again from its saved spec when the target installs %s', async (_name, installed) => {
-  const { manager, dir, bundle } = await fixture()
-  installedFromGit(dir)
-  const pnpm = gitPnpm(dir, bundle, { [GIT_A]: { name: 'extra', version: '1.0.0' }, [GIT_B]: installed })
-  const updated = await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })
+] as const)('installs the removed version again when the update target installs %s', async (_name, installed) => {
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
+  const pnpm = mappedPnpm(dir, bundle, { 'extra@1.0.0': { name: 'extra', version: '1.0.0' }, 'extra@1.1.0': installed })
+  const updated = await manager.updateBundle('extra', '1.1.0')
   expect(updated).toMatchObject({
     step: 'install', restore: { application: 'applied', version: '1.0.0' },
     result: {
@@ -2446,92 +1956,20 @@ it.each([
       packageResult: { unmet: 'unexpected-package', output: expect.stringContaining(`${installed.name}@${installed.version} is installed`) as string },
     },
   })
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B], ['add', GIT_A]])
-  expect(readProfileManifest('test', dir).dependencies).toEqual({ extra: GIT_A })
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([
+    ['remove', 'extra', `--config.registry=${REGISTRY}`], reviewedArgs('extra', '1.1.0'), reviewedArgs('extra', '1.0.0'),
+  ])
+  expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.0.0')
 })
 
-it('updates a copy pnpm saved as a known host\'s shortcut to the HTTPS spec of another commit', async () => {
-  const { manager, dir, bundle } = await fixture()
-  const target = `git+https://github.com/o/plugins.git#${'b'.repeat(40)}&path:/packages/extra`
-  installedFromGit(dir, `github:o/plugins#${'a'.repeat(40)}&path:/packages/extra`)
-  gitPnpm(dir, bundle, { [target]: { name: 'extra', version: '1.1.0' } })
-  expect(await manager.updateBundle('extra', '1.1.0', { spec: target })).toMatchObject({ step: 'install', result: { application: 'applied', version: '1.1.0' } })
-})
-
-it('installs a Git target over the running version without HMR and reports the restart', async () => {
-  const { manager, dir, bundle, gitConnection } = await fixture('startup')
-  installedFromGit(dir)
-  const pnpm = gitPnpm(dir, bundle, { [GIT_B]: { name: 'extra', version: '1.1.0' } })
-  expect(await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).toMatchObject({
-    step: 'install', result: { application: 'restart-required', restartReason: 'no-hmr', version: '1.1.0' },
+it('refuses an update whose target declares no bundle after installing it, and keeps the installed version', async () => {
+  const { manager, dir, bundle, review } = await fixture()
+  offerExtra(review)
+  mappedPnpm(dir, bundle, { 'extra@1.0.0': { name: 'extra', version: '1.0.0' }, 'extra@1.1.0': { name: 'extra', version: '1.1.0', bundle: false } })
+  expect(await manager.updateBundle('extra', '1.1.0')).toMatchObject({
+    result: { application: 'failed', error: { code: 'not-bundle' } }, restore: { application: 'applied', version: '1.0.0' },
   })
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', GIT_B]])
-  // Without HMR nothing is removed, so the repository is left to the installation.
-  expect(gitConnection).not.toHaveBeenCalled()
-})
-
-it('keeps the running Git copy without HMR when the target declares no bundle', async () => {
-  const { manager, dir, bundle } = await fixture('startup')
-  installedFromGit(dir)
-  const before = readFileSync(join(dir, 'package.json'), 'utf8')
-  gitPnpm(dir, bundle, { [GIT_B]: { name: 'extra', version: '1.1.0', bundle: false } })
-  expect(await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).toMatchObject({
-    step: 'install', result: { application: 'failed', error: { code: 'not-bundle' }, packageResult: { unmet: 'not-bundle' } },
-  })
-  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
-})
-
-it.each(['network', 'timeout'] as const)('keeps a Git copy when a %s stops reaching the target repository before its removal', async (kind) => {
-  const env = { GIT_CONFIG_GLOBAL: '/application/git.config' }
-  const { manager, dir, bundle, gitConnection } = await fixture('live', false, undefined, {}, { command: 'pnpm', args: [], env })
-  installedFromGit(dir)
-  const before = readFileSync(join(dir, 'package.json'), 'utf8')
-  const pnpm = gitPnpm(dir, bundle, { [GIT_B]: { name: 'extra', version: '1.1.0' } })
-  const failure = { exitCode: 128, output: 'fatal: unable to access', truncated: false, logPath: join(dir, 'git.log'), kind }
-  // The command line the check ran stays out of the answer.
-  gitConnection.mockResolvedValue({ ...failure, argv: ['git', 'ls-remote', '--', 'https://gitlab.example/g/plugins.git', 'HEAD'] })
-  expect(await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).toEqual({
-    from: '1.0.0', to: '1.1.0', step: 'check',
-    result: {
-      changed: false, application: 'failed', stage: 'install', target: 'extra', failedAt: 'spec-host', packageResult: failure,
-      error: { code: 'operation-error', diagnostic: 'fatal: unable to access' },
-    },
-  })
-  expect(gitConnection).toHaveBeenCalledWith(expect.objectContaining({ kind: 'git', spec: GIT_B }), dir, expect.objectContaining({ timeoutMs: 5000, env }))
-  expect(pnpm).not.toHaveBeenCalled()
-  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
-})
-
-it('leaves a Git repository check that is not a connection failure to pnpm', async () => {
-  const { manager, dir, bundle, gitConnection } = await fixture()
-  installedFromGit(dir)
-  gitPnpm(dir, bundle, { [GIT_B]: { name: 'extra', version: '1.1.0' } })
-  gitConnection.mockResolvedValue({
-    exitCode: 127, output: 'spawn git ENOENT', truncated: false, logPath: join(dir, 'git.log'), kind: 'unknown', argv: ['git'],
-  })
-  expect(await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).toMatchObject({ step: 'install', result: { application: 'applied' } })
-})
-
-it('refuses an update whose target does not match where the copy was installed from, before changing anything', async () => {
-  const { manager, dir, bundle } = await fixture()
-  const view = viewAnswers(extraRegistry)
-  const pnpm = gitPnpm(dir, bundle, {})
-  const refused = async (version: string, spec?: string) => (await manager.updateBundle('extra', version, spec === undefined ? {} : { spec })).result.error
-  expect(await refused('1.2.0', GIT_B)).toEqual({ code: 'invalid-spec', diagnostic: 'extra is installed from a registry and updates only to extra@1.2.0' })
-  installedFromGit(dir)
-  const before = readFileSync(join(dir, 'package.json'), 'utf8')
-  const pinnedOnly = { code: 'invalid-spec', diagnostic: 'extra is installed from Git and updates only to a Git spec pinned to a full commit' }
-  expect(await refused('1.1.0')).toEqual(pinnedOnly)
-  expect(await refused('1.1.0', 'extra@1.1.0')).toEqual(pinnedOnly)
-  expect(await refused('1.1.0', `${GIT_REPOSITORY}#main&path:/packages/extra`)).toEqual(pinnedOnly)
-  const sibling = `${GIT_REPOSITORY}#${'b'.repeat(40)}&path:/packages/other`
-  expect(await refused('1.1.0', sibling)).toEqual({
-    code: 'invalid-spec', diagnostic: `${sibling} is not in the repository directory extra is installed from, gitlab.example/g/plugins#packages/extra`,
-  })
-  expect(await refused('0.9.0', GIT_B)).toEqual({ code: 'invalid-spec', diagnostic: '0.9.0 is not a version newer than the installed 1.0.0' })
-  expect(pnpm).not.toHaveBeenCalled()
-  expect(view).not.toHaveBeenCalled()
-  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
+  expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.0.0')
 })
 
 it('reports profile read, lock, and disposal failures with error codes', async () => {

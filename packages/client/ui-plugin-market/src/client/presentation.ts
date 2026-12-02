@@ -270,14 +270,12 @@ function shellWord(value: string): string {
 }
 
 /**
- * The `sole` command line that installs a version into a profile, as the Plugins page's own installation would.
+ * The `sole` command line that installs a version into a profile, as the Plugins page's own installation would: from
+ * SoleAPI, by package name and version.
  * @param profile - the profile name.
- * @param target - the version's install spec and registry.
+ * @param spec - the version's install spec, such as `name@version`.
  * @returns the command, with each argument quoted for a POSIX shell when it needs quoting.
  */
-export function installCommand(
-  profile: string, target: { readonly spec: string; readonly registry?: string | undefined },
-): string {
-  const registry = target.registry === undefined ? [] : [`--registry=${shellWord(target.registry)}`]
-  return ['sole', 'plugin', '--profile', shellWord(profile), 'add', shellWord(target.spec), ...registry].join(' ')
+export function installCommand(profile: string, spec: string): string {
+  return ['sole', 'plugin', '--profile', shellWord(profile), 'add', shellWord(spec)].join(' ')
 }

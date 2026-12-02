@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
-import { anchorPathSpec, readProfileRegistry, runPluginCommand, runProfilePnpm, viewProfilePackage } from '../src/operations.ts'
+import { anchorPathSpec, parsePluginCommand, PluginCommandError, PLUGIN_COMMAND_USAGE, runPluginCommand, runProfilePnpm } from '../src/operations.ts'
+import * as reviewed from '../src/reviewed.ts'
 
 /** The manifest fields an inspection prints. */
-const VIEW_FIELDS = ['name', 'version', 'description', 'dsh'] as const
 
 /** What execa resolves for a run that settled, including the buffered output the pre-install lookup is read for. */
 interface FakeOutcome {
@@ -181,7 +181,7 @@ it.each(['service', 'cli'] as const)('reports unsupported activation through %s 
       dsh: { bundle: { patch: './cordis.patch.yml', platforms: [process.platform === 'darwin' ? 'win32' : 'darwin'] } } }))
   }
   const messages: string[] = []
-  const result = await runPluginCommand(context, ['add', 'restricted'], {
+  const result = await runProfilePnpm(context, ['add', 'restricted'], {
     execution, outputBytes: 8192, onOutput: (text) => { messages.push(text) },
   })
   expect(result.exitCode).toBe(1)
@@ -686,10 +686,10 @@ it('activates newly installed bundles and leaves retained disabled dependencies 
   const { dir, context, pnpm } = fixture()
   install(dir, 'disabled')
   pnpm.mutate = (target) => { install(target, 'new-bundle') }
-  expect(await runPluginCommand(context, ['add', 'new-bundle'], { execution: 'service', outputBytes: 100 })).toMatchObject({ exitCode: 0 })
+  expect(await runProfilePnpm(context, ['add', 'new-bundle'], { execution: 'service', outputBytes: 100 })).toMatchObject({ exitCode: 0 })
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['new-bundle'])
   pnpm.mutate = () => {}
-  await runPluginCommand(context, ['update'], { execution: 'service', outputBytes: 100 })
+  await runProfilePnpm(context, ['update'], { execution: 'service', outputBytes: 100 })
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['new-bundle'])
 })
 
@@ -704,12 +704,20 @@ it('can install without activation and bounds output while retaining the complet
   expect(command.run.mock.calls[0]?.[1]).toEqual(['add', join(context.cwd, 'extra')])
 })
 
-it.each([runPluginCommand, runProfilePnpm])('installs into the supplied application profile directory with %s', async (run) => {
+it('runs sole plugin commands in the supplied application profile directory', async () => {
+  const { home, context } = fixture()
+  const dir = join(home, 'application', 'profile')
+  initProfile(dir, [])
+  expect(await runPluginCommand({ ...context, dir }, ['list'], { execution: 'service', outputBytes: 100 })).toMatchObject({ exitCode: 0 })
+  expect(command.run).toHaveBeenCalledWith(expect.anything(), ['list'], expect.objectContaining({ cwd: dir }))
+})
+
+it('installs into the supplied application profile directory', async () => {
   const { home, dir: namedDir, context, pnpm } = fixture()
   const dir = join(home, 'application', 'profile')
   initProfile(dir, [])
   pnpm.mutate = (target) => { install(target, 'extra') }
-  const outcome = await run({ ...context, dir }, ['add', 'extra'], { execution: 'service', outputBytes: 100 })
+  const outcome = await runProfilePnpm({ ...context, dir }, ['add', 'extra'], { execution: 'service', outputBytes: 100 })
   expect(outcome.exitCode).toBe(0)
   expect(command.run).toHaveBeenCalledWith(expect.anything(), ['add', 'extra'], expect.objectContaining({ cwd: dir }))
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['extra'])
@@ -731,7 +739,7 @@ it('initializes missing profiles under the same lock and reports initialization'
   const { home, context } = fixture()
   const messages: string[] = []
   for (const profile of ['custom', 'web']) {
-    await runPluginCommand({ ...context, profile }, ['root'], {
+    await runPluginCommand({ ...context, profile }, ['list'], {
       execution: 'service', outputBytes: 100, lockWaitMs: 1000, onOutput: (text) => { messages.push(text) },
     })
     expect(readProfileManifest('test', join(home, 'profiles', profile)).dsh?.profile?.bundles).toContain('@deepseek-ai/dsh-base')
@@ -1037,7 +1045,7 @@ it.each(['cli', 'service'] as const)('uses the %s environment and interaction po
     })
   })
   for (const name of names) process.env[name] = 'fixture-credential'
-  await runPluginCommand(context, ['approve-builds'], { execution, outputBytes: 100 })
+  await runPluginCommand(context, ['list'], { execution, outputBytes: 100 })
   const options = command.run.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv; stdin: string; stdout: string; stderr: string }
   for (const name of names) expect(options.env[name]).toBe(execution === 'cli' ? 'fixture-credential' : undefined)
   expect(options.stdin).toBe(execution === 'cli' ? 'inherit' : 'ignore')
@@ -1050,64 +1058,64 @@ it('settles inherited CLI descriptors without requiring captured streams', async
   command.run.mockImplementationOnce(() => Object.assign(
     Promise.resolve({ exitCode: 0, failed: false }), { stdout: null, stderr: null, nodeChildProcess: new EventEmitter() },
   ))
-  expect(await runPluginCommand(context, ['approve-builds'], { execution: 'cli', outputBytes: 100 })).toMatchObject({ exitCode: 0, output: '' })
+  expect(await runPluginCommand(context, ['list'], { execution: 'cli', outputBytes: 100 })).toMatchObject({ exitCode: 0, output: '' })
 })
 
-it('reads the registry pnpm\'s own configuration names in the profile, and answers null for anything but a URL', async () => {
-  const { dir } = fixture()
-  const answer = (value: object) => command.run.mockResolvedValueOnce(value as never)
-  answer({ exitCode: 0, stdout: 'https://registry.npmmirror.com/\n', stderr: '' })
-  expect(await readProfileRegistry(dir, { timeoutMs: 5 })).toBe('https://registry.npmmirror.com/')
-  expect(command.run).toHaveBeenLastCalledWith('pnpm', ['config', 'get', 'registry'], expect.objectContaining({ cwd: dir, timeout: 5, reject: false, stdin: 'ignore' }))
-  // Output pnpm prefixes with a notice keeps its last line; a failed or empty answer, or one that is no URL, reads as unknown.
-  answer({ exitCode: 0, stdout: 'WARN  something\nhttps://npm.corp.example/', stderr: '' })
-  expect(await readProfileRegistry(dir, { command: '/app/pnpm', args: ['--x'], timeoutMs: 5 })).toBe('https://npm.corp.example/')
-  expect((command.run.mock.lastCall as unknown[]).slice(0, 2)).toEqual(['/app/pnpm', ['--x', 'config', 'get', 'registry']])
-  answer({ exitCode: 1, stdout: '', stderr: 'ERR' })
-  expect(await readProfileRegistry(dir, { timeoutMs: 5 })).toBeNull()
-  answer({ exitCode: 0, stdout: 'undefined\n', stderr: '' })
-  expect(await readProfileRegistry(dir, { timeoutMs: 5 })).toBeNull()
-  answer({ exitCode: 0, stdout: '', stderr: '' })
-  expect(await readProfileRegistry(dir, { timeoutMs: 5 })).toBeNull()
-})
-
-it('asks the registry through pnpm view in the profile directory, without pnpm\'s own retries, and reports how the lookup ended', async () => {
-  const { dir } = fixture()
-  const answer = (value: object) => command.run.mockResolvedValueOnce(value as never)
-  answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  expect(await viewProfilePackage(dir, 'x@^1', { fields: VIEW_FIELDS, timeoutMs: 5 })).toEqual({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false })
-  expect(command.run).toHaveBeenLastCalledWith('pnpm', ['view', 'x@^1', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
-    expect.objectContaining({ cwd: dir, timeout: 5, reject: false, stdin: 'ignore' }))
-  expect((command.run.mock.lastCall as unknown[])[2]).not.toHaveProperty('cancelSignal')
-  // A registry asked by URL goes on the command line; null leaves the choice to pnpm's own configuration.
-  answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: 'https://registry.npmmirror.com/' })
-  expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--registry=https://registry.npmmirror.com/', '--config.fetch-retries=0'])
-  answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: null })
-  expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'])
-  const signal = AbortSignal.abort()
-  answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: true, isCanceled: false })
-  expect(await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, signal })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: true })
-  expect((command.run.mock.lastCall as unknown[])[2]).toMatchObject({ cancelSignal: signal })
-  answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: false, isCanceled: true })
-  expect(await viewProfilePackage(dir, 'x', { command: 'node', fields: VIEW_FIELDS, timeoutMs: 5 })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: false })
-  expect((command.run.mock.lastCall as unknown[])[0]).toBe('node')
-  answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: false, isCanceled: false, code: 'ENOENT', shortMessage: 'spawn pnpm ENOENT' })
-  const missing = await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5 })
-  expect(missing).toMatchObject({ exitCode: null, timedOut: false })
-  expect(missing.cause).toMatchObject({ message: 'spawn pnpm ENOENT', code: 'ENOENT' })
-})
-
-it('uses application-owned executable arguments and environment for package operations and inspection', async () => {
-  const { dir, context } = fixture()
+it('uses application-owned executable arguments and environment for package operations', async () => {
+  const { context } = fixture()
   const runtime = { command: '/app/electron', args: ['--expose-internals', '/app/pnpm.mjs'], env: { ELECTRON_RUN_AS_NODE: '1', PATH: '/app/bin' } }
   await runProfilePnpm(context, ['add', './extra'], { ...runtime, execution: 'service', outputBytes: 100, activateNewBundles: false })
   expect(command.run.mock.calls[0]).toEqual([runtime.command, [...runtime.args, 'add', resolve(context.cwd, 'extra')],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown })])
-  command.run.mockResolvedValueOnce(Object.assign({ exitCode: 0, failed: false }, { stdout: '{}', stderr: '', timedOut: false }))
-  await viewProfilePackage(dir, 'example', { ...runtime, fields: VIEW_FIELDS, timeoutMs: 1000 })
-  expect(command.run).toHaveBeenLastCalledWith(runtime.command,
-    [...runtime.args, 'view', 'example', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
-    expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown }))
+})
+
+it('reads only the sole plugin commands it supports', () => {
+  expect(parsePluginCommand(['add', 'dsh-x@1.2.0'])).toEqual({ kind: 'add', spec: 'dsh-x@1.2.0' })
+  expect(parsePluginCommand(['remove', 'dsh-x'])).toEqual({ kind: 'remove', name: 'dsh-x' })
+  expect(parsePluginCommand(['rm', 'dsh-x'])).toEqual({ kind: 'remove', name: 'dsh-x' })
+  expect(parsePluginCommand(['uninstall', 'dsh-x'])).toEqual({ kind: 'remove', name: 'dsh-x' })
+  expect(parsePluginCommand(['list'])).toEqual({ kind: 'list' })
+  expect(parsePluginCommand(['ls'])).toEqual({ kind: 'list' })
+  // Arbitrary pnpm arguments, flags such as --registry, and more than one package would reach another source.
+  for (const args of [
+    [], ['add'], ['add', 'dsh-x', '--registry=https://registry.npmjs.org/'], ['add', '--registry=x', 'dsh-x'], ['add', 'a', 'b'],
+    ['remove'], ['list', 'x'], ['install'], ['update'], ['approve-builds'], ['config', 'set', 'registry', 'x'],
+  ]) {
+    expect(() => parsePluginCommand(args), args.join(' ')).toThrow(new PluginCommandError(PLUGIN_COMMAND_USAGE))
+  }
+})
+
+it('adds the exact version SoleAPI reviewed, from its plugin registry, and refuses any other source before pnpm runs', async () => {
+  const { dir, context, pnpm } = fixture()
+  const review = vi.spyOn(reviewed, 'readReviewedPackage').mockImplementation(async (registry, name) => {
+    expect(registry).toBe('https://soleapi.com/api/public/plugins/npm/')
+    return name === 'dsh-x'
+      ? { status: 'reviewed', packument: { 'dist-tags': { latest: '1.2.0' }, 'versions': { '1.2.0': {} }, 'time': {} } }
+      : { status: 'refused', problem: 'not-reviewed', reason: `${name} is not a plugin reviewed on SoleAPI` }
+  })
+  onTestFinished(() => { review.mockRestore() })
+  pnpm.mutate = (target) => { install(target, 'dsh-x') }
+  pnpm.view = () => ({ exitCode: 0, stdout: '{"name":"dsh-x","version":"1"}' })
+  const signal = new AbortController().signal
+  await runPluginCommand(context, ['add', 'dsh-x'], { execution: 'service', outputBytes: 100, lookupTimeoutMs: 1234, signal })
+  expect(review).toHaveBeenCalledWith('https://soleapi.com/api/public/plugins/npm/', 'dsh-x', { registry: 'https://soleapi.com/api/public/plugins/npm/',
+    installAnchor: context.installAnchor, runtimeVersion: expect.any(String) as string, timeoutMs: 1234, signal })
+  const added = command.run.mock.calls.map(call => call[1] as string[]).find(argv => argv[0] === 'add')
+  expect(added).toEqual([
+    'add', 'dsh-x@1.2.0', '--save-exact', '--registry=https://soleapi.com/api/public/plugins/npm/', '--config.minimumReleaseAgeExclude=dsh-x',
+  ])
+  command.run.mockClear()
+  await expect(runPluginCommand(context, ['add', 'left-pad'], { execution: 'service', outputBytes: 100 }))
+    .rejects.toThrow(new PluginCommandError('left-pad is not a plugin reviewed on SoleAPI'))
+  await expect(runPluginCommand(context, ['add', 'github:alice/dsh-plugin'], { execution: 'service', outputBytes: 100 }))
+    .rejects.toThrow(/plugins install only by package name/)
+  expect(command.run).not.toHaveBeenCalled()
+  expect(readProfileManifest('test', dir).dependencies).not.toHaveProperty('left-pad')
+})
+
+it('removes with the plugin registry named, so pnpm verifies the lockfile against it', async () => {
+  const { context } = fixture()
+  await runPluginCommand(context, ['remove', 'dsh-x'], { execution: 'service', outputBytes: 100 })
+  expect(command.run.mock.calls.map(call => call[1] as string[]).find(argv => argv[0] === 'remove'))
+    .toEqual(['remove', 'dsh-x', '--config.registry=https://soleapi.com/api/public/plugins/npm/'])
 })

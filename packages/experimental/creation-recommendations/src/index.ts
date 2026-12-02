@@ -362,7 +362,7 @@ class PersonalizedPages {
     this.record(agent, { ...card, phase: 'installing' })
     // PluginManager owns the accepted installation, which can itself reload us.
     // Stop local follow-up on unload and reconcile its outcome when reopened.
-    const result = await Promise.race([this.ctx.pluginManager.installBundle(directory), this.stopped.promise])
+    const result = await Promise.race([this.ctx.pluginManager.installLocalBundle(directory), this.stopped.promise])
     if (result === undefined || this.isStopping()) return undefined
     const installed = (await this.ctx.pluginManager.listBundles()).some(bundle => bundle.name === card.bundleName && bundle.installed)
     const current = this.currentRoot(agent.id)

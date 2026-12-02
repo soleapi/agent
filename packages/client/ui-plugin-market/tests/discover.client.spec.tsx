@@ -76,7 +76,6 @@ const LISTING: MarketSearchResult = {
 const READY: DiscoverState = {
   status: 'ready', indexes: [{ url: A, title: LISTING.title }, { url: B }], selected: A,
   listing: { url: A, query: INITIAL_QUERY, status: 'ready', value: LISTING, answered: INITIAL_QUERY, failure: null },
-  editing: false, draft: '', sourceOptions: { path: '', ref: '' }, saving: false, sourceFailure: null,
 }
 
 function renderTab(state: Partial<DiscoverState> = {}, dictionary: Record<PluginMarketLocaleKey, string> = en) {
@@ -85,8 +84,6 @@ function renderTab(state: Partial<DiscoverState> = {}, dictionary: Record<Plugin
   const locale = createSnapshotStore<LocaleSnapshot>({ active: language, locales: [], revision: 0 })
   const actions = {
     ensure: vi.fn(), reload: vi.fn(), select: vi.fn(), search: vi.fn(), more: vi.fn(), refresh: vi.fn(), retry: vi.fn(),
-    toggleSources: vi.fn(),
-    editDraft: vi.fn(), editSourceOptions: vi.fn(), addSource: vi.fn(), removeSource: vi.fn(),
     loadDetail: vi.fn(), retryDetail: vi.fn(), detailImage: vi.fn(() => undefined),
   }
   const install = vi.fn()
@@ -128,11 +125,11 @@ describe('DiscoverSection', () => {
     expect(actions.reload).toHaveBeenCalledOnce()
   })
 
-  it('offers adding a first source when none is configured', () => {
-    const { actions } = renderTab({ indexes: [], selected: null, listing: null })
+  it('says when the installation offers no plugin market', () => {
+    renderTab({ indexes: [], selected: null, listing: null })
     expect(screen.getByText(en.emptyTitle)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: en.addFirstSource }))
-    expect(actions.toggleSources).toHaveBeenCalledOnce()
+    expect(screen.getByText(en.emptyDescription)).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('lists entries with one action each: install after confirmation, or open the installed bundle', () => {
@@ -154,7 +151,7 @@ describe('DiscoverSection', () => {
     expect(install).not.toHaveBeenCalled()
     fireEvent.click(card('dsh-a').getByRole('button', { name: 'Install Alpha' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.install }))
-    expect(install).toHaveBeenCalledWith({ spec: 'dsh-a@1.0.0', registry: 'https://r.example/', title: 'Alpha', version: '1.0.0' })
+    expect(install).toHaveBeenCalledWith({ spec: 'dsh-a@1.0.0', title: 'Alpha', version: '1.0.0' })
     expect(screen.queryByRole('dialog')).toBeNull()
     for (const [name, label] of [['dsh-b', en.statusInstalled], ['dsh-c', en.statusUpdate], ['dsh-f', en.statusProvided]] as const) {
       fireEvent.click(card(name).getByRole('button', { name: `View ${name} in Installed` }))
@@ -277,14 +274,15 @@ describe('DiscoverSection', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('switches indexes and opens source management from the index menu', () => {
-    const { actions } = renderTab()
+  it('switches indexes from the index menu, which offers no source management', () => {
+    const { actions, set } = renderTab()
     openMenu('Switch plugin index, currently Alpha index')
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Alpha index', 'b.example'])
     pick('b.example')
     expect(actions.select).toHaveBeenCalledWith(B)
-    openMenu(/^Switch plugin index/)
-    pick(en.manageSources)
-    expect(actions.toggleSources).toHaveBeenCalledOnce()
+    // A listing whose source a newer source read no longer lists is named by its host.
+    set({ indexes: [] })
+    expect(screen.getByRole('button', { name: 'Switch plugin index, currently a.example' })).toBeTruthy()
   })
 
   it('keeps the Raw index title before its GitHub repository on the button and in the menu', () => {
@@ -347,7 +345,7 @@ describe('DiscoverSection', () => {
     expect(facts.getByText('packages/a')).toBeTruthy()
     const installCard = within(detail.getByRole('region', { name: en.installInfoTitle }))
     expect(installCard.getByText('npm · r.example')).toBeTruthy()
-    const command = 'sole plugin --profile desktop add dsh-a@1.0.0 --registry=https://r.example/'
+    const command = 'sole plugin --profile desktop add dsh-a@1.0.0'
     expect(installCard.getByText(command)).toBeTruthy()
     expect(installCard.getByText('Run it in a terminal to install into the desktop profile.')).toBeTruthy()
     const copy = installCard.getByRole('button', { name: en.copyCommand })
@@ -363,6 +361,9 @@ describe('DiscoverSection', () => {
     pick(en.openHomepage)
     expect(open).toHaveBeenLastCalledWith('https://example.com/alpha#readme', '_blank', 'noopener,noreferrer')
     open.mockRestore()
+    openMenu(en.moreActions)
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.click(overview.getByRole('button', { name: 'Install Alpha 1.0.0' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.install }))
     expect(install).toHaveBeenCalledOnce()
@@ -451,45 +452,44 @@ describe('DiscoverSection', () => {
     fireEvent.click(overview.getByRole('button', { name: `Install ${name} 1.0.0+build.1` }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.install }))
     expect(install).toHaveBeenLastCalledWith({ spec: 'dsh-v@1.0.0+build.1', title: 'dsh-v', version: '1.0.0+build.1' })
+    fireEvent.click(overview.getByRole('button', { name: 'Choose the version to install, now 1.0.0+build.1' }))
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('updates a Git copy to a newer Git version from its card and its version list through the Plugins page', () => {
+  it('updates a registry copy to a newer version from its card and its version list through the Plugins page', () => {
     const name = 'dsh-u'
-    const git = (version: string, update: boolean): MarketListingVersion => release(name, version, {
-      source: { type: 'git', url: 'https://git.example/o/u', commit: COMMIT }, install: { spec: `git+https://git.example/o/u.git#${version}` }, update,
-    })
+    const published = (version: string, update: boolean): MarketListingVersion => release(name, version, { update })
     const upgradable: MarketListingEntry = {
-      name, title: 'Upgrade', versions: [git('1.2.0', true), git('1.1.0', true), git('1.0.0', false), git('0.9.0', false)], defaultVersion: '1.2.0',
+      name, title: 'Upgrade', versions: [published('1.2.0', true), published('1.1.0', true), published('1.0.0', false), published('0.9.0', false)], defaultVersion: '1.2.0',
       installation: { status: 'update-available', installedVersion: '1.0.0' }, metadata: { keywords: [], labels: [], sortKeys: {} },
     }
     const { install, update } = renderTab({ listing: { url: A, query: INITIAL_QUERY, status: 'ready', value: { ...LISTING, entries: [upgradable] }, answered: INITIAL_QUERY, failure: null } })
     fireEvent.click(card(name).getByRole('button', { name: 'Update Upgrade to 1.2.0' }))
-    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.2.0', spec: 'git+https://git.example/o/u.git#1.2.0' })
+    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.2.0' })
     // The Plugins page confirms the update, so Discover opens no dialog of its own.
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(card(name).getByRole('button', { name: 'View Upgrade' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show all 4 versions' }))
     const row = (version: string) => within(document.querySelector(`[data-market-version="${version}"]`) as HTMLElement)
     fireEvent.click(row('1.1.0').getByRole('button', { name: 'Update Upgrade to 1.1.0' }))
-    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.1.0', spec: 'git+https://git.example/o/u.git#1.1.0' })
+    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.1.0' })
     expect(row('1.0.0').queryByRole('button')).toBeNull()
     expect(row('0.9.0').queryByRole('button')).toBeNull()
     expect(within(document.querySelector('[data-market-detail="dsh-u"]') as HTMLElement).getAllByRole('button', { name: /^Update Upgrade to 1\.2\.0$/ })).toHaveLength(2)
     expect(install).not.toHaveBeenCalled()
   })
 
-  it('offers the newest stable update on the card when the default version does not update the Git copy', () => {
+  it('offers the newest stable update on the card when the default version does not update the installed copy', () => {
     const name = 'dsh-w'
-    const git = (version: string, update: boolean): MarketListingVersion => release(name, version, {
-      source: { type: 'git', url: 'https://git.example/o/w', commit: COMMIT }, install: { spec: `git+https://git.example/o/w.git#${version}` }, update,
-    })
+    const published = (version: string, update: boolean): MarketListingVersion => release(name, version, { update })
     const moved: MarketListingEntry = {
-      name, versions: [git('2.0.0-rc.1', true), release(name, '1.3.0'), git('1.2.0', true), git('1.0.0', false)], defaultVersion: '1.3.0',
+      name, versions: [published('2.0.0-rc.1', true), release(name, '1.3.0'), published('1.2.0', true), published('1.0.0', false)], defaultVersion: '1.3.0',
       installation: { status: 'update-available', installedVersion: '1.0.0' }, metadata: { keywords: [], labels: [], sortKeys: {} },
     }
     const { update } = renderTab({ listing: { url: A, query: INITIAL_QUERY, status: 'ready', value: { ...LISTING, entries: [moved] }, answered: INITIAL_QUERY, failure: null } })
     fireEvent.click(card(name).getByRole('button', { name: `Update ${name} to 1.2.0` }))
-    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.2.0', spec: 'git+https://git.example/o/w.git#1.2.0' })
+    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.2.0' })
   })
 
   it('marks exempted versions and offers no version of a built-in bundle', () => {
@@ -601,61 +601,6 @@ describe('DiscoverSection', () => {
     expect(screen.getByRole('button', { name: en.refresh }).hasAttribute('disabled')).toBe(true)
     set({ listing: { url: B, query: INITIAL_QUERY, status: 'ready', value: { ...LISTING, url: B, entries: [], total: 0 }, answered: INITIAL_QUERY, failure: null } })
     expect(screen.getByRole('button', { name: 'Switch plugin index, currently b.example' })).toBeTruthy()
-  })
-
-  it('manages sources in a dialog with the trust notice and each refusal', () => {
-    const { actions, set } = renderTab({
-      editing: true, draft: 'https://c.example/index.json', indexes: [{ url: A, title: LISTING.title, fixed: true }, { url: B, error: 'HTTP 404' }],
-    })
-    const dialog = within(screen.getByRole('dialog', { name: en.sourcesTitle }))
-    expect(dialog.getByText(en.sourcesTrust)).toBeTruthy()
-    expect(dialog.getByText('Alpha index')).toBeTruthy()
-    // The deployment's fixed source cannot be removed here.
-    expect(dialog.getByText(en.sourceFixed)).toBeTruthy()
-    expect(dialog.queryByRole('button', { name: `Remove ${A}` })).toBeNull()
-    expect(dialog.getByText(B)).toBeTruthy()
-    expect(dialog.getByText('HTTP 404')).toBeTruthy()
-    fireEvent.click(dialog.getByRole('button', { name: `Remove ${B}` }))
-    expect(actions.removeSource).toHaveBeenCalledWith(B)
-    fireEvent.change(dialog.getByRole('textbox', { name: en.sourceUrl }), { target: { value: 'x' } })
-    expect(actions.editDraft).toHaveBeenCalledWith('x')
-    fireEvent.click(dialog.getByRole('button', { name: en.addSource }))
-    expect(actions.addSource).toHaveBeenCalledOnce()
-    for (const [failure, text] of [
-      [{ kind: 'invalid' }, en.sourceInvalid], [{ kind: 'duplicate' }, en.sourceDuplicate],
-      [{ kind: 'invalid-git' }, en.sourceInvalidGit],
-      [{ kind: 'unavailable' }, en.sourceUnavailable], [{ kind: 'other', reason: 'boom' }, en.sourceFailed],
-    ] as const) {
-      set({ sourceFailure: failure })
-      expect(screen.getByRole('alert').textContent).toBe(text)
-    }
-    set({ draft: ' ', saving: true })
-    expect(screen.getByRole('button', { name: en.addSource }).hasAttribute('disabled')).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: en.close }))
-    expect(actions.toggleSources).toHaveBeenCalledOnce()
-    set({ indexes: [] })
-    expect(screen.queryByRole('list', { name: en.sourcesLabel })).toBeNull()
-  })
-
-  it('shows Git file options only for a recognized repository address', () => {
-    const { actions, set } = renderTab({ editing: true, draft: 'https://git.example/acme/plugins' })
-    const dialog = within(screen.getByRole('dialog', { name: en.sourcesTitle }))
-    const address = dialog.getByRole('textbox', { name: en.sourceUrl })
-    const add = dialog.getByRole('button', { name: en.addSource })
-    expect(dialog.queryByRole('combobox')).toBeNull()
-    expect(add.hasAttribute('disabled')).toBe(false)
-    expect(dialog.queryByRole('textbox', { name: en.sourcePath })).toBeNull()
-    expect(dialog.queryByRole('textbox', { name: en.sourceRef })).toBeNull()
-    set({ draft: 'git@github.com:acme/plugins.git' })
-    expect(add.hasAttribute('disabled')).toBe(false)
-    expect(dialog.getByRole('textbox', { name: en.sourceUrl })).toBe(address)
-    fireEvent.change(dialog.getByRole('textbox', { name: en.sourcePath }), { target: { value: 'market/index.json' } })
-    fireEvent.change(dialog.getByRole('textbox', { name: en.sourceRef }), { target: { value: 'main' } })
-    expect(actions.editSourceOptions).toHaveBeenNthCalledWith(1, { path: 'market/index.json' })
-    expect(actions.editSourceOptions).toHaveBeenNthCalledWith(2, { ref: 'main' })
-    set({ draft: 'https://raw.githubusercontent.com/acme/plugins/main/index.json' })
-    expect(dialog.queryByRole('textbox', { name: en.sourcePath })).toBeNull()
-    expect(dialog.queryByRole('textbox', { name: en.sourceRef })).toBeNull()
   })
 
   it('renders the Chinese copy and dates', () => {

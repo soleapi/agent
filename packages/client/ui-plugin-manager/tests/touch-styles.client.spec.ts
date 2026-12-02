@@ -72,7 +72,7 @@ describe('plugin page touch rules', () => {
     expect(unguarded.map(state => state.line)).toEqual([])
     for (const selector of [
       '.listTab:hover', '.cardLink:hover', '.iconButton:hover', '.deleteButton:hover', '.guideToggle:hover',
-      '.registryToggle:hover', '.registryOption:hover', '.wizardClose:hover', '.crumb:hover', '.rowOpen:hover',
+      '.wizardClose:hover', '.crumb:hover', '.rowOpen:hover',
     ]) {
       expect(rules).toContain(selector)
     }
@@ -96,12 +96,12 @@ describe('plugin page touch rules', () => {
 
   it('keeps focused text fields at 16px under a coarse pointer', () => {
     // iOS Safari zooms the visual viewport for a focused field under 16px and leaves
-    // the page pannable afterwards; the install dialog, the registry address, and the
-    // component filter are this page's three text fields.
+    // the page pannable afterwards; the install dialog and the component filter are this
+    // page's two text fields.
     const coarse = /@media \(pointer: coarse\) \{([\s\S]*?)\n\}/.exec(rules)?.[1] ?? ''
     const rule = /([^{}]+)\{([^{}]*)\}/.exec(coarse)
     expect(rule).not.toBeNull()
-    for (const selector of [".installField input[type='text']", '.registryCustomField', '.partsFilter input']) {
+    for (const selector of [".installField input[type='text']", '.partsFilter input']) {
       expect(rule?.[1]).toContain(selector)
     }
     expect(rule?.[2]).toContain('font-size: 16px')

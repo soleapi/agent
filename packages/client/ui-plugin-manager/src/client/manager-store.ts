@@ -19,18 +19,14 @@ import type {
   PluginInstallLogChunk,
   PluginInstallProgress,
   PluginInstallRequestId,
-  PluginRegistries,
-  PluginSpecInspection,
   PluginUpdateProgress,
   PluginUpdateResult,
   PluginUpdateStep,
   PluginVersion,
   PluginVersionList,
   ReadOnlyReason,
-  Registry,
   RestartReason,
 } from '@deepseek-ai/dsh-api-remotes/client'
-import { normalizeRegistry, NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY, REGISTRY_URL } from '@deepseek-ai/dsh-plugin-manager/registry'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { LocalizedText, PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
@@ -121,7 +117,7 @@ export interface PackageView {
   readonly optional: boolean
   /** Whether the Host removes the bundle: a profile dependency, or a selection that neither the profile nor the installation holds. */
   readonly removable: boolean
-  /** How the Host updates the bundle: `registry` lists and installs newer registry versions; `git` installs a Git spec a tab names. */
+  /** Present when the Host updates the bundle: it lists and installs the newer versions SoleAPI offers. */
   readonly update?: BundleInfo['update']
   /** Whether the bundle is in the profile's layer list. */
   readonly enabled: boolean
@@ -132,71 +128,28 @@ export interface PackageView {
   readonly rows: readonly PackageRow[]
 }
 
-/** The typed spec as the Host read it, on the installing, installed, and failed screens. */
-export type InstallSubject = Extract<PluginSpecInspection, { status: 'accepted' }> & {
+/** The package the dialog installs, as the Host read it, on the installing, installed, and failed screens. */
+export interface InstallSubject {
+  /** The spec handed to the Host: the typed package name, or an Official catalog entry's install target. */
   readonly spec: string
+  readonly name: string
+  /** The exact version the installation installs; absent for a shipped bundle without a declared version. */
+  readonly version?: string
+  readonly description?: string
   /** The installation already provides this bundle; only explicit enablement remains. */
   readonly bundled?: true
   /** Explicit selection for a catalog toggle or update; typed installation offers enablement afterward. */
   readonly selection?: boolean
-  /** Save an exact dependency version through the generic installer. */
-  readonly saveExact?: boolean
 }
-
-/** The registry the person picked for an install: one the Host offers, or a typed URL. */
-export type RegistryChoice =
-  | { readonly kind: 'offered'; readonly registry: Registry }
-  | { readonly kind: 'custom'; readonly url: string }
-
-/** The choice shown until the Host has said which registry it asks first: the one pnpm's own configuration names. */
-const OFFICIAL_REGISTRY: RegistryChoice = { kind: 'offered', registry: null }
 
 /** Hold the manual-refresh spinner at least this long so a fast read does not flash it. */
 const REFRESH_SPINNER_MIN_MS = 400
-
-/**
- * The registry a choice asks, as the Host's install plan compares registries: pnpm's own configuration stands for
- * the URL it names, once the Host has read it.
- * @param registry - the registry, null for the one pnpm's own configuration names.
- * @param resolved - the URL pnpm's own configuration names, null while the Host could not read it.
- * @returns the comparison key; a registry that does not parse compares as written.
- */
-export function registryKey(registry: Registry, resolved: string | null): string {
-  const url = registry ?? resolved
-  if (url === null) return ''
-  try {
-    return normalizeRegistry(url)
-  } catch {
-    // The Host validated its own registries; a remembered one that no longer parses compares as written.
-    return url
-  }
-}
-
-/**
- * The registries the dialog offers: the Host's first, its fallbacks, and pnpm's own, each once. pnpm's own
- * configuration stands for the registry it names, so it never repeats a registry the Host already offers.
- * @param registries - what the Host configured, or null while unread.
- * @returns the registries in the order the dialog lists them.
- */
-export function offeredRegistries(registries: PluginRegistries | null): Registry[] {
-  const offered: Registry[] = []
-  const keys: string[] = []
-  for (const registry of [...registries === null ? [] : [registries.registry, ...registries.fallbackRegistries], null]) {
-    const key = registryKey(registry, registries?.resolved ?? null)
-    if (keys.includes(key)) continue
-    offered.push(registry)
-    keys.push(key)
-  }
-  return offered
-}
 
 /** Why the typed spec was refused before anything installed. */
 export interface InstallInputError {
   /** The Host's refusal, or `shipped` for a listed bundle the installation supplies. */
   readonly problem: PluginInspectProblem | 'shipped'
   readonly reason: string
-  /** The registries the check asked, in order, when the refusal came from asking them. */
-  readonly registries?: readonly Registry[]
 }
 
 /** One pnpm run of an install, as the dialog's terminal draws it. */
@@ -223,23 +176,11 @@ export interface InstallState {
   readonly open: boolean
   /** The package spec as typed. */
   readonly spec: string
-  /** The spec form was reopened after switching away from a failed GitHub address. */
-  readonly mirrorRecovery?: boolean
   /**
    * The spec came from a confirmed entry of another tab, with that entry's name and version: the dialog shows no spec
    * form, only its check and outcome.
    */
   readonly confirmed?: { readonly title: string; readonly version: string }
-  /** The registries the Host configured, read when the dialog opens; null until the Host answered. */
-  readonly registries: PluginRegistries | null
-  /** The registry this install asks first: the one last used, else the Host's first. */
-  readonly registry: RegistryChoice
-  /** Whether the registry options are unfolded under the spec. */
-  readonly registryOpen: boolean
-  /** Whether the typed registry was refused for not being an http(s) URL. */
-  readonly registryError: boolean
-  /** The registries the Host asked for this install, in order, and how many it may ask; null before the run. */
-  readonly attempts: { readonly registries: readonly Registry[]; readonly total: number } | null
   readonly phase: 'idle' | 'checking' | 'starting' | 'running' | 'cancelling' | 'applying' | 'unconfirmed' | 'unknown' | 'done' | 'failed'
   /** Identifies this dialog's installation, including log and cancellation messages. */
   readonly requestId?: PluginInstallRequestId
@@ -282,8 +223,6 @@ export interface InstallState {
     readonly stage?: ChangeResult['stage']
     /** Whether the failed change also asked to enable the installed bundle; an enable-stage sentence needs both. */
     readonly enabled?: boolean
-    /** What the last failed run could not reach, as the Host attributed it: the registry, or the spec's own host. */
-    readonly failedAt?: 'registry' | 'spec-host'
     readonly pendingBuilds?: readonly string[]
     readonly uncertainty?: 'result' | 'cancellation' | 'acceptance'
   } | null
@@ -300,32 +239,6 @@ export interface InstallState {
  */
 export function isInstallPending(phase: InstallState['phase']): boolean {
   return phase === 'starting' || phase === 'running' || phase === 'cancelling' || phase === 'applying' || phase === 'unconfirmed'
-}
-
-/**
- * Offer the configured mainland mirror after a confirmed GitHub connection failure.
- * @param install - the installation and the Host's failure attribution.
- * @returns the offered entry that asks npmmirror, null when that entry is pnpm's own configuration, or undefined when
- * this recovery does not apply; test for undefined, because null is a valid entry.
- */
-export function githubRecoveryRegistry(install: InstallState): Registry | undefined {
-  // The mirror recovery reopens the spec form, which a confirmed spec does not have.
-  if (install.confirmed !== undefined || install.phase !== 'failed' || install.failure?.failedAt !== 'spec-host'
-    || (install.failure.kind !== 'network' && install.failure.kind !== 'timeout')) return undefined
-  const host = install.subject?.host?.toLowerCase().split(':')[0]
-  if (host !== 'github.com' && !host?.endsWith('.github.com')) return undefined
-  const resolved = install.registries?.resolved ?? null
-  return offeredRegistries(install.registries).find(registry => registryKey(registry, resolved) === NPMMIRROR_REGISTRY)
-}
-
-/**
- * Whether the install already asks npmmirror first, so switching to the offered mirror would not change the registry.
- * @param install - the installation and its registry choice.
- * @returns true when the chosen registry, offered or typed, compares as npmmirror.
- */
-export function asksMirror(install: InstallState): boolean {
-  const choice = install.registry
-  return registryKey(choice.kind === 'custom' ? choice.url.trim() : choice.registry, install.registries?.resolved ?? null) === NPMMIRROR_REGISTRY
 }
 
 /** A destructive action waiting for the user's confirmation: a package's uninstall. */
@@ -359,20 +272,11 @@ export function installable(version: PluginVersion): boolean {
   return version.bundle && version.incompatible === undefined
 }
 
-/**
- * Where an update's target comes from: the registry that listed it, which the Host checks and installs it from, or
- * the pinned Git spec a Discover entry names.
- */
-export type UpdateSource =
-  | { readonly kind: 'registry'; readonly registry: Registry }
-  | { readonly kind: 'git'; readonly spec: string }
-
 /** One update from its confirmation to its outcome. */
 export interface UpdateState {
   readonly packageName: string
   readonly from: string
   readonly to: string
-  readonly source: UpdateSource
   readonly phase: 'confirm' | 'running' | 'done'
   /** The steps the Host announced, in order; the last one runs while the update does. */
   readonly steps: readonly PluginUpdateStep[]
@@ -436,14 +340,13 @@ export interface PluginManagerFace {
   detailImage: BundleDetailController['image']
   /** Read the Host once the tab first renders. */
   ensure: () => void
-  /** Read the Host again, then check every registry package for newer versions. */
+  /** Read the Host again, then check every updatable package for newer versions. */
   refresh: () => void
   openInstall: () => void
   /**
    * Open the install dialog with a version the person confirmed elsewhere, such as a Discover entry, and start
-   * checking it; the dialog shows no spec form. A hidden installation reopens instead. The registry is asked first for
-   * this dialog only and never remembered.
-   * @param target - the exact spec, optional registry, and the name and version the dialog shows.
+   * checking it; the dialog shows no spec form. A hidden installation reopens instead.
+   * @param target - the exact spec and the name and version the dialog shows.
    */
   installFrom: (target: PluginTabInstall) => void
   /** Hide immediately, abort a check, or request cancellation while retaining the Host-owned installation. */
@@ -451,14 +354,6 @@ export interface PluginManagerFace {
   editInstallSpec: (text: string) => void
   /** Check the spec with the Host, then install it; from the failed screen, run it again. */
   runInstall: () => void
-  /** Fold or unfold the registry options under the spec. */
-  toggleRegistryOptions: () => void
-  /** Pick the registry the install asks first, or type one. */
-  chooseRegistry: (choice: RegistryChoice) => void
-  /** From the failed screen: back to the spec with the registry options unfolded. */
-  changeRegistry: () => void
-  /** Return from a GitHub connection failure to an empty spec asking the offered mainland mirror, keeping a choice that asks it. */
-  useGithubMirror: () => void
   /** Allow the install scripts the failed run left pending, saved for this profile, and run the same spec again. */
   approveBuildsAndRetry: () => void
   /** Leave the check or the failed screen for the spec, or ask the Host to stop the run and wait for its cleanup. */
@@ -481,18 +376,18 @@ export interface PluginManagerFace {
   /** Switch one of a bundle's rows on or off in the profile's user layer. */
   setRowEnabled: (entryId: PluginEntryId, enabled: boolean) => void
   dismissNotice: () => void
-  /** Ask the Host for a registry package's newer versions, again when asked again. */
+  /** Ask the Host for an updatable package's newer versions, again when asked again. */
   checkVersions: (packageName: string) => void
   /** Check a package's versions once: a package already checked or being checked is left as it is. */
   ensureVersions: (packageName: string) => void
   /** Ask before replacing a package's installed version with a listed newer one. */
   openUpdate: (packageName: string, version: string) => void
   /**
-   * Ask before replacing a Git copy with a newer Git version another tab names, such as a Discover entry, from the
-   * version the list holds; ignored unless the list holds the package as a Git copy, and while an update runs.
-   * @param target - the package, the target version, and its Git spec.
+   * Ask before replacing an installed plugin with a newer version another tab names, such as a Discover entry, from
+   * the version the list holds; ignored unless the Host updates the package, and while an update runs.
+   * @param target - the package and the target version.
    */
-  openGitUpdate: (target: PluginTabUpdate) => void
+  openTabUpdate: (target: PluginTabUpdate) => void
   /** Start the confirmed update. */
   runUpdate: () => void
   /** Leave the confirmation or the outcome; a running update keeps its dialog. */
@@ -519,7 +414,7 @@ class RemoteAnswerError extends Error {
 /** The dialog's reading of a failed change: the Host's code and diagnostic, the step it reached, and the run's classified failure. */
 function failureOf(
   error: ManagementError | undefined, kind: PluginInstallFailureKind | undefined, pendingBuilds: readonly string[] | undefined,
-  failedAt: ChangeResult['failedAt'], stage: ChangeResult['stage'], enabled: ChangeResult['enabled'],
+  stage: ChangeResult['stage'], enabled: ChangeResult['enabled'],
 ): NonNullable<InstallState['failure']> {
   return {
     reason: error?.diagnostic ?? '',
@@ -528,7 +423,6 @@ function failureOf(
     ...kind === undefined ? {} : { kind },
     stage,
     ...enabled === undefined ? {} : { enabled },
-    ...failedAt === undefined ? {} : { failedAt },
     ...pendingBuilds === undefined || pendingBuilds.length === 0 ? {} : { pendingBuilds },
   }
 }
@@ -609,53 +503,19 @@ export function sortPackages(packages: readonly PackageView[]): PackageView[] {
 }
 
 const IDLE_INSTALL: InstallState = {
-  open: false, spec: '', registries: null, registry: OFFICIAL_REGISTRY, registryOpen: false, registryError: false, attempts: null,
+  open: false, spec: '',
   phase: 'idle', inputError: null, subject: null, runs: [], detailsOpen: false, logPath: null,
   installed: null, installedVersion: null, restartRequired: false, failure: null, approvedBuilds: [], enabling: false,
 }
 
-/** The dialog back at its spec: the run and its outcome forgotten, the spec and the registries kept. */
+/** The dialog back at its spec: the run and its outcome forgotten, the spec kept. */
 function specAgain(install: InstallState): InstallState {
-  const { open, spec, registries, registry, mirrorRecovery, confirmed } = install
+  const { open, spec, confirmed } = install
   return {
-    ...IDLE_INSTALL, open, spec, registries, registry,
+    ...IDLE_INSTALL, open, spec,
     ...install.subject?.selection === undefined ? {} : { subject: install.subject },
-    ...mirrorRecovery === undefined ? {} : { mirrorRecovery }, ...confirmed === undefined ? {} : { confirmed },
+    ...confirmed === undefined ? {} : { confirmed },
   }
-}
-
-/**
- * The choice as the dialog can show it once the Host has answered: nothing remembered starts from the registry the
- * Host asks first; a remembered registry the Host now asks under another entry takes that entry, and one it no
- * longer offers is kept as a typed one.
- */
-function reconciled(remembered: RegistryChoice | null, registries: PluginRegistries): RegistryChoice {
-  if (remembered === null) return { kind: 'offered', registry: registries.registry }
-  if (remembered.kind === 'custom' || remembered.registry === null) return remembered
-  const key = registryKey(remembered.registry, registries.resolved)
-  const offered = offeredRegistries(registries)
-    .find(registry => registryKey(registry, registries.resolved) === key)
-  return offered === undefined ? { kind: 'custom', url: remembered.registry } : { kind: 'offered', registry: offered }
-}
-
-interface RegistryRead {
-  /** Last automatically assigned choice; a different object belongs to a manual selection. */
-  choice: RegistryChoice
-  /** Pending initial registry list and response probes; an untouched installation waits until it settles. */
-  done?: Promise<void>
-}
-
-/** Only the shipped public mirror can replace an unconfigured official npm default. */
-function eligibleMirror(registries: PluginRegistries): string | undefined {
-  if (registries.registry !== null || registries.resolved === null) return undefined
-  let resolved: string
-  try { resolved = normalizeRegistry(registries.resolved) }
-  catch (_error) {
-    // An invalid pnpm registry cannot receive a public mirror recommendation.
-    return undefined
-  }
-  if (resolved !== OFFICIAL_NPM_REGISTRY) return undefined
-  return registries.fallbackRegistries.find(registry => registry === NPMMIRROR_REGISTRY)
 }
 
 /** One installation owns acceptance, response recovery, and every cancellation attempt. */
@@ -681,15 +541,8 @@ export class PluginManagerController {
   private inspectAbort: AbortController | undefined
   private request: InstallRequest | undefined
   private noticeSeq = 0
-  private registryRead: RegistryRead | undefined
-  /** A Discover entry chose the dialog's registry; that choice applies to this dialog only and is never remembered. */
-  private transientRegistry = false
   /** Bundle detail documents the page shows. */
   readonly details: BundleDetailController
-  /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
-  private readonly registryMemory: SnapshotStore<RegistryChoice | null> = createSnapshotStore<RegistryChoice | null>(null, {
-    persist: { name: 'dsh.plugin-manager.install-registry' },
-  })
 
   /**
    * @param ctx - the tab plugin's context, whose `remote.pluginManager` and `remote.pluginInventory` namespaces answer.
@@ -732,7 +585,6 @@ export class PluginManagerController {
   dispose(): void {
     this.disposed = true
     this.details.dispose()
-    this.registryRead = undefined
     this.request = undefined
     this.generation += 1
   }
@@ -761,11 +613,10 @@ export class PluginManagerController {
       ensure: () => { if (this.getSnapshot().status === 'idle') void this.load() },
       refresh: () => { void this.refresh() },
       openInstall: () => { this.openDialog() },
-      installFrom: ({ spec, registry, title, version }) => {
+      installFrom: ({ spec, title, version }) => {
         // A hidden installation reopens as it is; only one installation runs at a time.
         if (!this.openDialog()) return
-        this.transientRegistry = registry !== undefined
-        this.patchInstall({ spec, confirmed: { title, version }, ...registry === undefined ? {} : { registry: { kind: 'custom', url: registry } } })
+        this.patchInstall({ spec, confirmed: { title, version } })
         void this.runInstall()
       },
       closeInstall: () => {
@@ -775,7 +626,6 @@ export class PluginManagerController {
           return
         }
         this.abortInspect()
-        this.registryRead = undefined
         this.patch({ install: IDLE_INSTALL })
       },
       editInstallSpec: (text) => {
@@ -786,30 +636,6 @@ export class PluginManagerController {
           : { ...specAgain(install), spec: text, subject: null })
       },
       runInstall: () => { void this.runInstall() },
-      toggleRegistryOptions: () => { this.patchInstall({ registryOpen: !this.getSnapshot().install.registryOpen }) },
-      chooseRegistry: (choice) => {
-        if (this.getSnapshot().install.phase !== 'idle') return
-        this.transientRegistry = false
-        this.patchInstall({ registry: choice, registryError: false })
-      },
-      changeRegistry: () => {
-        const install = this.getSnapshot().install
-        if (install.phase === 'failed') this.patch({ install: { ...specAgain(install), registryOpen: true } })
-      },
-      useGithubMirror: () => {
-        const install = this.getSnapshot().install
-        const mirror = githubRecoveryRegistry(install)
-        if (mirror === undefined) return
-        const recovered = { ...specAgain(install), spec: '', mirrorRecovery: true }
-        // A typed address or pnpm's own entry that already asks the mirror stays chosen instead of becoming the offered one.
-        if (asksMirror(install)) {
-          this.patch({ install: recovered })
-          return
-        }
-        const registry: RegistryChoice = { kind: 'offered', registry: mirror }
-        this.registryMemory.set(registry)
-        this.patch({ install: { ...recovered, registry } })
-      },
       approveBuildsAndRetry: () => { void this.approveBuildsAndRetry() },
       cancelInstall: () => { void this.cancelInstall() },
       reconcileInstall: () => { void this.reconcileInstall() },
@@ -870,13 +696,13 @@ export class PluginManagerController {
       openUpdate: (packageName, version) => {
         const check = this.getSnapshot().versions[packageName]
         if (this.getSnapshot().update?.phase === 'running' || check?.phase !== 'done' || check.list.status !== 'listed') return
-        this.openUpdateDialog(packageName, check.list.installed, version, { kind: 'registry', registry: check.list.registry })
+        this.openUpdateDialog(packageName, check.list.installed, version)
       },
-      openGitUpdate: ({ packageName, version, spec }) => {
+      openTabUpdate: ({ packageName, version }) => {
         const { packages, update } = this.getSnapshot()
         const pkg = packages.find(item => item.name === packageName)
-        if (update?.phase === 'running' || pkg?.update !== 'git' || pkg.version === undefined) return
-        this.openUpdateDialog(packageName, pkg.version, version, { kind: 'git', spec })
+        if (update?.phase === 'running' || pkg?.update !== 'registry' || pkg.version === undefined) return
+        this.openUpdateDialog(packageName, pkg.version, version)
       },
       runUpdate: () => { void this.runUpdate() },
       closeUpdate: () => { if (this.getSnapshot().update?.phase !== 'running') this.patch({ update: null }) },
@@ -888,18 +714,13 @@ export class PluginManagerController {
   }
 
   /**
-   * Open the install dialog: a new one starts from the registry last used here and reads what the Host offers; a hidden
-   * installation reopens as it is.
+   * Open the install dialog: a new one starts empty; a hidden installation reopens as it is.
    * @returns whether a new dialog started.
    */
   private openDialog(): boolean {
     const started = this.getSnapshot().install.requestId === undefined
     if (started) {
-      this.transientRegistry = false
-      this.patch({ install: { ...IDLE_INSTALL, open: true, registry: this.registryMemory.getSnapshot() ?? OFFICIAL_REGISTRY } })
-      const read: RegistryRead = { choice: this.getSnapshot().install.registry }
-      this.registryRead = read
-      read.done = this.readRegistries(read).finally(() => { delete read.done })
+      this.patch({ install: { ...IDLE_INSTALL, open: true } })
     } else {
       this.patchInstall({ open: true })
     }
@@ -908,8 +729,8 @@ export class PluginManagerController {
   }
 
   /** Show an update's confirmation. */
-  private openUpdateDialog(packageName: string, from: string, to: string, source: UpdateSource): void {
-    this.patch({ update: { packageName, from, to, source, phase: 'confirm', steps: [], result: null, outputOpen: false } })
+  private openUpdateDialog(packageName: string, from: string, to: string): void {
+    this.patch({ update: { packageName, from, to, phase: 'confirm', steps: [], result: null, outputOpen: false } })
   }
 
   /**
@@ -928,36 +749,33 @@ export class PluginManagerController {
     // A check during the package's update would answer for the version being replaced.
     if (this.disposed || versions[packageName]?.phase === 'checking' || (update?.phase === 'running' && update.packageName === packageName)) return
     this.patchVersions(packageName, { phase: 'checking' })
-    // The generated Remote takes every business argument before its optional signal; `{}` asks the Host's own plan.
-    const answer = await this.ctx.remote.pluginManager.listVersions(packageName, {})
-    const list: PluginVersionList = answer.ok ? answer.value : { status: 'refused', problem: 'unknown', reason: answer.error.message, attempts: [] }
+    const answer = await this.ctx.remote.pluginManager.listVersions(packageName)
+    const list: PluginVersionList = answer.ok ? answer.value : { status: 'refused', problem: 'unknown', reason: answer.error.message }
     this.patchVersions(packageName, { phase: 'done', list, checkedAt: Date.now() })
   }
 
-  /** Check the registry packages one after another, so one click starts at most one package's registry lookups. */
+  /** Check the updatable packages one after another, so one click starts at most one package's lookup. */
   private async checkAllVersions(): Promise<void> {
     for (const pkg of this.getSnapshot().packages.filter(item => item.update === 'registry')) await this.checkVersions(pkg.name)
   }
 
-  /** Hand the confirmed update to the Host, keep its outcome, then read the package and a registry package's versions again. */
+  /** Hand the confirmed update to the Host, keep its outcome, then read the package and its versions again. */
   private async runUpdate(): Promise<void> {
     const update = this.getSnapshot().update
     if (this.disposed || update === null || update.phase !== 'confirm') return
     const requestId = randomUUID() as PluginInstallRequestId
     const running: UpdateState = { ...update, phase: 'running', steps: [], requestId, result: null }
     this.patch({ update: running })
-    const { source } = update
-    const answer = await this.ctx.remote.pluginManager.updateBundle(update.packageName, update.to,
-      source.kind === 'registry' ? { registry: source.registry, requestId } : { spec: source.spec, requestId })
+    const answer = await this.ctx.remote.pluginManager.updateBundle(update.packageName, update.to, { requestId })
     // Nothing closes or replaces a running update before its answer; after disposal `patch` publishes nothing.
     const current = this.getSnapshot().update as UpdateState
     this.patch({ update: { ...current, phase: 'done', ...answer.ok ? { result: answer.value } : { lost: answer.error.message } } })
     await this.load()
-    if (source.kind === 'registry') await this.checkVersions(update.packageName)
+    await this.checkVersions(update.packageName)
   }
 
   /**
-   * Forget the checks that no longer describe a listed package: one that left the list or stopped being a registry
+   * Forget the checks that no longer describe a listed package: one that left the list or stopped being an updatable
    * package, and one answered for another installed version, after a reinstallation or a change from another surface.
    */
   private dropStaleVersions(): void {
@@ -989,36 +807,7 @@ export class PluginManagerController {
       if (request.cancellation.waitingForStart) void this.sendCancellation(request, request.cancellation)
       return
     }
-    const attempt = progress.attempt
-    this.patchInstall({
-      phase: progress.phase === 'installing' ? 'running' : progress.phase,
-      ...attempt === undefined
-        ? {}
-        : { attempts: { registries: [...install.attempts?.registries ?? [], attempt.registry], total: attempt.total } },
-    })
-  }
-
-  private currentRegistryRead(read: RegistryRead): boolean {
-    return !this.disposed && this.registryRead === read
-  }
-
-  /** Read the registries the Host offers, for the dialog just opened; a refused read leaves pnpm's own and a typed one. */
-  private async readRegistries(read: RegistryRead): Promise<void> {
-    const answer = await this.ctx.remote.pluginManager.registries()
-    const install = this.getSnapshot().install
-    if (!this.currentRegistryRead(read) || !install.open || !answer.ok) return
-    const remembered = this.registryMemory.getSnapshot()
-    const untouched = install.registry === read.choice && (install.phase === 'idle' || install.phase === 'checking')
-    if (untouched) read.choice = reconciled(remembered, answer.value)
-    this.patchInstall({ registries: answer.value, ...untouched ? { registry: read.choice } : {} })
-    const mirror = eligibleMirror(answer.value)
-    if (!untouched || remembered !== null || mirror === undefined) return
-    const fastest = await this.ctx.remote.pluginRegistryProbe.fastest()
-    const current = this.getSnapshot().install
-    if (!this.currentRegistryRead(read) || !current.open || (current.phase !== 'idle' && current.phase !== 'checking')
-      || current.registry !== read.choice || !fastest.ok || fastest.value !== mirror) return
-    read.choice = { kind: 'offered', registry: mirror }
-    this.patchInstall({ registry: read.choice })
+    this.patchInstall({ phase: progress.phase === 'installing' ? 'running' : progress.phase })
   }
 
   /**
@@ -1065,7 +854,7 @@ export class PluginManagerController {
   }
 
   /**
-   * Keep manual refresh feedback until its coalesced reads and the version checks of the registry packages settle,
+   * Keep manual refresh feedback until its coalesced reads and the version checks of the updatable packages settle,
    * without clearing cached cards; a failed read checks nothing.
    */
   private async refresh(): Promise<void> {
@@ -1170,17 +959,8 @@ export class PluginManagerController {
       return
     }
     this.abortInspect()
-    const registry = this.registryMemory.getSnapshot() ?? OFFICIAL_REGISTRY
-    const local = target.spec.startsWith('link:')
-    const subject: InstallSubject = {
-      status: 'accepted', kind: local ? 'path' : 'registry', name: pkg.name, version: target.version, bundle: true,
-      spec: target.spec, registry: registry.kind === 'custom' ? registry.url : registry.registry,
-      selection: enabled, ...local ? {} : { saveExact: true },
-    }
-    this.patch({ install: { ...IDLE_INSTALL, open: true, spec: subject.spec, registry, subject } })
-    const read: RegistryRead = { choice: registry }
-    this.registryRead = read
-    read.done = this.readRegistries(read).finally(() => { delete read.done })
+    const subject: InstallSubject = { name: pkg.name, version: target.version, spec: target.spec, selection: enabled }
+    this.patch({ install: { ...IDLE_INSTALL, open: true, spec: subject.spec, subject } })
     void this.runInstall()
   }
 
@@ -1199,19 +979,15 @@ export class PluginManagerController {
     if (listed?.availability === 'missing' && listed.installTarget !== undefined
       && listed.error === undefined && catalogSubject === undefined) {
       const target = listed.installTarget
-      const local = target.spec.startsWith('link:')
-      catalogSubject = {
-        status: 'accepted', kind: local ? 'path' : 'registry', name: listed.name, version: target.version, bundle: true,
-        spec: target.spec, registry: null, ...local ? {} : { saveExact: true },
-      }
+      catalogSubject = { name: listed.name, version: target.version, spec: target.spec }
     }
     if (listed?.availability === 'installation' && listed.optional && listed.listedByDefault === false
       && !listed.enabled && listed.error === undefined && listed.readOnlyReason === undefined) {
       this.abortInspect()
       this.patch({ install: {
-        ...IDLE_INSTALL, open: true, spec, registries: install.registries, registry: install.registry,
+        ...IDLE_INSTALL, open: true, spec,
         phase: 'done', installed: listed.name, installedVersion: listed.version ?? null,
-        subject: { status: 'accepted', kind: 'registry', bundle: true, name: listed.name, spec, registry: null, bundled: true,
+        subject: { name: listed.name, spec, bundled: true,
           ...listed.version === undefined ? {} : { version: listed.version },
           ...listed.description === undefined ? {} : { description: listed.description } },
       } })
@@ -1221,34 +997,19 @@ export class PluginManagerController {
       this.patchInstall({ phase: 'idle', inputError: { problem: listed.availability === 'installation' ? 'shipped' : 'already-installed', reason: spec } })
       return
     }
-    const choice = install.registry
-    const typed = choice.kind === 'custom' ? choice.url.trim() : undefined
-    if (typed !== undefined && !REGISTRY_URL.test(typed)) {
-      this.patchInstall({ phase: 'idle', registryError: true, registryOpen: true })
-      return
-    }
     this.abortInspect()
     const controller = new AbortController()
     this.inspectAbort = controller
     this.patchInstall({
-      phase: 'checking', inputError: null, subject: catalogSubject ?? null, runs: [], detailsOpen: false, attempts: null, registryOpen: false,
+      phase: 'checking', inputError: null, subject: catalogSubject ?? null, runs: [], detailsOpen: false,
       installed: null, installedVersion: null, restartRequired: false, failure: null, approvedBuilds: [], logPath: null,
     })
-    const read = this.registryRead
-    if (read !== undefined && choice === read.choice && read.done !== undefined) {
-      await read.done
-      if (this.gone(controller.signal) || this.registryRead !== read) return
-    }
-    const currentChoice = this.getSnapshot().install.registry
-    const selected = currentChoice.kind === 'custom' ? { ...currentChoice, url: currentChoice.url.trim() } : currentChoice
-    const registry: Registry = selected.kind === 'custom' ? selected.url : selected.registry
-    if (!this.transientRegistry) this.registryMemory.set(selected)
     if (catalogSubject !== undefined) {
       this.inspectAbort = undefined
-      await this.startInstall({ ...catalogSubject, registry })
+      await this.startInstall(catalogSubject)
       return
     }
-    const inspected = await this.ctx.remote.pluginManager.inspect(spec, { registry }, controller.signal)
+    const inspected = await this.ctx.remote.pluginManager.inspect(spec, controller.signal)
     if (this.gone(controller.signal)) return
     this.inspectAbort = undefined
     if (!inspected.ok) {
@@ -1256,11 +1017,12 @@ export class PluginManagerController {
       return
     }
     if (inspected.value.status === 'refused') {
-      const { problem, reason, registries } = inspected.value
-      this.patchInstall({ phase: 'idle', inputError: { problem, reason, ...registries === undefined ? {} : { registries } } })
+      const { problem, reason } = inspected.value
+      this.patchInstall({ phase: 'idle', inputError: { problem, reason } })
       return
     }
-    await this.startInstall({ spec, ...inspected.value })
+    const { name, version, description } = inspected.value
+    await this.startInstall({ spec, name, version, ...description === undefined ? {} : { description } })
   }
 
   /**
@@ -1269,20 +1031,19 @@ export class PluginManagerController {
    * the Host saves that permission for this profile before pnpm runs.
    */
   private async startInstall(subject: InstallSubject, approvedBuilds?: readonly string[]): Promise<void> {
-    const { spec, registry } = subject
+    const { spec } = subject
     const requestId = randomUUID() as PluginInstallRequestId
     const request: InstallRequest = { requestId, acknowledged: false, replyLost: false, recovering: false }
     this.request = request
     this.patchInstall({
-      phase: 'starting', requestId, subject, runs: [], attempts: null, failure: null, installed: null, installedVersion: null,
+      phase: 'starting', requestId, subject, runs: [], failure: null, installed: null, installedVersion: null,
       approvedBuilds: [], logPath: null,
     })
     // The Host announces `plugin-manager/changed` while the run is still on
     // the wire, and every such event reads again; those reads must not cancel
     // the run's settlement.
     const result = await this.ctx.remote.pluginManager.installBundle(spec, {
-      enabled: subject.selection ?? false, requestId, registry,
-      ...subject.saveExact === undefined ? {} : { saveExact: subject.saveExact },
+      enabled: subject.selection ?? false, requestId,
       ...approvedBuilds === undefined ? {} : { approvedBuilds: [...approvedBuilds] },
     })
     if (this.disposed || this.request !== request) return
@@ -1318,21 +1079,16 @@ export class PluginManagerController {
   }
 
   private settleInstall(result: ChangeResult): void {
-    const { runs, attempts } = this.getSnapshot().install
+    const { runs } = this.getSnapshot().install
     this.request = undefined
-    // The Host's answer names every registry it asked, whether or not each attempt's announcement arrived.
-    const asked = result.registries === undefined
-      ? {}
-      : { attempts: { registries: result.registries, total: Math.max(attempts?.total ?? 0, result.registries.length) } }
     if (result.application === 'cancelled') {
       this.offerSpecAgain({ kind: 'cancelled', seq: ++this.noticeSeq })
     } else if (result.application === 'failed') {
       const packages = result.packageResult
       this.patchInstall({
         phase: 'failed', runs: settledRuns(runs, packages?.exitCode ?? null),
-        failure: failureOf(result.error, packages?.kind, result.pendingBuilds, result.failedAt, result.stage, result.enabled),
+        failure: failureOf(result.error, packages?.kind, result.pendingBuilds, result.stage, result.enabled),
         logPath: result.packageResult?.logPath ?? null,
-        ...asked,
       })
     } else {
       this.patchInstall({
@@ -1343,7 +1099,6 @@ export class PluginManagerController {
         ...result.restartReason === undefined ? {} : { restartReason: result.restartReason },
         logPath: result.packageResult?.logPath ?? null,
         approvedBuilds: result.approvedBuilds ?? [],
-        ...asked,
       })
     }
     const completed = this.getSnapshot().install

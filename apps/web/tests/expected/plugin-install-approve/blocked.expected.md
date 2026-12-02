@@ -4,6 +4,7 @@
   - alert: 插件安装失败
   - paragraph: 有依赖的安装脚本需要你允许后才能继续
   - paragraph: native-package
+  - paragraph: native-package reviewed
   - paragraph: 版本 1.0.0
   - group "需要允许安装脚本":
     - heading "需要允许安装脚本" [level=3]

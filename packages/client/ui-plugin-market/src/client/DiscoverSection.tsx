@@ -2,15 +2,14 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCodeOutlineRegular, IconCopyOutlineRegular,
-  IconEllipsisOutlineRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular, IconPlusOutlineRegular,
+  IconEllipsisOutlineRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular,
   IconRefreshOutlineRegular, IconSearchOutlineRegular,
-  IconSlidersTwoOutlineRegular, IconTrashOutlineRegular, IconWarningOutlineRegular, Input, Menu, Modal, Pill,
+  IconSlidersTwoOutlineRegular, IconWarningOutlineRegular, Input, Menu, Modal, Pill,
   PluginArtworkDefault, StateDot, Tag, Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MarketCompatibility, MarketListingEntry, MarketListingVersion, MarketSearchResult, MarketSort } from '@deepseek-ai/dsh-api-remotes/client'
-import { isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
-import type { DiscoverFace, DiscoverState, ListingFailure, ListingState, SourceFailure } from './market-store.ts'
+import type { DiscoverFace, DiscoverState, ListingFailure, ListingState } from './market-store.ts'
 import {
   displayDeclarations, indexLabel, indexMenuItems, installCommand, presentedVersion, sourceFacts, withText,
   type DiscoverQuery, type DisplayDeclaration, type SourceFact,
@@ -76,16 +75,6 @@ function useLoadOnReach(armed: boolean, more: () => void): (element: HTMLElement
     return () => { observer.disconnect() }
   }, [armed, target, more])
   return setTarget
-}
-
-function sourceFailureText(failure: SourceFailure, t: Translate): string {
-  switch (failure.kind) {
-    case 'invalid': return t('sourceInvalid')
-    case 'invalid-git': return t('sourceInvalidGit')
-    case 'duplicate': return t('sourceDuplicate')
-    case 'unavailable': return t('sourceUnavailable')
-    case 'other': return t('sourceFailed')
-  }
 }
 
 function entryTitle(entry: MarketListingEntry, face: DiscoverActions): string {
@@ -211,7 +200,7 @@ function EntryCard({ entry, t, face, language, labels, categories, measures, onO
   )
 }
 
-/** One row of the version list: its state tags, and Update for a newer Git version of a Git copy or Install while nothing is installed. */
+/** One row of the version list: its state tags, and Update for a newer version of a registry copy or Install while nothing is installed. */
 function VersionRow({ entry, version, title, t, language, onInstall, onUpdate }: {
   readonly entry: MarketListingEntry
   readonly version: MarketListingVersion
@@ -268,7 +257,7 @@ type DetailStatus =
   | { readonly kind: 'different' }
   | { readonly kind: 'provided' }
 
-/** The page's offer for an entry; a Git update the Plugins page can run comes before every installed state. */
+/** The page's offer for an entry; an update the Plugins page can run comes before every installed state. */
 function detailStatus(entry: MarketListingEntry): DetailStatus {
   const target = updateTarget(entry)
   if (target !== undefined) return { kind: 'update', target }
@@ -395,7 +384,7 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
     ?? (choices.includes(presented) ? presented : choices[0]) ?? presented
   // The command installs what the main action would: the chosen version, the update target, or the presented one.
   const commandVersion = status.kind === 'update' ? status.target ?? presented : chosen
-  const command = listing.profile === undefined ? undefined : installCommand(listing.profile, commandVersion.install)
+  const command = listing.profile === undefined ? undefined : installCommand(listing.profile, commandVersion.install.spec)
   const category = categories.find(item => item.id === entry.metadata.category)
   const shownLabels = labels.filter(label => entry.metadata.labels.includes(label.id))
   const compact = new Intl.NumberFormat(language, { notation: 'compact' })
@@ -622,77 +611,6 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
   )
 }
 
-function SourcesDialog({ state, t, face }: {
-  readonly state: DiscoverState
-  readonly t: Translate
-  readonly face: DiscoverActions
-}): ReactNode {
-  const git = isGitMarketIndexSourceAddress(state.draft)
-  return (
-    <Modal open={state.editing} onClose={face.toggleSources} title={t('sourcesTitle')} closeLabel={t('close')}
-      description={t('sourcesDescription')} className={css.dialog as string}>
-      <div className={css.dialogBody}>
-        {state.indexes.length === 0 ? null : (
-          <ul className={css.sourceList} aria-label={t('sourcesLabel')}>
-            {state.indexes.map(index => (
-              <li key={index.url} className={css.sourceRow}>
-                <div className={css.main}>
-                  <span className={css.strong}>{indexLabel(index, face.resolveText)}</span>
-                  <span className={css.meta}>{index.url}</span>
-                  {index.error === undefined ? null : <span className={css.sourceError}>{index.error}</span>}
-                </div>
-                {/* The deployment lists a fixed source; only the sources added here can be removed. */}
-                {index.fixed === true
-                  ? <Tag tone="neutral">{t('sourceFixed')}</Tag>
-                  : (
-                    <Tooltip label={t('removeSource')} side="bottom" portal delayMs={300}>
-                      <Button variant="ghost" size="sm" icon={<IconTrashOutlineRegular size={13} />}
-                        aria-label={t('removeSourceNamed', { url: index.url })} disabled={state.saving}
-                        onClick={() => { face.removeSource(index.url) }} />
-                    </Tooltip>
-                  )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <form className={css.sourceForm} onSubmit={(event) => { event.preventDefault(); face.addSource() }}>
-          <label className={css.sourceField}>
-            {t('sourceUrl')}
-            <Input value={state.draft} placeholder={t(git ? 'sourceRepositoryPlaceholder' : 'sourcePlaceholder')}
-              aria-invalid={state.sourceFailure !== null} disabled={state.saving} autoComplete="off" spellCheck={false} data-modal-autofocus
-              onChange={(event) => { face.editDraft(event.target.value) }} />
-          </label>
-          {git ? (
-            <>
-              <label className={css.sourceField}>
-                {t('sourcePath')}
-                <Input value={state.sourceOptions.path} placeholder={t('sourcePathPlaceholder')} disabled={state.saving} spellCheck={false}
-                  onChange={(event) => { face.editSourceOptions({ path: event.target.value }) }} />
-              </label>
-              <label className={css.sourceField}>
-                {t('sourceRef')}
-                <Input value={state.sourceOptions.ref} placeholder={t('sourceDefaultRef')} disabled={state.saving} spellCheck={false}
-                  onChange={(event) => { face.editSourceOptions({ ref: event.target.value }) }} />
-              </label>
-            </>
-          ) : null}
-          <div className={css.sourceActions}>
-            <Button type="submit" variant="primary" size="sm" icon={<IconPlusOutlineRegular size={13} />}
-              disabled={state.saving || state.draft.trim() === ''}>
-              {t('addSource')}
-            </Button>
-          </div>
-        </form>
-        {state.sourceFailure === null ? null : <p className={css.error} role="alert">{sourceFailureText(state.sourceFailure, t)}</p>}
-        <p className={css.notice} role="note">
-          <IconWarningOutlineRegular size={14} aria-hidden="true" />
-          <span>{t('sourcesTrust')}</span>
-        </p>
-      </div>
-    </Modal>
-  )
-}
-
 function ConfirmDialog({ choice, t, face, onCancel, onConfirm }: {
   readonly choice: InstallChoice | null
   readonly t: Translate
@@ -879,11 +797,9 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
         </Tooltip>
         <Menu open={menu === 'market'} onClose={() => { setMenu(null) }} portal autoFocus align="end" selectedId={listing.url}
           items={indexItems.map(({ id, label }) => ({ id, label: <span className={css.indexMenuName}>{label}</span> }))}
-          footer={[{ id: 'manage', label: t('manageSources'), icon: <IconSlidersTwoOutlineRegular size={14} /> }]}
           onSelect={(id) => {
             setMenu(null)
-            if (id === 'manage') face.toggleSources()
-            else face.select(id)
+            face.select(id)
           }}
           anchor={(
             <Button variant="outline" className={css.toolIconButton} aria-haspopup="menu" aria-expanded={menu === 'market'}
@@ -968,9 +884,6 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
         <PluginArtworkDefault size={48} />
         <p className={css.emptyTitle}>{t('emptyTitle')}</p>
         <p className={css.muted}>{t('emptyDescription')}</p>
-        <Button variant="primary" size="sm" icon={<IconPlusOutlineRegular size={13} />} onClick={props.toggleSources}>
-          {t('addFirstSource')}
-        </Button>
       </div>
     )
   } else {
@@ -979,18 +892,17 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
         hooks={{ useDetails: props.useDetails, useLocale: props.useLocale }} language={language}
         onInstall={(choice) => { setConfirming(choice) }}
         /* The Plugins page confirms an update in its own dialog, which names both versions. */
-        onUpdate={({ entry, version }) => { update({ packageName: entry.name, version: version.version, spec: version.install.spec }) }}
+        onUpdate={({ entry, version }) => { update({ packageName: entry.name, version: version.version }) }}
         openPackage={openPackage} setSubpage={setSubpage} />
     )
   }
   return (
     <div className={css.section} data-plugin-tab="discover">
       {body}
-      <SourcesDialog state={state} t={t} face={face} />
       <ConfirmDialog choice={confirming} t={t} face={face} onCancel={() => { setConfirming(null) }}
         onConfirm={({ entry, version }) => {
           setConfirming(null)
-          install({ ...version.install, title: entryTitle(entry, face), version: version.version })
+          install({ spec: version.install.spec, title: entryTitle(entry, face), version: version.version })
         }} />
     </div>
   )

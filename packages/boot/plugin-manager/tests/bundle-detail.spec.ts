@@ -9,7 +9,6 @@ import { OFFICIAL_ON_DEMAND_CATALOG } from '@deepseek-ai/dsh-official-bundles'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import PluginManager, { type Config } from '../src/index.ts'
-import * as operations from '../src/operations.ts'
 
 afterEach(() => { vi.unstubAllGlobals() })
 
@@ -70,8 +69,6 @@ async function fixture(config: Config = {}) {
     root.provide('profileContext', profile)
     Object.assign(root.loader.builtins, { manager: PluginManager, connection: RecordingConnection })
   })
-  const registry = vi.spyOn(operations, 'readProfileRegistry').mockResolvedValue('https://registry.npmjs.org/')
-  onTestFinished(() => { registry.mockRestore() })
   const connection = RecordingConnection.current as RecordingConnection
   const image = (query: string) => (connection.routes.get('/api/plugin-manager/detail-file') as (request: Request) => Promise<Response>)(
     new Request(`http://dsh.local/api/plugin-manager/detail-file?${query}`))

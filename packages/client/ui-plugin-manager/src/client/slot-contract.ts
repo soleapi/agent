@@ -81,24 +81,20 @@ export interface PluginActivationOwnerProps {
 
 /** An exact version a tab asks the Plugins page to install, with the text the install dialog shows for it. */
 export interface PluginTabInstall {
-  /** The install spec, such as `name@version` or a pinned `git+https` URL. */
+  /** The install spec: a plugin's package name and exact version, `name@version`, which SoleAPI must offer. */
   readonly spec: string
-  /** The registry to ask first for this install only; absent keeps the dialog's registry choice. */
-  readonly registry?: string
   /** Display name of the plugin, already localized. */
   readonly title: string
   /** The version being installed. */
   readonly version: string
 }
 
-/** A newer Git version of an installed bundle that a tab asks the Plugins page to update to. */
+/** A newer version of an installed plugin that a tab asks the Plugins page to update to. */
 export interface PluginTabUpdate {
   /** npm package name of the installed bundle. */
   readonly packageName: string
-  /** The target version. */
+  /** The target version, which SoleAPI must offer. */
   readonly version: string
-  /** The Git spec that installs `version`, pinned to a full commit of the repository directory the bundle came from. */
-  readonly spec: string
 }
 
 /** A page of a tab's own, such as one plugin's page, that the owner page heads with a crumb back to the tab. */
@@ -114,14 +110,14 @@ export interface PluginTabProps {
   /**
    * Install an exact version the person already confirmed: the page's install dialog opens at its check and progress
    * screens, without the spec form, and names the plugin and version above the spec.
-   * @param target - the spec, optional registry, and display text.
+   * @param target - the spec and display text.
    */
   readonly install: (target: PluginTabInstall) => void
   /**
-   * Open the page's update dialog at its confirmation for a bundle the Host lists with `update: 'git'`, from the
+   * Open the page's update dialog at its confirmation for a bundle the Host lists with `update: 'registry'`, from the
    * version the page lists; nothing opens before the page has listed the bundle or while another update runs. The
    * update removes the installed version, installs the target, and installs the removed version again when that fails.
-   * @param target - the package, the target version, and its Git spec.
+   * @param target - the package and the target version.
    */
   readonly update: (target: PluginTabUpdate) => void
   /**

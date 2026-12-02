@@ -1,5 +1,5 @@
 /**
- * Discover, browser half: the Plugins page tab that browses the plugin market indexes the user configures through the
+ * Discover, browser half: the Plugins page tab that browses the plugin market indexes the installation offers through the
  * `pluginMarket` Remote and installs an entry through the page's install dialog; entry pages show each version's
  * detail document.
  */
@@ -41,10 +41,9 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-market: controller')
   ctx.effect(() => {
     const disposers = [
-      ctx.remote.$on('plugin-market/changed', () => { controller.sourcesChanged() }),
       ctx.remote.$on('plugin-manager/changed', () => { controller.bundlesChanged() }),
       ctx.on('connection/reset', () => {
-        controller.sourcesChanged()
+        controller.sourcesReset()
         controller.detailsReset()
       }),
     ]

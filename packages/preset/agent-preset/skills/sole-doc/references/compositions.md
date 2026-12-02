@@ -44,7 +44,7 @@ Write a bundle directory in the workspace with exactly two files, then install i
             name: '@deepseek-ai/dsh-tool-bash'
 ```
 
-Install with `plugin_manager`, `action: install_bundle`, `target` set to the absolute bundle directory. It runs package installation and bundle selection itself; do not reproduce those steps with shell commands. Without `plugin_manager`, follow the fallback in `references/plugin-development.md`.
+A preset bundle installs like any plugin: by package name with `plugin_manager`, `action: install_bundle`, once SoleAPI reviewed it, as `references/plugin-development.md` describes. It runs package installation and bundle selection itself; do not reproduce those steps with shell commands.
 
 ## Change a shipped preset
 

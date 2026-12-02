@@ -1,5 +1,5 @@
 /** Profile package management and explicit, exact-version compatibility approvals. */
-import { runPluginCommand, runProfilePnpm, setProfileVersionExemption, type PackageOperationOptions } from '@deepseek-ai/dsh-plugin-manager/operations'
+import { PluginCommandError, runPluginCommand, setProfileVersionExemption, type PackageOperationOptions } from '@deepseek-ai/dsh-plugin-manager/operations'
 import { INSTALL_ANCHOR } from './profile-boot.ts'
 import { initProfile, readProfileCompatibility, resolveProfileDir, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
@@ -14,7 +14,7 @@ function requireDesktopProfile(dir: string): void {
   }
 }
 
-/** Parse only DSH-owned commands; all other arguments remain pnpm's responsibility. */
+/** Run a version exemption command; any other arguments are a package command for {@link runPluginCommand}. */
 async function versionCommand(profile: string, args: readonly string[]): Promise<number | undefined> {
   const [command, ...rest] = args
   if (command !== 'allow-version' && command !== 'revoke-version' && command !== 'version-exemptions') return undefined
@@ -62,9 +62,9 @@ async function versionCommand(profile: string, args: readonly string[]): Promise
   }
 }
 
-/** Run package management for a profile.
+/** Run package management for a profile: add a plugin SoleAPI reviewed, remove or list dependencies, or manage version exemptions.
  * @param profile Profile name; Desktop's reserved profile must already be initialized by the application.
- * @param args DSH exemption command or pnpm arguments relative to the invoking directory.
+ * @param args DSH exemption command, or `add <name>[@<version>]`, `remove <name>`, `list`.
  * @param packageManager Installation-owned executable and environment for pnpm operations.
  * @returns Zero on success; nonzero on invalid approval or package-manager failure.
  */
@@ -90,19 +90,17 @@ export async function runPlugin(profile: string, args: readonly string[], packag
     lookupTimeoutMs: 120000,
     onOutput: (text, stream) => { process[stream].write(text) },
   }
-  const result = profile === 'desktop'
-    ? await withFileLock(join(dir, 'package.json'), async () => {
-      requireDesktopProfile(dir)
-      return runProfilePnpm(context, args, options)
-    }, { waitMs: 120000 })
-    : await runPluginCommand(context, args, options)
+  let result
+  try { result = await runPluginCommand(context, args, options) }
+  catch (error) {
+    if (!(error instanceof PluginCommandError)) throw error
+    process.stderr.write(`sole: ${error.message}\n`)
+    return 1
+  }
   if (result.exitCode === 127) process.stderr.write('sole: pnpm was not found; install pnpm and make it available on PATH.\n')
   for (const { name, version, runtimeVersion } of result.incompatible ?? []) {
     process.stderr.write(`sole: to accept the risk, run: sole plugin --profile ${profile} allow-version ${name}@${version} --sole-version ${runtimeVersion} --accept-risk\n`)
   }
   if (result.exitCode !== 0) process.stderr.write(`sole: plugin command failed; diagnostics: ${result.logPath}\n`)
-  if (result.exitCode !== 0 && args.some(argument => /^git\+|^github:|\.git(?:#|$)/.test(argument))) {
-    process.stderr.write(`sole: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in ${join(resolveProfileDir(profile), 'pnpm-workspace.yaml')}, then re-run\n`)
-  }
   return result.exitCode
 }

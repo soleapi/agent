@@ -18,7 +18,6 @@ it('contributes Discover to the Plugins page, follows Host changes, and withdraw
   const market = {
     listIndexes: vi.fn(() => Promise.resolve({ ok: true as const, value: [] })),
     read: vi.fn(),
-    setIndexes: vi.fn(),
   }
   const remote = new TestRemote(ctx, { pluginMarket: market, pluginRegistryProbe: { fastest: vi.fn() } })
   const slots = ctx.get('slots') as SlotRegistry
@@ -27,7 +26,6 @@ it('contributes Discover to the Plugins page, follows Host changes, and withdraw
   const [entry] = slots.entries('plugins.tab')
   expect(entry?.options.id).toBe('discover')
   expect(resolveSlotLabel(entry?.options.label)).toBe('Discover')
-  remote.emit('plugin-market/changed', [])
   remote.emit('plugin-manager/changed', [{ reason: 'install' }])
   ctx.emit('connection/reset')
   expect(market.listIndexes).not.toHaveBeenCalled()
@@ -38,9 +36,8 @@ it('contributes Discover to the Plugins page, follows Host changes, and withdraw
     .toBe(new URL('api/plugin-market/detail-file?document=d&path=img%2Fa%20b.png', document.baseURI).href)
   face.ensure()
   await vi.waitFor(() => { expect(face.hooks.discover.getSnapshot().status).toBe('ready') })
-  remote.emit('plugin-market/changed', [])
   ctx.emit('connection/reset')
-  await vi.waitFor(() => { expect(market.listIndexes).toHaveBeenCalledTimes(3) })
+  await vi.waitFor(() => { expect(market.listIndexes).toHaveBeenCalledTimes(2) })
   await fiber.dispose()
   expect(slots.entries('plugins.tab')).toEqual([])
 })

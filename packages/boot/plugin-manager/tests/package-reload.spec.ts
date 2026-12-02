@@ -16,6 +16,8 @@ import type { ChokidarOptions } from 'chokidar'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import PluginManager, { type PluginInstallRequestId } from '../src/index.ts'
 import * as operations from '../src/operations.ts'
+import * as reviewed from '../src/reviewed.ts'
+import type { Packument } from '../src/reviewed.ts'
 
 // Changes in these cases come only from GUI operations, never from file notifications.
 vi.mock('chokidar', async (original) => {
@@ -140,8 +142,14 @@ export function apply(ctx) {
     await ctx.plugin(Hmr, { root: [], ignored: [], debounce: 0 })
     await ctx.hmr.runExclusive(async () => {})
   }
-  const registry = vi.spyOn(operations, 'readProfileRegistry').mockResolvedValue('https://registry.npmjs.org/')
-  onTestFinished(() => { registry.mockRestore() })
+  // SoleAPI reviewed `addon` at three versions and `other` at one; pnpm itself is answered by `mockPnpm`.
+  const reviewedVersions = (name: string, versions: string[]): Packument => ({
+    'dist-tags': { latest: versions[0] as string }, 'versions': Object.fromEntries(versions.map(version => [version, { name, dsh: { bundle: {} } }])), 'time': {},
+  })
+  const review = vi.spyOn(reviewed, 'readReviewedPackage').mockImplementation(async (_registry, name) => ({
+    status: 'reviewed', packument: name === 'other' ? reviewedVersions('other', ['1.0.0']) : reviewedVersions('addon', ['1.0.0', '2.0.0', '3.0.0']),
+  }))
+  onTestFinished(() => { review.mockRestore() })
   // Publications share the plugins' trace, so their order relative to plugin starts and stops is observable.
   const replace = ctx.pluginPackages.replace.bind(ctx.pluginPackages)
   const published = vi.spyOn(ctx.pluginPackages, 'replace').mockImplementation((successor) => {
@@ -183,7 +191,7 @@ it('publishes a newly installed enabled bundle before its private bare plugin st
   const { ctx, dir, trace, published, manager, parentURL, evaluationPath, entry } = await fixture()
   expect(ctx.pluginPackages.packageOf('addon', parentURL)).toBeUndefined()
   mockPnpm(dir, trace, (args) => {
-    expect(args.slice(0, 2)).toEqual(['add', 'addon'])
+    expect(args.slice(0, 2)).toEqual(['add', 'addon@1.0.0'])
     installFiles(dir, 1)
   })
 
@@ -270,7 +278,7 @@ it('keeps the running bundle resolution through later package operations without
     if (args[0] === 'add') {
       installOtherBundle(dir)
     } else {
-      expect(args).toEqual(['remove', 'other'])
+      expect(args).toEqual(['remove', 'other', '--config.registry=https://soleapi.com/api/public/plugins/npm/'])
       const manifest = readProfileManifest('test', dir)
       delete manifest.dependencies?.other
       writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
@@ -325,7 +333,7 @@ it('removes a running bundle after its plugin stops and then publishes', async (
   expect(previous?.state).toBe(FiberState.ACTIVE)
   const sibling: unknown = ctx.get('packageReloadSibling')
   const pnpm = mockPnpm(dir, trace, (args) => {
-    expect(args).toEqual(['remove', 'addon'])
+    expect(args).toEqual(['remove', 'addon', '--config.registry=https://soleapi.com/api/public/plugins/npm/'])
     expect(entry()).toBeUndefined()
     removeFiles(dir)
   })
@@ -353,7 +361,7 @@ it('removes and publishes a bundle that is not running without HMR', async () =>
   expect(ctx.pluginPackages.packageOf('addon', parentURL)?.version).toBe('1.0.0')
   const sibling: unknown = ctx.get('packageReloadSibling')
   const pnpm = mockPnpm(dir, trace, (args) => {
-    expect(args).toEqual(['remove', 'addon'])
+    expect(args).toEqual(['remove', 'addon', '--config.registry=https://soleapi.com/api/public/plugins/npm/'])
     removeFiles(dir)
   })
 
@@ -422,13 +430,13 @@ it('starts a plugin relinked to another directory without a restart', async () =
   onTestFinished(() => { rmSync(work, { recursive: true, force: true }) })
   await removeAddon(manager, dir, trace)
   mockPnpm(dir, trace, () => { linkTo(dir, join(work, 'source-2'), 2) })
-  expect(await manager.installBundle(linkSource(join(work, 'source-2'), 2), { enabled: true })).toMatchObject({ application: 'applied' })
+  expect(await manager.installLocalBundle(linkSource(join(work, 'source-2'), 2), { enabled: true })).toMatchObject({ application: 'applied' })
   expect(ctx.get('addonVersion')).toBe(2)
   // Removing the bundle stops its plugins and evicts the previous directory, so the next link target is published.
   trace.length = 0
   await removeAddon(manager, dir, trace)
   mockPnpm(dir, trace, () => { linkTo(dir, join(work, 'source-3'), 3) })
-  expect(await manager.installBundle(linkSource(join(work, 'source-3'), 3), { enabled: true })).toMatchObject({ application: 'applied', changed: true })
+  expect(await manager.installLocalBundle(linkSource(join(work, 'source-3'), 3), { enabled: true })).toMatchObject({ application: 'applied', changed: true })
   expect(trace).toEqual(['stop:addon:2', 'publish', 'pnpm:remove', 'publish', 'pnpm:add', 'publish', 'start:addon:3'])
   expect(ctx.get('addonVersion')).toBe(3)
 })
@@ -437,7 +445,7 @@ it('starts a registry installation of a package that was linked before', async (
   const { ctx, dir, trace, manager } = await fixture({ installed: true })
   await removeAddon(manager, dir, trace)
   mockPnpm(dir, trace, () => { linkTo(dir, join(dir, '..', 'addon-source-2'), 2) })
-  expect(await manager.installBundle(linkSource(join(dir, '..', 'addon-source-2'), 2), { enabled: true })).toMatchObject({ application: 'applied' })
+  expect(await manager.installLocalBundle(linkSource(join(dir, '..', 'addon-source-2'), 2), { enabled: true })).toMatchObject({ application: 'applied' })
   trace.length = 0
   await removeAddon(manager, dir, trace)
   mockPnpm(dir, trace, () => { installFiles(dir, 3) })
@@ -450,7 +458,7 @@ it('stops nothing before installing a directory without a readable manifest', as
   const { dir, trace, manager } = await fixture({ installed: true })
   mockPnpm(dir, trace, () => {}, 1)
   trace.length = 0
-  expect(await manager.installBundle(join(dir, '..', 'missing-source'))).toMatchObject({ application: 'failed' })
+  expect(await manager.installLocalBundle(join(dir, '..', 'missing-source'))).toMatchObject({ application: 'failed' })
   expect(trace).not.toContain('stop:addon:1')
 })
 
@@ -459,7 +467,7 @@ it('starts a bundle reinstalled from another link target while a plugin outside 
   const source = join(dir, '..', 'addon-source-2')
   await removeAddon(manager, dir, trace)
   mockPnpm(dir, trace, () => { linkTo(dir, source, 2) })
-  expect(await manager.installBundle(linkSource(source, 2), { enabled: true })).toMatchObject({ application: 'applied' })
+  expect(await manager.installLocalBundle(linkSource(source, 2), { enabled: true })).toMatchObject({ application: 'applied' })
   const extra = join(realpathSync(source), 'node_modules', 'addon', 'extra.mjs')
   writeFileSync(extra, "export function apply(ctx) { ctx.get('packageReloadTrace')?.push('start:extra') }\n")
   // A file written before HMR's last observation is not suspected of changing after it loaded.
@@ -469,7 +477,7 @@ it('starts a bundle reinstalled from another link target while a plugin outside 
   trace.length = 0
   mockPnpm(dir, trace, () => { linkTo(dir, join(dir, '..', 'addon-source-3'), 3) })
   // Plugins outside a Loader entry are the caller's; the reinstalled bundle starts from the new link target.
-  expect(await manager.installBundle(linkSource(join(dir, '..', 'addon-source-3'), 3), { enabled: true }))
+  expect(await manager.installLocalBundle(linkSource(join(dir, '..', 'addon-source-3'), 3), { enabled: true }))
     .toMatchObject({ application: 'applied', changed: true })
   expect(trace).toEqual(['pnpm:add', 'publish', 'start:addon:3'])
 })
@@ -536,7 +544,7 @@ it('requires a restart when a tarball whose package is known only after installa
   const tarball = join(dir, '..', 'addon-2.tgz')
   writeFileSync(tarball, '')
   mockPnpm(dir, trace, () => { installFiles(dir, 2) })
-  expect(await manager.installBundle(tarball, { enabled: true }))
+  expect(await manager.installLocalBundle(tarball, { enabled: true }))
     .toMatchObject({ application: 'restart-required', restartReason: 'no-hmr', bundle: 'addon', changed: true })
 })
 

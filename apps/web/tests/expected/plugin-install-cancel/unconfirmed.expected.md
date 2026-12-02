@@ -4,6 +4,7 @@
   - status: 安装状态尚未确认
   - alert: 正在等待后端接收安装任务，收到确认后会自动重试取消。
   - paragraph: slow-package
+  - paragraph: slow-package reviewed
   - paragraph: 版本 1.0.0
   - button "查看安装详情"
   - button "取消安装"

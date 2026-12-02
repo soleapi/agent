@@ -108,7 +108,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/desktop-smoke-install',
     async handler(_request, response) {
       try {
-        response.end(JSON.stringify(await ctx.pluginManager.installBundle(${JSON.stringify(installedPlugin)})))
+        response.end(JSON.stringify(await ctx.pluginManager.installLocalBundle(${JSON.stringify(installedPlugin)})))
       } catch (error) {
         response.statusCode = 500
         response.end(inspect(error, { depth: 5 }))

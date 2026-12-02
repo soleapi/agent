@@ -166,7 +166,6 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'pluginManager/listVersionExemptions': 'owner-only', // owner plugin management
   'pluginManager/listVersions': 'owner-only', // owner plugin management
   'pluginManager/readBundleDetail': 'owner-only', // owner plugin management
-  'pluginManager/registries': 'owner-only', // owner plugin management
   'pluginManager/removeBundle': 'owner-only', // owner plugin management
   'pluginManager/setBundleEnabled': 'owner-only', // owner plugin management
   'pluginManager/setPluginEnabled': 'owner-only', // owner plugin management
@@ -176,7 +175,6 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'pluginMarket/listIndexes': 'owner-only', // owner plugin market
   'pluginMarket/readEntryDetail': 'owner-only', // owner plugin market
   'pluginMarket/search': 'owner-only', // owner plugin market
-  'pluginMarket/setIndexes': 'owner-only', // owner plugin market
   'pluginRegistryProbe/fastest': 'owner-only', // owner plugin registry probe
   'connectorAccounts/cancel': 'owner-only', // owner connector accounts on the Plugins page
   'connectorAccounts/start': 'owner-only', // owner connector accounts on the Plugins page

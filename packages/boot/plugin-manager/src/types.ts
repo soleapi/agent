@@ -36,7 +36,7 @@ export interface IncompatiblePlugin {
 
 /** Localizable management failure and optional external diagnostic. */
 export interface ManagementError {
-  code: ReadOnlyReason | 'unknown-plugin' | 'invalid-spec' | 'already-installed' | 'ambiguous-install' | 'not-bundle' | 'not-removable' | 'stop-profile' | 'bundle-in-use' | 'stale-approval' | 'incompatible-version' | 'unsupported-platform' | 'unexpected-package' | 'operation-error'
+  code: ReadOnlyReason | 'unknown-plugin' | 'invalid-spec' | 'not-reviewed' | 'already-installed' | 'ambiguous-install' | 'not-bundle' | 'not-removable' | 'stop-profile' | 'bundle-in-use' | 'stale-approval' | 'incompatible-version' | 'unsupported-platform' | 'unexpected-package' | 'operation-error'
   diagnostic?: string
   /** Present with `incompatible-version`: the packages the running DSH version rejects. */
   incompatible?: IncompatiblePlugin[]
@@ -104,29 +104,17 @@ export interface BundleInfo {
   optional: boolean
   removable: boolean
   /**
-   * How `updateBundle` replaces the bundle, absent when it cannot: `registry` for a third-party profile dependency saved
-   * as a registry spec under its own name, whose newer versions `listVersions` reads; `git` for one saved as a Git spec
-   * pinned to a full commit, which updates to another commit of the same repository directory. Either needs a semver
-   * manifest version and no plugin management.
+   * Present when `updateBundle` can replace the bundle: a third-party profile dependency saved as a registry spec under
+   * its own name, with a semver manifest version and no plugin management. `listVersions` reads its newer versions from
+   * SoleAPI's plugin registry.
    */
-  update?: 'registry' | 'git'
+  update?: 'registry'
   readOnlyReason?: ReadOnlyReason
   error?: ManagementError
   /** The rows the bundle's patch inserts, in declaration order; empty when the patch cannot be read. */
   rows: BundleRowInfo[]
   /** Ids of rows the bundle's patch changes without declaring them: the built-in rows it configures or disables. */
   overrides: string[]
-}
-
-/** A registry to install from: an http(s) URL, or null for the one pnpm's own configuration names. */
-export type Registry = string | null
-
-/** The registries the manager asks: the configured first one, its fallbacks in order, and what pnpm's own configuration names. */
-export interface PluginRegistries {
-  readonly registry: Registry
-  readonly fallbackRegistries: readonly string[]
-  /** The URL pnpm's own configuration names in the profile, read from pnpm; null when it could not be read. */
-  readonly resolved: string | null
 }
 
 /** How a package operation failed, read off how it ended and what it printed. */
@@ -142,7 +130,7 @@ export type PluginInstallFailureKind =
   | 'integrity'
   | 'unknown'
 
-/** Package operation completion, including Git checks and a retrieval path for unabridged diagnostics. */
+/** Package operation completion and a retrieval path for unabridged diagnostics. */
 export interface PackageResult {
   /** The status the run is read as having ended with; a run the manager terminated records the coerced status 1. */
   exitCode: number
@@ -152,9 +140,9 @@ export interface PackageResult {
   /** Present when the run failed: what kind of failure its exit and output describe. */
   kind?: PluginInstallFailureKind
   /**
-   * The run outlived its bound: the manager terminated it after it printed nothing for its silence bound, or the GitHub
-   * connection check hit its deadline. Such a run reports no exit status of its own, so `exitCode` records the status
-   * its failure is read as rather than a status the process returned.
+   * The run outlived its bound: the manager terminated it after it printed nothing for its silence bound. Such a run
+   * reports no exit status of its own, so `exitCode` records the status its failure is read as rather than a status
+   * the process returned.
    */
   timedOut?: boolean
   /** Present when a compatibility check refused the run: the packages the running DSH version rejects. */
@@ -190,93 +178,52 @@ export interface ChangeResult {
   pendingBuilds?: string[]
   /** Package script permissions saved before this installation attempt. */
   approvedBuilds?: string[]
-  /** The registries the installation asked, in order; `packageResult` is the last one's run. */
-  registries?: Registry[]
-  /**
-   * What the last failed run could not reach or get an answer from: the registry it asked, or the host a git or
-   * tarball spec is fetched from, which no registry stands in for; absent for a failure neither explains.
-   */
-  failedAt?: 'registry' | 'spec-host'
 }
 
 /** Identifies one installation from its start to its settlement, including its log chunks and cancellation. */
 export type PluginInstallRequestId = Branded<'PluginInstallRequestId'>
 
-/** Bundle installation defaults to activation; callers that offer cancellation supply their request id. */
+/**
+ * Bundle installation defaults to activation; callers that offer cancellation supply their request id. The installed
+ * version is saved exactly, as SoleAPI reviewed it.
+ */
 export interface InstallBundleOptions {
   enabled?: boolean
-  /** Save the resolved dependency version without a range; applies to any bundle installation. */
-  saveExact?: boolean
   requestId?: PluginInstallRequestId
   /** Explicitly allow these pending packages' scripts for this profile, then install; a name no longer pending refuses the call. */
   approvedBuilds?: string[]
-  /** The registry asked first; absent, the configured one. The configured fallbacks follow while a registry is unreachable or stale. */
-  registry?: Registry
-  /**
-   * The package and manifest version the spec must install. An installation that leaves this package missing or at
-   * another version, or that adds or changes another direct dependency, is undone with its profile files and modules
-   * before its bundle loads, and fails with `unexpected-package`; one whose package declares no bundle is undone the
-   * same way and fails with `not-bundle`, and one whose bundle patches cannot load fails as an operation error.
-   */
-  expected?: { readonly name: string; readonly version: string }
 }
 
-/** Where an inspection asks. */
-export interface InspectOptions {
-  /** The registry asked first; absent, the configured one. */
-  readonly registry?: Registry
-}
-
-/** The form one install spec takes, in pnpm's vocabulary. */
-export type InstallSpecKind = 'registry' | 'path' | 'git' | 'tarball'
-
-/** Why a spec was refused before anything installed. */
+/**
+ * Why a spec was refused before anything installed: `invalid-spec` for anything but a package name with an optional
+ * version, `not-reviewed` for a name SoleAPI did not review, `not-found` for a reviewed plugin SoleAPI does not offer
+ * now or at the requested version, `network` when SoleAPI could not be reached.
+ */
 export type PluginInspectProblem =
   | 'invalid-spec'
   | 'already-installed'
+  | 'not-reviewed'
   | 'not-found'
-  | 'not-a-package'
   | 'not-a-bundle'
   | 'network'
   | 'unknown'
 
-/**
- * What a spec names, read before installing it: the registry's answer for a
- * name, a directory's manifest for a path, and only the form for a git or
- * tarball spec, whose package is known once pnpm has fetched it.
- */
+/** What a spec names, read from SoleAPI's plugin registry (or the installation's Official catalog) before installing it. */
 export type PluginSpecInspection =
   | {
     readonly status: 'accepted'
-    readonly kind: InstallSpecKind
-    readonly name?: string
-    readonly version?: string
+    readonly name: string
+    /** The exact version an installation of the spec installs. */
+    readonly version: string
     /** `description` of the package manifest. */
     readonly description?: string
-    /** Whether the package declares a bundle patch; null when the spec's form does not say. */
-    readonly bundle: boolean | null
-    /** The registry that answered for a name, and for the other forms the one an install of the spec asks first. */
-    readonly registry: Registry
-    /** The host a git spec or a tarball URL is fetched from, which no registry stands in for. */
-    readonly host?: string
   }
   | {
     readonly status: 'refused'
     readonly problem: PluginInspectProblem
-    /** What pnpm, the registry, or the file system said. */
+    /** What SoleAPI or the profile said. */
     readonly reason: string
-    /** The registries asked, in order, when the refusal came from asking them; `reason` is the last one's. */
-    readonly registries?: Registry[]
   }
-
-/** One registry a lookup asked, in order; the registry that answered carries no problem. */
-export interface RegistryAttempt {
-  readonly registry: Registry
-  /** Why this registry gave no usable answer; absent for the registry that answered. */
-  readonly problem?: 'not-found' | 'network' | 'unknown'
-  /** What pnpm or the registry said, verbatim. */
-  readonly reason?: string
-}
 
 /** One published version newer than the installed one. */
 export interface PluginVersion {
@@ -295,15 +242,12 @@ export interface PluginVersion {
   readonly incompatible?: IncompatiblePlugin
 }
 
-/** The versions a registry offers for an installed registry package, read without changing the profile. */
+/** The versions SoleAPI offers for an installed plugin, read without changing the profile. */
 export type PluginVersionList =
   | {
     readonly status: 'listed'
     /** The installed version the list is newer than. */
     readonly installed: string
-    /** The registry that answered; an update installs from it. */
-    readonly registry: Registry
-    readonly attempts: readonly RegistryAttempt[]
     /** Published versions newer than `installed`, newest first, at most `versionListLimit` of them. */
     readonly versions: readonly PluginVersion[]
     /** Newer versions beyond `versionListLimit` that the list leaves out. */
@@ -311,28 +255,13 @@ export type PluginVersionList =
   }
   | {
     readonly status: 'refused'
-    /** `not-updatable`: the package is not an installed profile dependency resolved from a registry. */
-    readonly problem: 'not-updatable' | 'not-found' | 'network' | 'unknown'
+    /** `not-updatable`: the package is not an installed profile dependency saved as a registry spec. */
+    readonly problem: 'not-updatable' | 'not-reviewed' | 'not-found' | 'network' | 'unknown'
     readonly reason: string
-    /** The registries asked, in order; empty for `not-updatable`. */
-    readonly attempts: readonly RegistryAttempt[]
   }
 
-/** Where a version listing asks. */
-export interface ListVersionsOptions {
-  /** The registry asked first; absent, the one this process last installed the package from, else the configured one. */
-  readonly registry?: Registry
-}
-
-/** Where an update asks for its target, and the request id its progress names. */
+/** The request id an update's progress names. */
 export interface UpdateBundleOptions {
-  /** The registry asked first, normally the one that answered `listVersions`; absent, as for `listVersions`. */
-  readonly registry?: Registry
-  /**
-   * The Git spec of the target version: required for a bundle listed with `update: 'git'`, where it must pin a full
-   * commit of the installed copy's repository directory, and refused for any other.
-   */
-  readonly spec?: string
   /** Names the update's progress and the target installation's logs; `cancelInstall` stops only that installation. */
   readonly requestId?: PluginInstallRequestId
 }
@@ -359,12 +288,10 @@ export interface PluginUpdateResult {
   readonly restore?: ChangeResult
 }
 
-/** The Host phase of one installation, before its install call settles; `installing` is announced once per registry asked. */
+/** The Host phase of one installation, before its install call settles. */
 export interface PluginInstallProgress {
   readonly requestId: PluginInstallRequestId
   readonly phase: 'installing' | 'cancelling' | 'applying'
-  /** With `installing`: the registry this attempt asks, its one-based position, and how many the installation may ask. */
-  readonly attempt?: { readonly registry: Registry; readonly index: number; readonly total: number }
 }
 
 /** Cancellation is confirmed only after process exit and file restoration. */
@@ -372,7 +299,7 @@ export interface PluginInstallCancellation {
   readonly status: 'cancelled' | 'too-late' | 'not-running'
 }
 
-/** One chunk of an installation run's output: a pnpm run, or the GitHub connection check that stopped it. */
+/** One chunk of an installation run's output. */
 export interface PluginInstallLogChunk {
   /** The installation the run belongs to, when its caller supplied a request id. */
   readonly requestId?: PluginInstallRequestId
@@ -460,10 +387,9 @@ declare module '@deepseek-ai/cordis' {
      */
     'plugin-manager/install-log'(chunk: PluginInstallLogChunk): void
     /**
-     * An installation moved between its Host phases. `installing` is announced once per registry the
-     * installation asks, with the attempt's registry and position; `cancelling` and `applying` once.
+     * An installation moved between its Host phases; each phase is announced once.
      * @mode emit
-     * @param progress - the installation's request id and phase, with the attempt while installing.
+     * @param progress - the installation's request id and phase.
      */
     'plugin-manager/install-state'(progress: PluginInstallProgress): void
     /**

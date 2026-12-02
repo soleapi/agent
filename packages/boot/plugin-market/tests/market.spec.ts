@@ -1,11 +1,11 @@
 import { Context, Service } from '@deepseek-ai/cordis'
-import { updateVolatile } from '@deepseek-ai/cosmokit'
 import { getDshRuntimeVersion, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { DetailFailure } from '@deepseek-ai/dsh-plugin-detail'
 import type { BundleInfo } from '@deepseek-ai/dsh-plugin-manager/types'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
-import PluginMarket, { type Config, type MarketQuery } from '../src/index.ts'
+import PluginMarket, { type MarketQuery } from '../src/index.ts'
+import { normalizeIndexUrl } from '../src/index-url.ts'
 import { parseIndexBody } from '../src/parse.ts'
 import { RepositoryCache } from '../src/repository-cache.ts'
 
@@ -42,7 +42,6 @@ function entry(name: string, fields: Record<string, unknown> = {}, versions: Rec
 }
 
 async function mount(config: Partial<{
-  indexes: string[]
   fixedIndexes: string[]
   fetchTimeoutMs: number
   detailGitTimeoutMs: number
@@ -51,8 +50,6 @@ async function mount(config: Partial<{
 }> = {}, options: {
   bundles?: BundleInfo[]
   exemptions?: Record<string, string[]>
-  settings?: (ns: string, patch: object) => Promise<void>
-  entryId?: boolean
   profile?: ProfileContext
 } = {}) {
   const ctx = new Context()
@@ -64,25 +61,8 @@ async function mount(config: Partial<{
     listVersionExemptions() { return { exemptions: options.exemptions ?? {}, warnings: [] } }
   }
   await ctx.plugin(Manager)
-  if (options.settings !== undefined) {
-    const update = options.settings
-    class Settings extends Service {
-      constructor(inner: Context) { super(inner, 'settings') }
-      update(ns: string, patch: object) { return update(ns, patch) }
-    }
-    await ctx.plugin(Settings)
-  }
-  let captured: Config | undefined
-  class CapturingMarket extends PluginMarket {
-    constructor(inner: Context, resolved: Config) {
-      if (options.entryId !== false) Object.defineProperty(inner.fiber, 'entry', { value: { options: { id: 'plugin-market' } } })
-      super(inner, resolved)
-      captured = resolved
-    }
-  }
-  await ctx.plugin(CapturingMarket, { indexes: [URL_A], detailCacheDir: UNUSED_CACHE, ...config })
-  if (captured === undefined) throw new Error('market did not mount')
-  return { ctx, market: ctx.pluginMarket, config: captured }
+  await ctx.plugin(PluginMarket, { fixedIndexes: [URL_A], detailCacheDir: UNUSED_CACHE, ...config })
+  return { ctx, market: ctx.pluginMarket }
 }
 
 function serve(...responses: (Response | Error | ((init: RequestInit) => Promise<Response>))[]) {
@@ -106,6 +86,12 @@ function read(market: PluginMarket, url: string, refresh = false) {
   return market.search(url, { sort: { kind: 'index' }, offset: 0, limit: 100, refresh })
 }
 
+/** The error a synchronous call throws. */
+function catchError(call: () => unknown): unknown {
+  try { call() } catch (error) { return error }
+  throw new Error('returned')
+}
+
 async function failure(promise: Promise<unknown>) {
   return remoteErrorOf(await promise.then(() => { throw new Error('resolved') }, (error: unknown) => error))
 }
@@ -127,7 +113,7 @@ it('uses Git to read a configured index and refreshes it through the same reposi
     .mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify(index([entry('second')]))))
   onTestFinished(() => { git.mockRestore() })
   const fetch = serve()
-  const { market } = await mount({ indexes: [url], maxBytes: 4096 })
+  const { market } = await mount({ fixedIndexes: [url], maxBytes: 4096 })
   expect((await read(market, url)).entries.map(plugin => plugin.name)).toEqual(['first'])
   expect((await read(market, url)).entries.map(plugin => plugin.name)).toEqual(['first'])
   expect(git).toHaveBeenCalledTimes(1)
@@ -153,7 +139,7 @@ it('lets a Git index read outlive the HTTP deadline and aborts it at the Git dea
   const gitRead = vi.spyOn(RepositoryCache.prototype, 'readIndex').mockImplementationOnce((_repository, _ref, _path, _limit, signal) =>
     waitForAbort(signal))
   onTestFinished(() => { gitRead.mockRestore() })
-  const { market } = await mount({ indexes: [URL_A, url], fetchTimeoutMs, detailGitTimeoutMs })
+  const { market } = await mount({ fixedIndexes: [URL_A, url], fetchTimeoutMs, detailGitTimeoutMs })
   const http = failure(read(market, URL_A))
   const git = failure(read(market, url))
 
@@ -180,7 +166,7 @@ it.each([
   onTestFinished(() => { git.mockRestore() })
   if (error === undefined) git.mockResolvedValueOnce(undefined)
   else git.mockRejectedValueOnce(error)
-  const { market } = await mount({ indexes: [url] })
+  const { market } = await mount({ fixedIndexes: [url] })
   const result = await failure(read(market, url))
   expect(result?.code).toBe('plugin-market/fetch-failed')
   expect(result?.message).toContain(message)
@@ -192,15 +178,14 @@ it('cancels the Git index read when the market is disposed', async () => {
   const git = vi.spyOn(RepositoryCache.prototype, 'readIndex').mockImplementationOnce((_repository, _ref, _path, _limit, signal) =>
     waitForAbort(signal))
   onTestFinished(() => { git.mockRestore() })
-  const { market, ctx } = await mount({ indexes: [url] })
+  const { market, ctx } = await mount({ fixedIndexes: [url] })
   const pending = failure(read(market, url))
   await ctx.fiber.dispose()
   expect(await pending).toMatchObject({ code: 'plugin-market/fetch-failed', details: { reason: 'Plugin market disposed' } })
 })
 
-it('refuses a malformed Git URL without including the raw address in the error', async () => {
-  const { market } = await mount({}, { settings: () => Promise.resolve() })
-  expect(await failure(market.setIndexes(['git+ssh://[']))).toMatchObject({
+it('refuses a malformed Git URL without including the raw address in the error', () => {
+  expect(remoteErrorOf(catchError(() => normalizeIndexUrl('git+ssh://[')))).toMatchObject({
     code: 'plugin-market/invalid-index-url', message: 'Use a valid Git repository address', details: { url: '', reason: 'git-source' },
   })
 })
@@ -271,33 +256,22 @@ it('reports a provided bundle without a version', async () => {
   expect((await read(market, URL_A)).entries[0]?.installation).toEqual({ status: 'provided' })
 })
 
-it('marks the versions newer than a Git copy, from the repository directory it pins, as updates', async () => {
-  const commit = (digit: string): string => digit.repeat(40)
-  const git = (version: string, digit: string, path = 'packages/p') => release(version, { source: { type: 'git', url: 'https://git.example/o/plugins', commit: commit(digit), path } })
-  const versions = [git('1.3.0', 'd', 'packages/q'), git('1.2.0', 'c'), release('1.1.0'), git('1.0.0', 'a'), git('0.9.0', '9')]
-  serve(json(index(['from-git', 'from-registry', 'no-source', 'no-version', 'unpinned'].map(name => entry(name, {}, versions)))))
-  const pinned = `git+ssh://git@git.example/o/plugins.git#${commit('a')}&path:/packages/p`
+it('marks the newer npm versions of a copy installed from a registry under its own name as updates', async () => {
+  const git = (version: string) => release(version, { source: { type: 'git', url: 'https://git.example/o/plugins', commit: 'a'.repeat(40) } })
+  const versions = [git('1.3.0'), release('1.2.0'), release('1.0.0'), release('0.9.0')]
+  serve(json(index(['from-registry', 'not-updatable', 'no-version', 'other-name'].map(name => entry(name, {}, versions)))))
   const { market } = await mount({}, {
     bundles: [
-      bundle('from-git', { version: '1.0.0', update: 'git', source: pinned }),
       bundle('from-registry', { version: '1.0.0', update: 'registry', source: 'from-registry@1.0.0' }),
-      bundle('no-source', { version: '1.0.0', update: 'git' }),
-      bundle('no-version', { update: 'git', source: pinned }),
-      bundle('unpinned', { version: '1.0.0', update: 'git', source: 'git+https://git.example/o/plugins.git#main&path:/packages/p' }),
+      bundle('not-updatable', { version: '1.0.0', source: 'link:/home/alice/not-updatable' }),
+      bundle('no-version', { update: 'registry', source: 'no-version@1.0.0' }),
     ],
   })
   const by = Object.fromEntries((await read(market, URL_A)).entries.map(item => [item.name, item]))
-  // The SSH form a profile saved has the HTTPS form's origin; another directory of the repository is another plugin.
-  expect(by['from-git']?.versions.map(version => [version.version, version.update])).toEqual([['1.3.0', false], ['1.2.0', true], ['1.1.0', false], ['1.0.0', false], ['0.9.0', false]])
-  expect(by['from-git']?.versions[1]?.install).toEqual({ spec: `git+https://git.example/o/plugins.git#${commit('c')}&path:/packages/p` })
-  for (const name of ['from-registry', 'no-source', 'no-version', 'unpinned']) expect(by[name]?.versions.some(version => version.update)).toBe(false)
-})
-
-it('matches a copy pnpm saved as a known host\'s shortcut with the index\'s HTTPS versions', async () => {
-  const commit = (digit: string): string => digit.repeat(40)
-  serve(json(index([entry('hosted', {}, [release('1.1.0', { source: { type: 'git', url: 'https://github.com/o/plugins', commit: commit('b'), path: 'p' } })])])))
-  const { market } = await mount({}, { bundles: [bundle('hosted', { version: '1.0.0', update: 'git', source: `github:o/plugins#${commit('a')}&path:/p` })] })
-  expect((await read(market, URL_A)).entries[0]?.versions[0]?.update).toBe(true)
+  // A Git version is never an update: plugins install and update only from a registry.
+  expect(by['from-registry']?.versions.map(version => [version.version, version.update])).toEqual([['1.3.0', false], ['1.2.0', true], ['1.0.0', false], ['0.9.0', false]])
+  expect(by['from-registry']?.versions[1]?.install).toEqual({ spec: 'from-registry@1.2.0' })
+  for (const name of ['not-updatable', 'no-version', 'other-name']) expect(by[name]?.versions.some(version => version.update)).toBe(false)
 })
 
 it('shares concurrent reads, caches documents, and refetches on refresh or expiry', async () => {
@@ -369,67 +343,6 @@ it('reports invalid encodings, JSON, and format violations with their JSON path'
   })
 })
 
-it('keeps state of remaining sources, drops removed ones, and announces changes', async () => {
-  serve(json({ format: 1, title: 'A', plugins: [] }), new Error('offline'))
-  const { ctx, market, config } = await mount({ indexes: [URL_A, URL_B] })
-  await read(market, URL_A)
-  await expect(read(market, URL_B)).rejects.toThrow('offline')
-  const changed = vi.fn()
-  ctx.on('plugin-market/changed', changed)
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [URL_A, 'https://user:pw@plain.example/i.json'] }) as Config).indexes)
-  ctx.emit('loader/volatile-update', [['indexes']])
-  expect(changed).toHaveBeenCalledOnce()
-  expect(market.listIndexes()[0]).toEqual({ url: URL_A, title: 'A' })
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [URL_A, URL_B] }) as Config).indexes)
-  expect(market.listIndexes()).toEqual([{ url: URL_A, title: 'A' }, { url: URL_B }])
-})
-
-it('ignores documents finishing after removal', async () => {
-  const release = Promise.withResolvers<Response>()
-  serve(() => release.promise)
-  const { market, config } = await mount()
-  const late = read(market, URL_A)
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [] }) as Config).indexes)
-  release.resolve(json(index()))
-  await late
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [URL_A] }) as Config).indexes)
-  expect(market.listIndexes()).toEqual([{ url: URL_A }])
-})
-
-it('ignores failures finishing after removal', async () => {
-  const release = Promise.withResolvers<Response>()
-  serve(() => release.promise)
-  const { market, config } = await mount()
-  const late = read(market, URL_A)
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [] }) as Config).indexes)
-  release.reject(new Error('offline'))
-  await expect(late).rejects.toThrow('offline')
-  updateVolatile(config.indexes, (PluginMarket.Config({ indexes: [URL_A] }) as Config).indexes)
-  expect(market.listIndexes()).toEqual([{ url: URL_A }])
-})
-
-it('saves normalized http and https index sources through Settings', async () => {
-  const update = vi.fn(() => Promise.resolve())
-  const { market } = await mount({}, { settings: update })
-  await market.setIndexes([' https://Market.example/index.json', 'http://market.example:8080/i.json'])
-  expect(update).toHaveBeenCalledWith('plugin-market', {
-    indexes: ['https://market.example/index.json', 'http://market.example:8080/i.json'],
-  })
-})
-
-it('lists fixed sources first and keeps them out of the sources Settings saves', async () => {
-  serve(json({ format: 1, title: 'Fixed', plugins: [] }))
-  const update = vi.fn(() => Promise.resolve())
-  const { market } = await mount({ fixedIndexes: [URL_B], indexes: [URL_A, URL_B] }, { settings: update })
-  expect(market.listIndexes()).toEqual([{ url: URL_B, fixed: true }, { url: URL_A }])
-  expect(await failure(market.setIndexes([URL_A, 'https://Other.example/index.json']))).toMatchObject({
-    code: 'plugin-market/invalid-index-url', details: { url: URL_B, reason: 'duplicate' },
-  })
-  await market.setIndexes([])
-  expect(update).toHaveBeenCalledWith('plugin-market', { indexes: [] })
-  expect((await read(market, URL_B)).title).toBe('Fixed')
-})
-
 it('names the profile installations go to beside the results', async () => {
   serve(json(index()), json(index()))
   const profile: ProfileContext = {
@@ -440,51 +353,26 @@ it('names the profile installations go to beside the results', async () => {
   expect((await read((await mount()).market, URL_A)).profile).toBeUndefined()
 })
 
-it('keeps an already configured unusable source as written while sources around it change', async () => {
-  const update = vi.fn(() => Promise.resolve())
-  const unusable = 'https://user:pw@plain.example/index.json'
-  const { market } = await mount({ indexes: [unusable] }, { settings: update })
-  await market.setIndexes([unusable, URL_A])
-  expect(update).toHaveBeenCalledWith('plugin-market', { indexes: [unusable, URL_A] })
-})
-
-it('counts a new spelling of a kept source as a repeat, and keeps an unparseable configured source', async () => {
-  const update = vi.fn(() => Promise.resolve())
-  const kept = 'https://Market.example/index.json'
-  const { market } = await mount({ indexes: [kept, 'https://['] }, { settings: update })
-  expect(await failure(market.setIndexes([kept, 'https://market.example/index.json']))).toMatchObject({ details: { reason: 'duplicate' } })
-  await market.setIndexes(['https://[', kept])
-  expect(update).toHaveBeenCalledWith('plugin-market', { indexes: ['https://[', kept] })
-})
-
 it.each([
   ['not a url', 'not-absolute'],
   ['file:///srv/index.json', 'scheme'],
   ['https://user:pw@market.example/index.json', 'credentials-or-fragment'],
   ['https://market.example/index.json#top', 'credentials-or-fragment'],
   ['https://market.example/index.json#', 'credentials-or-fragment'],
-])('refuses the index URL %s', async (url, reason) => {
-  const { market } = await mount({}, { settings: () => Promise.resolve() })
-  expect(await failure(market.setIndexes([url]))).toMatchObject({ code: 'plugin-market/invalid-index-url', details: { url, reason } })
+])('refuses the index URL %s', (url, reason) => {
+  expect(remoteErrorOf(catchError(() => normalizeIndexUrl(url)))).toMatchObject({ code: 'plugin-market/invalid-index-url', details: { url, reason } })
 })
 
-it('refuses a repeated index URL', async () => {
-  const { market } = await mount({}, { settings: () => Promise.resolve() })
-  expect(await failure(market.setIndexes([URL_A, `${URL_A} `]))).toMatchObject({ code: 'plugin-market/invalid-index-url', details: { url: URL_A, reason: 'duplicate' } })
-})
-
-it('refuses to save without Settings or a profile entry', async () => {
-  const { market } = await mount()
-  expect(await failure(market.setIndexes([URL_A]))).toMatchObject({ code: 'plugin-market/settings-unavailable' })
-  const detached = await mount({}, { settings: () => Promise.resolve(), entryId: false })
-  expect(await failure(detached.market.setIndexes([URL_A]))).toMatchObject({ code: 'plugin-market/settings-unavailable' })
+it('normalizes an http(s) index URL it accepts', () => {
+  expect(normalizeIndexUrl(' https://Market.example/index.json')).toBe('https://market.example/index.json')
+  expect(normalizeIndexUrl('http://market.example:8080/i.json')).toBe('http://market.example:8080/i.json')
 })
 
 it('lists configured URLs it cannot use with their refusal, never fetches them, and counts a repeat once', async () => {
   const fetch = serve()
   const plain = 'https://user:pw@market.example/index.json'
   const padded = 'https://Market.example/index.json'
-  const { market } = await mount({ indexes: [plain, padded, plain] })
+  const { market } = await mount({ fixedIndexes: [plain, padded, plain] })
   expect(market.listIndexes()).toEqual([
     { url: plain, error: `Index URLs carry no credentials or fragment: ${plain}` },
     { url: padded, error: 'Index URL is not in canonical form; use https://market.example/index.json' },

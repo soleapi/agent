@@ -9,7 +9,7 @@ import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
-import { installable, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
+import { installable, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
 
 const INCOMPATIBLE = { name: 'dsh-late', version: '2.0.0', runtimeVersion: '0.1.0', requirements: { '@deepseek-ai/dsh': '^0.2.0' } }
 const ROW_ENTRY = 'include:sidebar' as PluginEntryId
@@ -34,15 +34,8 @@ const PLUGINS: PluginInfo[] = [
   { entryId: 'include:core' as PluginEntryId, moduleName: '@deepseek-ai/dsh-base', enabled: true, fiberPhase: 'active', readOnlyReason: 'management-required' },
 ]
 
-const MIRROR = 'https://registry.npmmirror.com/'
-const OFFICIAL = 'https://registry.npmjs.org/'
-const CORP = 'https://npm.corp.example/'
-
-/** The registries the Host asks: pnpm's own first, which names npm's own registry, then the mirror. */
-const REGISTRIES = { registry: null, fallbackRegistries: [MIRROR], resolved: OFFICIAL }
-
-/** What the check answers for a registry name. */
-const INSPECTED = { status: 'accepted' as const, kind: 'registry' as const, name: 'dsh-better-sidebar', version: '1.0.0', bundle: true, registry: null }
+/** What the check answers for a plugin SoleAPI reviewed. */
+const INSPECTED = { status: 'accepted' as const, name: 'dsh-better-sidebar', version: '1.0.0' }
 
 const APPLIED: ChangeResult = { changed: true, application: 'applied', stage: 'enable', target: 'dsh-better-sidebar' }
 
@@ -87,7 +80,6 @@ function bench(overrides: Partial<Record<string, ReturnType<typeof vi.fn>>> = {}
     ),
     listPlugins: vi.fn(() => Promise.resolve(ok(PLUGINS))),
     inspect: vi.fn(() => Promise.resolve(ok(INSPECTED))),
-    registries: vi.fn(() => Promise.resolve(ok(REGISTRIES))),
     installBundle: vi.fn(() => Promise.resolve(ok({ ...APPLIED, bundle: 'dsh-new' }))),
     waitForInstall: vi.fn(() => Promise.resolve(refused('gateway/internal', 'offline'))),
     cancelInstall: vi.fn(() => Promise.resolve(ok({ status: 'cancelled' }))),
@@ -588,16 +580,16 @@ describe('PluginManagerController', () => {
     await vi.waitFor(() => { expect(state().notice).toEqual({ kind: 'failed', action: 'rowEnable', code: 'unaddressable', reason: '', packageName: ROW_ENTRY, seq: 1 }) })
   })
 
-  it('installs a Discover spec through the dialog, asking its registry first, and reopens a hidden installation instead', async () => {
+  it('installs a Discover spec through the dialog and reopens a hidden installation instead', async () => {
     const gate = deferred<ReturnType<typeof ok<ChangeResult>>>()
     const installBundle = vi.fn((): Promise<ReturnType<typeof ok<ChangeResult>>> => Promise.resolve(ok({ ...APPLIED, bundle: 'dsh-other' })))
       .mockReturnValueOnce(gate.promise)
     const { plugins, face, state, controller, started } = bench({ installBundle })
     await controller.load()
-    face.installFrom({ spec: 'dsh-new@1.0.0', registry: 'https://r.example/', title: 'New', version: '1.0.0' })
-    expect(state().install).toMatchObject({ open: true, spec: 'dsh-new@1.0.0', confirmed: { title: 'New', version: '1.0.0' }, registry: { kind: 'custom', url: 'https://r.example/' } })
+    face.installFrom({ spec: 'dsh-new@1.0.0', title: 'New', version: '1.0.0' })
+    expect(state().install).toMatchObject({ open: true, spec: 'dsh-new@1.0.0', confirmed: { title: 'New', version: '1.0.0' } })
     await started()
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new@1.0.0', { registry: 'https://r.example/' }, expect.any(AbortSignal))
+    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new@1.0.0', expect.any(AbortSignal))
     face.closeInstall()
     face.installFrom({ spec: 'dsh-other@2.0.0', title: 'Other', version: '2.0.0' })
     expect(state().install).toMatchObject({ open: true, spec: 'dsh-new@1.0.0' })
@@ -605,8 +597,8 @@ describe('PluginManagerController', () => {
     await vi.waitFor(() => { expect(state().install.requestId).toBeUndefined() })
     face.closeInstall()
     face.installFrom({ spec: 'dsh-other@2.0.0', title: 'Other', version: '2.0.0' })
-    expect(state().install).toMatchObject({ open: true, spec: 'dsh-other@2.0.0', registry: { kind: 'offered', registry: null } })
-    await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenLastCalledWith('dsh-other@2.0.0', { registry: null }, expect.any(AbortSignal)) })
+    expect(state().install).toMatchObject({ open: true, spec: 'dsh-other@2.0.0' })
+    await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenLastCalledWith('dsh-other@2.0.0', expect.any(AbortSignal)) })
     await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
     expect(installBundle).toHaveBeenCalledTimes(2)
   })
@@ -627,11 +619,11 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('other')
     expect(state().install.spec).toBe('  dsh-new ')
     await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenCalledTimes(1) })
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: null }, expect.any(AbortSignal))
+    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', expect.any(AbortSignal))
     const requestId = await started()
-    expect(state().install.subject).toEqual({ spec: 'dsh-new', ...INSPECTED })
+    expect(state().install.subject).toEqual({ spec: 'dsh-new', name: INSPECTED.name, version: INSPECTED.version })
     expect(plugins.installBundle).toHaveBeenCalledTimes(1)
-    expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', { enabled: false, requestId, registry: null })
+    expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', { enabled: false, requestId })
     // The Host's acknowledgement makes the run stoppable; a chunk of another request is not this run's.
     controller.installProgress({ requestId, phase: 'installing' })
     expect(state().install.phase).toBe('running')
@@ -676,7 +668,7 @@ describe('PluginManagerController', () => {
     const { plugins, face, state, controller } = bench({
       listBundles: vi.fn(() => Promise.resolve(ok([BUNDLE, shipped]))),
       inspect: vi.fn()
-        .mockResolvedValueOnce(ok({ status: 'refused', problem: 'not-found', reason: 'E404', registries: [null, MIRROR] }))
+        .mockResolvedValueOnce(ok({ status: 'refused', problem: 'not-reviewed', reason: 'nope is not a plugin reviewed on SoleAPI' }))
         .mockResolvedValueOnce(ok({ status: 'refused', problem: 'not-a-bundle', reason: 'plain declares no dsh.bundle' }))
         .mockResolvedValueOnce(refused('gateway/internal', 'offline')),
     })
@@ -694,7 +686,7 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('nope')
     expect(state().install.inputError).toBeNull()
     face.runInstall()
-    await vi.waitFor(() => { expect(state().install.inputError).toEqual({ problem: 'not-found', reason: 'E404', registries: [null, MIRROR] }) })
+    await vi.waitFor(() => { expect(state().install.inputError).toEqual({ problem: 'not-reviewed', reason: 'nope is not a plugin reviewed on SoleAPI' }) })
     expect(state().install.phase).toBe('idle')
     expect(plugins.installBundle).not.toHaveBeenCalled()
     face.editInstallSpec('plain')
@@ -790,7 +782,7 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('dsh-x')
     face.runInstall()
     await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenCalledOnce() })
-    const checkSignal = (plugins.inspect.mock.calls[0] as unknown[])[2] as AbortSignal
+    const checkSignal = (plugins.inspect.mock.calls[0] as unknown[])[1] as AbortSignal
     face.cancelInstall()
     expect(checkSignal.aborted).toBe(true)
     expect(state().install).toMatchObject({ open: true, phase: 'idle', spec: 'dsh-x', inputError: null })
@@ -804,7 +796,7 @@ describe('PluginManagerController', () => {
     face.runInstall()
     face.closeInstall()
     expect(state().install.open).toBe(false)
-    expect((plugins.inspect.mock.calls[1] as unknown[])[2]).toMatchObject({ aborted: true })
+    expect((plugins.inspect.mock.calls[1] as unknown[])[1]).toMatchObject({ aborted: true })
     // From the failed screen the same control goes back to the spec.
     face.openInstall()
     face.editInstallSpec('dsh-x')
@@ -1227,7 +1219,7 @@ describe('PluginManagerController', () => {
     face.approveBuildsAndRetry()
     const second = await started()
     expect(second).not.toBe(first)
-    expect(plugins.installBundle).toHaveBeenLastCalledWith('x', { enabled: false, requestId: second, registry: null, approvedBuilds: ['native'] })
+    expect(plugins.installBundle).toHaveBeenLastCalledWith('x', { enabled: false, requestId: second, approvedBuilds: ['native'] })
     expect(state().install).toMatchObject({ subject: { spec: 'x', name: 'dsh-better-sidebar' }, failure: null })
     gates[1]!.resolve(ok({ ...APPLIED, bundle: 'dsh-better-sidebar', approvedBuilds: ['native'] }))
     await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
@@ -1297,7 +1289,7 @@ describe('PluginManagerController', () => {
     await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
     expect(state().install.runs).toEqual([])
     expect(state().install.failure).toEqual({ reason: 'ERR_PNPM', code: 'operation-error', kind: 'network', stage: 'install' })
-    expect(state().install.subject).toEqual({ spec: 'x', ...INSPECTED })
+    expect(state().install.subject).toEqual({ spec: 'x', name: INSPECTED.name, version: INSPECTED.version })
     // A lost answer cannot establish whether the Host stopped the process.
     await installing()
     controller.appendLog({ requestId, jobId: 'j', argv, cwd: '/p', stream: 'stderr', text: 'streamed' })
@@ -1345,20 +1337,20 @@ describe('PluginManagerController', () => {
     const { face, state, controller } = bench({
       installBundle: vi.fn().mockResolvedValueOnce(ok(failed(
         { code: 'operation-error', diagnostic: 'offline' },
-        { exitCode: 1, output: 'fatal: unable to access', truncated: false, logPath: '/l', kind: 'network' },
+        { exitCode: 1, output: 'ERR_PNPM_FETCH', truncated: false, logPath: '/l', kind: 'network' },
       ))),
     })
     face.openInstall()
-    face.editInstallSpec('https://github.com/a/b.git')
+    face.editInstallSpec('dsh-new')
     face.runInstall()
     await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
     const requestId = state().install.requestId as PluginInstallRequestId
     expect(state().install.runs).toEqual([])
-    // The check's only chunk can arrive after the answer; the settled dialog still shows it and its log.
-    const argv = ['git', '-c', 'credential.helper=', 'ls-remote', '--', 'https://github.com/a/b.git', 'HEAD']
-    controller.appendLog({ requestId, jobId: 'g1', argv, cwd: '/p', stream: 'stderr', text: 'fatal: unable to access', exitCode: 1 })
+    // The run's only chunk can arrive after the answer; the settled dialog still shows it and its log.
+    const argv = ['pnpm', 'add', 'dsh-new@1.0.0']
+    controller.appendLog({ requestId, jobId: 'g1', argv, cwd: '/p', stream: 'stderr', text: 'ERR_PNPM_FETCH', exitCode: 1 })
     expect(state().install.runs).toEqual([
-      { jobId: 'g1', command: argv.join(' '), cwd: '/p', output: 'fatal: unable to access', exitCode: 1 },
+      { jobId: 'g1', command: argv.join(' '), cwd: '/p', output: 'ERR_PNPM_FETCH', exitCode: 1 },
     ])
     // A chunk of another installation still is not this dialog's.
     controller.appendLog({ requestId: 'other' as PluginInstallRequestId, jobId: 'g2', argv, cwd: '/p', stream: 'stderr', text: 'stray', exitCode: 1 })
@@ -1495,373 +1487,7 @@ describe('PluginManagerController', () => {
       vi.useRealTimers()
     }
   })
-  it('offers the registries the Host configured, starts from its first, and asks the check and the run to start where the person chose', async () => {
-    const gate = deferred<ReturnType<typeof ok<ChangeResult>>>()
-    const { plugins, face, state, controller, started } = bench({
-      inspect: vi.fn(() => Promise.resolve(ok({ ...INSPECTED, registry: MIRROR }))),
-      installBundle: vi.fn().mockReturnValueOnce(gate.promise),
-    })
-    face.openInstall()
-    expect(state().install).toMatchObject({ registries: null, registry: { kind: 'offered', registry: null }, registryOpen: false, registryError: false })
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(REGISTRIES) })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
-    face.toggleRegistryOptions()
-    expect(state().install.registryOpen).toBe(true)
-    // Changing the registry is for the failed screen; at the spec it does nothing.
-    face.changeRegistry()
-    expect(state().install.registryOpen).toBe(true)
-    face.chooseRegistry({ kind: 'offered', registry: MIRROR })
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: MIRROR }, expect.any(AbortSignal))
-    // A choice made while the Host checks or runs is dropped.
-    face.chooseRegistry({ kind: 'offered', registry: null })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: MIRROR })
-    const requestId = await started()
-    // The run starts at the registry that answered the check.
-    expect(state().install.subject).toMatchObject({ registry: MIRROR })
-    expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', { enabled: false, requestId, registry: MIRROR })
-    // The Host names each registry it asks; the dialog keeps their order and how many there may be.
-    controller.installProgress({ requestId, phase: 'installing', attempt: { registry: MIRROR, index: 1, total: 2 } })
-    controller.installProgress({ requestId, phase: 'installing', attempt: { registry: null, index: 2, total: 2 } })
-    expect(state().install).toMatchObject({ phase: 'running', attempts: { registries: [MIRROR, null], total: 2 } })
-    gate.resolve(ok({ ...APPLIED, bundle: 'dsh-new', registries: [MIRROR, null] }))
-    await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-    expect(state().install.attempts).toEqual({ registries: [MIRROR, null], total: 2 })
-  })
-
-  it('compares a registry that does not parse as written', () => {
-    // A remembered or configured address that no longer parses still stands for itself, so only an exact repeat folds.
-    expect(offeredRegistries({ registry: null, fallbackRegistries: ['garbage'], resolved: 'garbage' })).toEqual([null])
-    expect(offeredRegistries({ registry: 'garbage', fallbackRegistries: [], resolved: null })).toEqual(['garbage', null])
-  })
-
-  it('lists pnpm\'s own configuration once when it names the registry the Host also offers', async () => {
-    const shared = { registry: null, fallbackRegistries: [MIRROR], resolved: MIRROR }
-    const storage = new Map([['dsh.plugin-manager.install-registry', JSON.stringify({ kind: 'offered', registry: MIRROR })]])
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => { storage.set(key, value) },
-      removeItem: (key: string) => { storage.delete(key) },
-    })
-    try {
-      const { face, state } = bench({ registries: vi.fn(() => Promise.resolve(ok(shared))) })
-      face.openInstall()
-      await vi.waitFor(() => { expect(state().install.registries).toEqual(shared) })
-      // The mirror the Host offers is the registry pnpm's own configuration names, so the dialog lists one entry for it.
-      expect(offeredRegistries(shared)).toEqual([null])
-      // The remembered mirror takes the entry that still asks the same registry.
-      expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('keeps a remembered pnpm configuration that names its own registry', async () => {
-    const storage = new Map([['dsh.plugin-manager.install-registry', JSON.stringify({ kind: 'offered', registry: null })]])
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => { storage.set(key, value) },
-      removeItem: (key: string) => { storage.delete(key) },
-    })
-    try {
-      const { face, state } = bench()
-      face.openInstall()
-      await vi.waitFor(() => { expect(state().install.registries).toEqual(REGISTRIES) })
-      expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('starts from the registry the Host configured first while nothing is remembered', async () => {
-    const corporate = { registry: CORP, fallbackRegistries: [MIRROR], resolved: OFFICIAL }
-    const { plugins, face, state } = bench({
-      registries: vi.fn(() => Promise.resolve(ok(corporate))),
-      inspect: vi.fn(() => Promise.resolve(ok({ ...INSPECTED, registry: CORP }))),
-    })
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(corporate) })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: CORP })
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: CORP }, expect.any(AbortSignal))
-    await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-    expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', expect.objectContaining({ registry: CORP }))
-  })
-
-  it('refuses a custom registry that is not an http(s) URL before asking the Host, and remembers the registry last used', async () => {
-    const storage = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => { storage.set(key, value) },
-      removeItem: (key: string) => { storage.delete(key) },
-    })
-    try {
-      const { plugins, face, state } = bench({
-        inspect: vi.fn(() => Promise.resolve(ok({ ...INSPECTED, registry: 'https://npm.corp.example/' }))),
-      })
-      face.openInstall()
-      face.editInstallSpec('dsh-new')
-      face.chooseRegistry({ kind: 'custom', url: ' npm.corp.example ' })
-      face.runInstall()
-      expect(state().install).toMatchObject({ phase: 'idle', registryError: true, registryOpen: true })
-      expect(plugins.inspect).not.toHaveBeenCalled()
-      // Typing again clears the refusal; a URL is asked as typed, trimmed.
-      face.chooseRegistry({ kind: 'custom', url: ' https://npm.corp.example ' })
-      expect(state().install.registryError).toBe(false)
-      face.runInstall()
-      expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: 'https://npm.corp.example' }, expect.any(AbortSignal))
-      await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-      expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', expect.objectContaining({ registry: 'https://npm.corp.example/' }))
-      // A dialog opened later, by another controller, starts from the registry last used.
-      const later = bench()
-      later.face.openInstall()
-      expect(later.state().install.registry).toEqual({ kind: 'custom', url: 'https://npm.corp.example' })
-      // A remembered registry the Host no longer offers is kept as a typed one.
-      storage.set('dsh.plugin-manager.install-registry', JSON.stringify({ kind: 'offered', registry: 'https://old.example/' }))
-      const stale = bench()
-      stale.face.openInstall()
-      expect(stale.state().install.registry).toEqual({ kind: 'offered', registry: 'https://old.example/' })
-      await vi.waitFor(() => { expect(stale.state().install.registries).toEqual(REGISTRIES) })
-      expect(stale.state().install.registry).toEqual({ kind: 'custom', url: 'https://old.example/' })
-      // A read the Host refuses leaves pnpm's own and a typed one; one that settles after the dialog closed is dropped.
-      const gate = deferred<ReturnType<typeof ok<typeof REGISTRIES>>>()
-      const closed = bench({ registries: vi.fn().mockResolvedValueOnce(refused('unavailable', 'no profile')).mockReturnValueOnce(gate.promise) })
-      closed.face.openInstall()
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(closed.state().install.registries).toBeNull()
-      closed.face.closeInstall()
-      closed.face.openInstall()
-      closed.face.closeInstall()
-      gate.resolve(ok(REGISTRIES))
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(closed.state().install).toMatchObject({ open: false, registries: null })
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('goes back to the spec with the registries open from a failed run, keeping the registries the Host asked', async () => {
-    const outcome = {
-      ...failed({ code: 'operation-error', diagnostic: 'ETIMEDOUT' }, { exitCode: 1, output: '', truncated: false, logPath: '/l', kind: 'network' }),
-      registries: [null, MIRROR], failedAt: 'registry' as const,
-    }
-    const { face, state } = bench({ installBundle: vi.fn(() => Promise.resolve(ok(outcome))) })
-    face.openInstall()
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
-    expect(state().install.failure).toMatchObject({ kind: 'network', failedAt: 'registry' })
-    expect(state().install.attempts).toEqual({ registries: [null, MIRROR], total: 2 })
-    face.changeRegistry()
-    expect(state().install).toMatchObject({ phase: 'idle', spec: 'dsh-new', registryOpen: true, runs: [], failure: null })
-  })
-
-  it.each(['network', 'timeout'] as const)('recovers a GitHub %s failure without retrying its URL through a mirror', async (kind) => {
-    const spec = 'https://github.com/example/dsh-plugin.git'
-    const inspect = vi.fn().mockResolvedValueOnce(ok({ status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' }))
-      .mockResolvedValue(ok({ ...INSPECTED, registry: MIRROR }))
-    const { face, state, plugins } = bench({
-      inspect,
-      installBundle: vi.fn().mockResolvedValueOnce(ok({
-        ...failed(undefined, { exitCode: 1, output: 'Could not resolve host: github.com', truncated: false, logPath: '/l', kind }),
-        failedAt: 'spec-host',
-      })).mockResolvedValueOnce(ok({
-        ...failed(undefined, { exitCode: 1, output: 'Registry connection failed', truncated: false, logPath: '/l', kind: 'network' }),
-        failedAt: 'registry',
-      })).mockResolvedValue(ok({ ...APPLIED, bundle: 'dsh-new' })),
-    })
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(REGISTRIES) })
-    face.editInstallSpec(spec)
-    face.useGithubMirror()
-    expect(state().install.spec).toBe(spec)
-    face.runInstall()
-    await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
-    face.useGithubMirror()
-    expect(state().install).toMatchObject({
-      phase: 'idle', open: true, spec: '', mirrorRecovery: true, registry: { kind: 'offered', registry: MIRROR },
-      registryOpen: false, failure: null, runs: [],
-    })
-    expect(plugins.installBundle).toHaveBeenCalledTimes(1)
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
-    face.changeRegistry()
-    expect(state().install).toMatchObject({ phase: 'idle', spec: 'dsh-new', mirrorRecovery: true, registryOpen: true })
-    face.runInstall()
-    await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-    expect(plugins.inspect).toHaveBeenLastCalledWith('dsh-new', { registry: MIRROR }, expect.any(AbortSignal))
-    expect(plugins.installBundle).toHaveBeenLastCalledWith('dsh-new', expect.objectContaining({ registry: MIRROR }))
-    face.closeInstall()
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(REGISTRIES) })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: MIRROR })
-  })
-
-  it.each([
-    ['typed as an address', { kind: 'custom', url: 'https://registry.npmmirror.com' }, REGISTRIES],
-    ['named by pnpm\'s own configuration', { kind: 'offered', registry: null }, { ...REGISTRIES, resolved: MIRROR }],
-  ] as const)('clears the GitHub address and keeps the registry when the install already asked the mirror %s', async (_how, choice, registries) => {
-    const { face, state, plugins } = bench({
-      registries: vi.fn(() => Promise.resolve(ok(registries))),
-      inspect: vi.fn(() => Promise.resolve(ok({ status: 'accepted', kind: 'git', bundle: null, registry: MIRROR, host: 'github.com' }))),
-      installBundle: vi.fn(() => Promise.resolve(ok({
-        ...failed(undefined, { exitCode: 1, output: 'Could not resolve host: github.com', truncated: false, logPath: '/l', kind: 'timeout' }),
-        failedAt: 'spec-host',
-      }))),
-    })
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(registries) })
-    face.chooseRegistry(choice)
-    face.editInstallSpec('https://github.com/example/dsh-plugin.git')
-    face.runInstall()
-    await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
-    face.useGithubMirror()
-    expect(state().install).toMatchObject({ phase: 'idle', spec: '', mirrorRecovery: true, registry: choice, failure: null })
-    // The choice stays as made, so the next dialog starts from it too.
-    face.closeInstall()
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(registries) })
-    expect(state().install.registry).toEqual(choice)
-    expect(plugins.installBundle).toHaveBeenCalledTimes(1)
-  })
 })
-
-describe('Host registry response recommendation', () => {
-  it('inspects the remembered registry when the offered choice becomes custom during the initial read', async () => {
-    const key = 'dsh.plugin-manager.install-registry'
-    const registry = 'https://old.example/'
-    const storage = new Map([[key, JSON.stringify({ kind: 'offered', registry })]])
-    const registries = deferred<ReturnType<typeof ok<typeof REGISTRIES>>>()
-    vi.stubGlobal('localStorage', {
-      getItem: (name: string) => storage.get(name) ?? null,
-      setItem: (name: string, value: string) => { storage.set(name, value) },
-      removeItem: (name: string) => { storage.delete(name) },
-    })
-    try {
-      const { face, state, plugins, probe } = bench({
-        registries: vi.fn(() => registries.promise),
-        inspect: vi.fn(async () => ok({ ...INSPECTED, registry })),
-      })
-      face.openInstall()
-      face.editInstallSpec('dsh-new')
-      face.runInstall()
-      expect(state().install.phase).toBe('checking')
-      expect(plugins.inspect).not.toHaveBeenCalled()
-      registries.resolve(ok(REGISTRIES))
-      await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenCalled() })
-      expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry }, expect.any(AbortSignal))
-      expect(state().install.registry).toEqual({ kind: 'custom', url: registry })
-      expect(JSON.parse(storage.get(key)!)).toEqual({ kind: 'custom', url: registry })
-      expect(probe.fastest).not.toHaveBeenCalled()
-      await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-      expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', expect.objectContaining({ registry }))
-    } finally {
-      registries.resolve(ok(REGISTRIES))
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('selects the mainland mirror before the first inspection, even when install was clicked during lookup', async () => {
-    const fastest = deferred<ReturnType<typeof ok<string | null>>>()
-    const { face, state, plugins, probe } = bench({ fastest: vi.fn(() => fastest.promise) })
-    face.openInstall()
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
-    expect(plugins.inspect).not.toHaveBeenCalled()
-    fastest.resolve(ok(MIRROR))
-    await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenCalled() })
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: MIRROR }, expect.any(AbortSignal))
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: MIRROR })
-  })
-
-  it.each([OFFICIAL, null])('keeps the default for probe result %s', async (winner) => {
-    const { face, state, probe } = bench({ fastest: vi.fn(() => Promise.resolve(ok(winner))) })
-    face.openInstall()
-    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
-  })
-
-  it('keeps the default when the Host lookup is unavailable', async () => {
-    const { face, state, probe } = bench({ fastest: vi.fn(() => Promise.resolve(refused('gateway/internal', 'offline'))) })
-    face.openInstall()
-    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
-  })
-
-  it.each([
-    { registry: MIRROR, resolved: OFFICIAL, fallbackRegistries: [MIRROR] },
-    { registry: null, resolved: CORP, fallbackRegistries: [MIRROR] },
-    { registry: null, resolved: null, fallbackRegistries: [MIRROR] },
-    { registry: null, resolved: 'invalid', fallbackRegistries: [MIRROR] },
-    { registry: null, resolved: OFFICIAL, fallbackRegistries: [] },
-  ])('does not probe registries for an ineligible registry configuration %j', async (registries) => {
-    const { face, state, probe } = bench({ registries: vi.fn(() => Promise.resolve(ok(registries))) })
-    face.openInstall()
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(registries) })
-    expect(state().install.registry).toEqual({ kind: 'offered', registry: registries.registry })
-    expect(probe.fastest).not.toHaveBeenCalled()
-  })
-
-  it('preserves a manual choice made before the registry list arrives', async () => {
-    const registries = deferred<ReturnType<typeof ok<typeof REGISTRIES>>>()
-    const { face, state, probe } = bench({ registries: vi.fn(() => registries.promise) })
-    face.openInstall()
-    face.chooseRegistry({ kind: 'custom', url: CORP })
-    registries.resolve(ok(REGISTRIES))
-    await vi.waitFor(() => { expect(state().install.registries).toEqual(REGISTRIES) })
-    expect(state().install.registry).toEqual({ kind: 'custom', url: CORP })
-    expect(probe.fastest).not.toHaveBeenCalled()
-  })
-
-  it('does not overwrite a manual choice or wait for registry probing after that choice', async () => {
-    const fastest = deferred<ReturnType<typeof ok<string | null>>>()
-    const { face, state, plugins, probe } = bench({ fastest: vi.fn(() => fastest.promise) })
-    face.openInstall()
-    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
-    face.chooseRegistry({ kind: 'custom', url: CORP })
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    await vi.waitFor(() => { expect(plugins.inspect).toHaveBeenCalled() })
-    fastest.resolve(ok(MIRROR))
-    await fastest.promise
-    expect(state().install.registry).toEqual({ kind: 'custom', url: CORP })
-    expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: CORP }, expect.any(AbortSignal))
-  })
-
-  it.each(['close', 'dispose'] as const)('discards a waiting install after %s', async (action) => {
-    const fastest = deferred<ReturnType<typeof ok<string | null>>>()
-    const { face, controller, plugins, probe } = bench({ fastest: vi.fn(() => fastest.promise) })
-    face.openInstall()
-    face.editInstallSpec('dsh-new')
-    face.runInstall()
-    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
-    if (action === 'close') face.closeInstall()
-    else controller.dispose()
-    fastest.resolve(ok(MIRROR))
-    await fastest.promise
-    await Promise.resolve()
-    expect(plugins.inspect).not.toHaveBeenCalled()
-  })
-})
-
-it('recognizes the official registry without a trailing slash and with uppercase host letters', async () => {
-  const { face, state } = bench({
-    registries: vi.fn(async () => ok({ ...REGISTRIES, resolved: 'https://REGISTRY.NPMJS.ORG' })),
-    fastest: vi.fn(async () => ok(MIRROR)),
-  })
-  face.openInstall()
-  await vi.waitFor(() => { expect(state().install.registry).toEqual({ kind: 'offered', registry: MIRROR }) })
-})
-
-
-
-
 
 const CATALOG: BundleInfo = {
   name: '@deepseek-ai/dsh-subagent-codex', official: true, availability: 'missing', installed: false, optional: false,
@@ -1881,9 +1507,7 @@ it.each(['registry', 'source'] as const)('installs a typed Official catalog name
   await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
   expect(plugins.inspect).not.toHaveBeenCalled()
   expect(state().install.subject?.selection).toBeUndefined()
-  expect(plugins.installBundle).toHaveBeenCalledWith(spec, {
-    enabled: false, ...mode === 'registry' ? { saveExact: true } : {}, requestId: state().install.requestId, registry: null,
-  })
+  expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled: false, requestId: state().install.requestId })
 })
 
 it('installs an absent Official entry directly at the host target and enables it through the normal installer', async () => {
@@ -1892,10 +1516,8 @@ it('installs an absent Official entry directly at the host target and enables it
   face.setEnabled(CATALOG.name, true)
   await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
   expect(plugins.inspect).not.toHaveBeenCalled()
-  expect(plugins.installBundle).toHaveBeenCalledWith(CATALOG.installTarget!.spec, {
-    enabled: true, saveExact: true, requestId: state().install.requestId, registry: null,
-  })
-  expect(state().install.subject).toMatchObject({ selection: true, saveExact: true, version: '2.0.0' })
+  expect(plugins.installBundle).toHaveBeenCalledWith(CATALOG.installTarget!.spec, { enabled: true, requestId: state().install.requestId })
+  expect(state().install.subject).toEqual({ name: CATALOG.name, spec: CATALOG.installTarget!.spec, selection: true, version: '2.0.0' })
 })
 
 it.each(['before', 'after'] as const)('completes an Official install when inventory refresh finishes %s installation', async (order) => {
@@ -1937,9 +1559,7 @@ it.each([true, false])('updates an Official entry with enabled=%s by removing it
   expect(plugins.inspect).not.toHaveBeenCalled()
   expect(plugins.removeBundle).toHaveBeenCalledWith(CATALOG.name)
   expect(plugins.removeBundle.mock.invocationCallOrder[0]).toBeLessThan(plugins.installBundle.mock.invocationCallOrder[0]!)
-  expect(plugins.installBundle).toHaveBeenCalledWith(CATALOG.installTarget!.spec, {
-    enabled, saveExact: true, requestId: state().install.requestId, registry: null,
-  })
+  expect(plugins.installBundle).toHaveBeenCalledWith(CATALOG.installTarget!.spec, { enabled, requestId: state().install.requestId })
   expect(state().install.restartRequired).toBe(true)
 })
 
@@ -1985,11 +1605,11 @@ it('preserves the Official exact target and selection when script approval retri
   await vi.waitFor(() => { expect(install).toHaveBeenCalledTimes(2) })
   expect(plugins.inspect).not.toHaveBeenCalled()
   expect(install).toHaveBeenLastCalledWith(CATALOG.installTarget!.spec, {
-    enabled: true, saveExact: true, requestId: state().install.requestId, registry: null, approvedBuilds: ['native-provider'],
+    enabled: true, requestId: state().install.requestId, approvedBuilds: ['native-provider'],
   })
 })
 
-it('retains a failed Official install target while changing its registry', async () => {
+it('retries a failed Official install at the same target and keeps it for the next installation', async () => {
   const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([CATALOG])),
     installBundle: vi.fn().mockResolvedValueOnce(ok({ ...APPLIED, application: 'failed', stage: 'install', error: { code: 'operation-error' } }))
       .mockResolvedValue(ok({ ...APPLIED, bundle: CATALOG.name })),
@@ -1997,21 +1617,17 @@ it('retains a failed Official install target while changing its registry', async
   await controller.load()
   face.setEnabled(CATALOG.name, true)
   await vi.waitFor(() => { expect(state().install.phase).toBe('failed') })
-  face.changeRegistry()
-  face.chooseRegistry({ kind: 'custom', url: CORP })
   face.runInstall()
   await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledTimes(2) })
-  expect(plugins.installBundle).toHaveBeenLastCalledWith(CATALOG.installTarget!.spec, {
-    enabled: true, saveExact: true, requestId: state().install.requestId, registry: CORP,
-  })
+  expect(plugins.installBundle)
+    .toHaveBeenLastCalledWith(CATALOG.installTarget!.spec, { enabled: true, requestId: state().install.requestId })
   expect(plugins.inspect).not.toHaveBeenCalled()
   await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
   face.closeInstall()
   face.setEnabled(CATALOG.name, true)
   await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledTimes(3) })
-  expect(plugins.installBundle).toHaveBeenLastCalledWith(CATALOG.installTarget!.spec, {
-    enabled: true, saveExact: true, requestId: state().install.requestId, registry: CORP,
-  })
+  expect(plugins.installBundle)
+    .toHaveBeenLastCalledWith(CATALOG.installTarget!.spec, { enabled: true, requestId: state().install.requestId })
 })
 
 it('keeps Official disablement on the existing selection operation', async () => {
@@ -2022,19 +1638,15 @@ it('keeps Official disablement on the existing selection operation', async () =>
   expect(plugins.installBundle).not.toHaveBeenCalled()
 })
 
-it('reopens one Official operation through registry preparation and installation instead of starting duplicates', async () => {
-  const registries = deferred<ReturnType<typeof ok<typeof REGISTRIES>>>()
+it('reopens one Official operation instead of starting duplicates', async () => {
   const installing = deferred<ReturnType<typeof ok<ChangeResult>>>()
   const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([CATALOG])),
-    registries: vi.fn().mockReturnValue(registries.promise), installBundle: vi.fn().mockReturnValue(installing.promise),
+    installBundle: vi.fn().mockReturnValue(installing.promise),
   })
   await controller.load()
   face.setEnabled(CATALOG.name, true)
-  expect(state().install.phase).toBe('checking')
-  face.setEnabled(CATALOG.name, true)
-  expect(plugins.registries).toHaveBeenCalledOnce()
-  registries.resolve(ok(REGISTRIES))
   await vi.waitFor(() => { expect(state().install.phase).toBe('starting') })
+  face.setEnabled(CATALOG.name, true)
   face.update(CATALOG.name)
   expect(plugins.installBundle).toHaveBeenCalledOnce()
   installing.resolve(ok({ ...APPLIED, bundle: CATALOG.name }))
@@ -2061,11 +1673,8 @@ it('installs a source Official entry as a local path through the ordinary instal
   face.setEnabled(entry.name, true)
   await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
   expect(plugins.inspect).not.toHaveBeenCalled()
-  expect(plugins.installBundle).toHaveBeenCalledWith(spec, {
-    enabled: true, requestId: state().install.requestId, registry: null,
-  })
-  expect(state().install.subject).toMatchObject({ kind: 'path', spec, selection: true })
-  expect(state().install.subject?.saveExact).toBeUndefined()
+  expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled: true, requestId: state().install.requestId })
+  expect(state().install.subject).toMatchObject({ spec, selection: true })
 })
 
 it.each([true, false])('replaces a same-version registry package with its source link and preserves enabled=%s', async (enabled) => {
@@ -2079,8 +1688,8 @@ it.each([true, false])('replaces a same-version registry package with its source
   face.update(entry.name)
   await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
   expect(plugins.removeBundle).toHaveBeenCalledWith(CATALOG.name)
-  expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled, requestId: state().install.requestId, registry: null })
-  expect(state().install.subject).toMatchObject({ kind: 'path', spec, selection: enabled })
+  expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled, requestId: state().install.requestId })
+  expect(state().install.subject).toMatchObject({ spec, selection: enabled })
   expect(state().install.restartRequired).toBe(true)
 })
 
@@ -2098,8 +1707,7 @@ it('deselects a source bundle whose target is unavailable without starting insta
 describe('version checks and updates', () => {
   const UPDATABLE: BundleInfo = { ...BUNDLE, update: 'registry' }
   const LISTED = {
-    status: 'listed' as const, installed: '0.16.0', registry: MIRROR, omitted: 0,
-    attempts: [{ registry: null, problem: 'network' as const, reason: 'ETIMEDOUT' }, { registry: MIRROR }],
+    status: 'listed' as const, installed: '0.16.0', omitted: 0,
     versions: [
       { version: '1.0.0', tags: ['latest'], prerelease: false, bundle: true, incompatible: INCOMPATIBLE },
       { version: '0.18.0-beta.1', tags: [], prerelease: true, bundle: true },
@@ -2112,7 +1720,7 @@ describe('version checks and updates', () => {
   it('offers the newest version that declares a bundle, accepts this DSH, and is neither deprecated nor a prerelease', () => {
     expect(updateCandidate(LISTED)?.version).toBe('0.17.0')
     expect(updateCandidate({ ...LISTED, versions: LISTED.versions.slice(0, 3) })).toBeUndefined()
-    expect(updateCandidate({ status: 'refused', problem: 'network', reason: 'down', attempts: [] })).toBeUndefined()
+    expect(updateCandidate({ status: 'refused', problem: 'network', reason: 'down' })).toBeUndefined()
     expect(installable({ version: '2.0.0', tags: [], prerelease: false, bundle: false })).toBe(false)
   })
 
@@ -2126,10 +1734,10 @@ describe('version checks and updates', () => {
     await vi.waitFor(() => { expect(state().versions['dsh-better-sidebar']).toMatchObject({ phase: 'done', list: LISTED }) })
     face.ensureVersions('dsh-better-sidebar')
     expect(listVersions).toHaveBeenCalledOnce()
-    expect(listVersions).toHaveBeenCalledWith('dsh-better-sidebar', {})
+    expect(listVersions).toHaveBeenCalledWith('dsh-better-sidebar')
     face.checkVersions('dsh-better-sidebar')
     await vi.waitFor(() => {
-      expect(state().versions['dsh-better-sidebar']).toMatchObject({ phase: 'done', list: { status: 'refused', problem: 'unknown', reason: 'offline', attempts: [] } })
+      expect(state().versions['dsh-better-sidebar']).toMatchObject({ phase: 'done', list: { status: 'refused', problem: 'unknown', reason: 'offline' } })
     })
     expect(listVersions).toHaveBeenCalledTimes(2)
   })
@@ -2185,7 +1793,7 @@ describe('version checks and updates', () => {
     await vi.waitFor(() => { expect(state().versions['dsh-better-sidebar']?.phase).toBe('done') })
     face.openUpdate('dsh-better-sidebar', '0.17.0')
     expect(state().update).toEqual({
-      packageName: 'dsh-better-sidebar', from: '0.16.0', to: '0.17.0', source: { kind: 'registry', registry: MIRROR },
+      packageName: 'dsh-better-sidebar', from: '0.16.0', to: '0.17.0',
       phase: 'confirm', steps: [], result: null, outputOpen: false,
     })
     face.closeUpdate()
@@ -2194,7 +1802,7 @@ describe('version checks and updates', () => {
     face.runUpdate()
     expect(state().update).toMatchObject({ phase: 'running' })
     const requestId = state().update?.requestId as PluginInstallRequestId
-    expect(updateBundle).toHaveBeenCalledWith('dsh-better-sidebar', '0.17.0', { registry: MIRROR, requestId })
+    expect(updateBundle).toHaveBeenCalledWith('dsh-better-sidebar', '0.17.0', { requestId })
     face.runUpdate()
     face.closeUpdate()
     expect(updateBundle).toHaveBeenCalledOnce()
@@ -2250,37 +1858,31 @@ describe('version checks and updates', () => {
     expect(state().update?.phase).toBe('running')
   })
 
-  it('confirms a Git update another tab names once the list holds the package, runs it with the spec, and checks no versions', async () => {
-    const spec = 'git+https://git.example/o/plugins.git#bbbbbbb&path:/packages/sidebar'
+  it('confirms an update another tab names once the list holds the package, runs it, and checks its versions again', async () => {
     const answer = deferred<ReturnType<typeof ok<typeof UPDATED>>>()
     const updateBundle = vi.fn(() => answer.promise)
     const listVersions = vi.fn(() => Promise.resolve(ok(LISTED)))
-    const listBundles = vi.fn(() => Promise.resolve(ok([
-      { ...BUNDLE, update: 'git' as const, source: 'git+https://git.example/o/plugins.git#aaaaaaa&path:/packages/sidebar' },
-      { ...BUNDLE, name: 'dsh-registry', update: 'registry' as const },
-    ])))
+    const listBundles = vi.fn(() => Promise.resolve(ok([UPDATABLE, { ...BUNDLE, name: 'dsh-linked' }])))
     const { controller, face, state } = bench({ updateBundle, listVersions, listBundles })
-    const target = { packageName: 'dsh-better-sidebar', version: '0.17.0', spec }
-    // The installed version comes from the list, which holds nothing before its first read and only Git copies update so.
-    face.openGitUpdate(target)
+    const target = { packageName: 'dsh-better-sidebar', version: '0.17.0' }
+    // The installed version comes from the list, which holds nothing before its first read, and only updatable packages update.
+    face.openTabUpdate(target)
     expect(state().update).toBeNull()
     await controller.load()
-    face.openGitUpdate({ ...target, packageName: 'dsh-registry' })
+    face.openTabUpdate({ ...target, packageName: 'dsh-linked' })
     expect(state().update).toBeNull()
-    face.openGitUpdate(target)
+    face.openTabUpdate(target)
     expect(state().update).toEqual({
-      packageName: 'dsh-better-sidebar', from: '0.16.0', to: '0.17.0', source: { kind: 'git', spec }, phase: 'confirm', steps: [], result: null, outputOpen: false,
+      packageName: 'dsh-better-sidebar', from: '0.16.0', to: '0.17.0', phase: 'confirm', steps: [], result: null, outputOpen: false,
     })
     face.runUpdate()
     const requestId = state().update?.requestId as PluginInstallRequestId
-    expect(updateBundle).toHaveBeenCalledWith('dsh-better-sidebar', '0.17.0', { spec, requestId })
-    face.openGitUpdate({ ...target, version: '1.0.0' })
+    expect(updateBundle).toHaveBeenCalledWith('dsh-better-sidebar', '0.17.0', { requestId })
+    face.openTabUpdate({ ...target, version: '1.0.0' })
     expect(state().update).toMatchObject({ phase: 'running', to: '0.17.0' })
     answer.resolve(ok(UPDATED))
     await vi.waitFor(() => { expect(state().update).toMatchObject({ phase: 'done', result: UPDATED }) })
-    await vi.waitFor(() => { expect(listBundles).toHaveBeenCalledTimes(2) })
-    await new Promise((resolve) => { setTimeout(resolve, 0) })
-    expect(listVersions).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(listVersions).toHaveBeenCalledWith('dsh-better-sidebar') })
   })
 })
 

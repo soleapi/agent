@@ -1,4 +1,4 @@
-/** Discover state: configured index sources, the selected index's query and loaded results, and source editing. */
+/** Discover state: the installation's index sources, the selected index's query and loaded results, and entry details. */
 import { NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { LocalizedText } from '@deepseek-ai/dsh-package-manifest'
@@ -6,24 +6,10 @@ import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MarketIndexSummary, MarketSearchResult, PluginDetail, PluginDetailDocumentId, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
-import { gitMarketIndexSource, isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
 import { declaredQuery, INITIAL_QUERY, type DiscoverQuery } from './presentation.ts'
 
 /** Why the last listing read failed: the index could not be fetched, is not a valid index, or changed while its pages loaded. */
 export type ListingFailure = 'fetch' | 'invalid' | 'changed'
-
-/** Why the last source change was refused. */
-export type SourceFailure =
-  | { readonly kind: 'invalid' | 'invalid-git' | 'duplicate' | 'unavailable' }
-  | { readonly kind: 'other'; readonly reason: string }
-
-type SourceKind = 'http' | 'git'
-
-/** The optional location of an index in Git. */
-interface SourceOptions {
-  readonly path: string
-  readonly ref: string
-}
 
 /** Plugins loaded before "Show more", and loaded again by each press. */
 export const PAGE_SIZE = 50
@@ -51,12 +37,6 @@ export interface DiscoverState {
   readonly indexes: readonly MarketIndexSummary[]
   readonly selected: string | null
   readonly listing: ListingState | null
-  /** Whether the source editor is open; it is always shown when no source exists. */
-  readonly editing: boolean
-  readonly draft: string
-  readonly sourceOptions: SourceOptions
-  readonly saving: boolean
-  readonly sourceFailure: SourceFailure | null
 }
 
 /** The market entry version a detail read is about. */
@@ -130,40 +110,12 @@ export interface DiscoverFace extends DetailFace {
   readonly refresh: () => void
   /** Run the last failed listing read again. */
   readonly retry: () => void
-  readonly toggleSources: () => void
-  readonly editDraft: (text: string) => void
-  readonly editSourceOptions: (options: Partial<SourceOptions>) => void
-  readonly addSource: () => void
-  readonly removeSource: (url: string) => void
-}
-
-/**
- * The sources `setIndexes` replaces: every listed source except the fixed ones the deployment always lists.
- * @param indexes - the listed sources in display order.
- * @returns their URLs without the fixed sources.
- */
-function configuredUrls(indexes: readonly MarketIndexSummary[]): string[] {
-  return indexes.flatMap(index => index.fixed === true ? [] : [index.url])
 }
 
 /** Largest page the Host returns, the `limit` bound of `pluginMarket.search`. */
 const MAX_PAGE = 100
 
-const INITIAL_SOURCE_OPTIONS: SourceOptions = { path: '', ref: '' }
-
-const INITIAL: DiscoverState = {
-  status: 'idle', indexes: [], selected: null, listing: null, editing: false, draft: '', sourceOptions: INITIAL_SOURCE_OPTIONS,
-  saving: false, sourceFailure: null,
-}
-
-function sourceFailure(failure: RemoteFailure, kind?: SourceKind): SourceFailure {
-  if (failure.code === 'plugin-market/invalid-index-url') {
-    if (failure.details.reason === 'duplicate') return { kind: 'duplicate' }
-    return { kind: kind === 'git' ? 'invalid-git' : 'invalid' }
-  }
-  if (failure.code === 'plugin-market/settings-unavailable') return { kind: 'unavailable' }
-  return { kind: 'other', reason: failure.message }
-}
+const INITIAL: DiscoverState = { status: 'idle', indexes: [], selected: null, listing: null }
 
 function detailFailure(failure: RemoteFailure): DetailFailureKind {
   return failure.code === 'plugin-market/detail-unavailable' ? failure.details.reason : 'other'
@@ -176,7 +128,7 @@ function listingFailure(failure: RemoteFailure): ListingFailure {
   return failure.code === 'plugin-market/invalid-index' ? 'invalid' : 'fetch'
 }
 
-/** Owns Discover reads and source edits for one Client. */
+/** Owns Discover reads for one Client. */
 export class DiscoverController {
   /** Shared Discover state published to the tab. */
   readonly store: SnapshotStore<DiscoverState> = createSnapshotStore<DiscoverState>(INITIAL)
@@ -189,8 +141,6 @@ export class DiscoverController {
   private detailSequence = 0
   private indexRead = 0
   private listingRead = 0
-  /** Select the last source once the list it was added to arrives. */
-  private selectAdded = false
   /** Runs the listing read that failed last. */
   private failed: () => void = () => {}
 
@@ -233,11 +183,6 @@ export class DiscoverController {
         const listing = this.state().listing
         if (listing !== null) void this.load(listing.url, listing.query, PAGE_SIZE, true)
       },
-      toggleSources: () => { this.patch({ editing: !this.state().editing, sourceFailure: null }) },
-      editDraft: (text) => { this.patch({ draft: text, sourceFailure: null }) },
-      editSourceOptions: (options) => { this.patch({ sourceOptions: { ...this.state().sourceOptions, ...options }, sourceFailure: null }) },
-      addSource: () => { this.addSource() },
-      removeSource: (url) => { void this.saveSources(configuredUrls(this.state().indexes).filter(item => item !== url)) },
     }
   }
 
@@ -265,8 +210,8 @@ export class DiscoverController {
     this.details.set({})
   }
 
-  /** Re-read the sources after the Host announced a change or the connection reset; an unrendered tab stays idle. */
-  sourcesChanged(): void {
+  /** Re-read the sources after the connection reset, as a restarted Host may list others; an unrendered tab stays idle. */
+  sourcesReset(): void {
     if (this.state().status !== 'idle') void this.loadIndexes()
   }
 
@@ -322,12 +267,8 @@ export class DiscoverController {
     }
     const indexes = answer.value
     const previous = this.state().selected
-    const last = indexes.at(-1)
-    const selected = this.selectAdded && last !== undefined
-      ? last.url
-      : indexes.some(index => index.url === previous) ? previous : indexes[0]?.url ?? null
-    this.selectAdded = false
-    this.patch({ status: 'ready', indexes, selected, ...indexes.length === 0 ? { editing: false } : {} })
+    const selected = indexes.some(index => index.url === previous) ? previous : indexes[0]?.url ?? null
+    this.patch({ status: 'ready', indexes, selected })
     if (selected === null) this.patch({ listing: null })
     else if (selected !== this.state().listing?.url) void this.load(selected, INITIAL_QUERY, PAGE_SIZE, false)
   }
@@ -417,42 +358,8 @@ export class DiscoverController {
       if (index.url !== url) return index
       if (!answer.ok) return { ...index, error: answer.error.message }
       const { title, description } = answer.value
-      return { url, title, ...description === undefined ? {} : { description }, ...index.fixed === undefined ? {} : { fixed: index.fixed } }
+      return { url, title, ...description === undefined ? {} : { description } }
     })
     this.patch({ listing, indexes })
-  }
-
-  private addSource(): void {
-    const { draft, sourceOptions, indexes, saving } = this.state()
-    const address = draft.trim()
-    if (saving || address === '') return
-    const kind = isGitMarketIndexSourceAddress(address) ? 'git' : 'http'
-    let url = address
-    if (kind === 'git') {
-      try {
-        url = gitMarketIndexSource(address, sourceOptions.path.trim() || undefined, sourceOptions.ref.trim() || undefined)
-      } catch {
-        this.patch({ sourceFailure: { kind: 'invalid-git' } })
-        return
-      }
-    }
-    this.selectAdded = true
-    void this.saveSources([...configuredUrls(indexes), url], kind)
-  }
-
-  private async saveSources(urls: string[], adding?: SourceKind): Promise<void> {
-    if (this.state().saving) return
-    const isDisposed = (): boolean => this.disposed
-    this.patch({ saving: true, sourceFailure: null })
-    const answer = await this.ctx.remote.pluginMarket.setIndexes(urls)
-    if (isDisposed()) return
-    if (!answer.ok) {
-      this.selectAdded = false
-      this.patch({ saving: false, sourceFailure: sourceFailure(answer.error, adding) })
-      return
-    }
-    await this.loadIndexes()
-    if (isDisposed()) return
-    this.patch({ saving: false, ...adding === undefined ? {} : { draft: '', sourceOptions: INITIAL_SOURCE_OPTIONS } })
   }
 }

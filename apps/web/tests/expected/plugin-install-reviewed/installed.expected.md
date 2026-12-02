@@ -1,0 +1,8 @@
+- dialog "已安装":
+  - button "关闭"
+  - status: 已安装
+  - paragraph: reviewed-package
+  - paragraph: reviewed-package reviewed
+  - paragraph: 版本 2.0.0
+  - button "查看安装详情"
+  - button "立即启用"

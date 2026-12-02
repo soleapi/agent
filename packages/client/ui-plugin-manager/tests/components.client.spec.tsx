@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { ChangeResult, PluginEntryId, PluginInstallRequestId, PluginUpdateResult, PluginVersion, RegistryAttempt } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ChangeResult, PluginEntryId, PluginInstallRequestId, PluginUpdateResult, PluginVersion } from '@deepseek-ai/dsh-api-remotes/client'
 import { allowAllAccess, bindSnapshotSelector, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ConfigForm, ConfigFormSnapshot, SettingsMirrorSnapshot, SettingsSectionOwnerProps, SettingsSectionViewProps } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -21,7 +21,7 @@ import type { PluginManagerPageProps } from '../src/client/index.ts'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
 import { rowKey, type InstallState, type PackageRow, type PackageView, type PluginManagerState, type UpdateState, type VersionCheck } from '../src/client/manager-store.ts'
-import { INSTALL_GIT_EXAMPLE, INSTALL_PATH_EXAMPLE, en, zh, type PluginManagerLocaleKey } from '../src/client/locales.ts'
+import { en, zh, type PluginManagerLocaleKey } from '../src/client/locales.ts'
 import type { PluginActivationOwnerProps, PluginAddActionsProps, PluginDetailProps, PluginTabProps, PluginsSubject } from '../src/client/slot-contract.ts'
 
 beforeEach(() => { localStorage.clear() })
@@ -58,19 +58,9 @@ const INCOMPATIBLE = { name: 'dsh-late', version: '2.0.0', runtimeVersion: '0.1.
 /** The English sentence an incompatibility of {@link INCOMPATIBLE}, optionally renamed, reads as. */
 const incompatibleText = (name = INCOMPATIBLE.name): string => en.reasonIncompatibleVersion
   .replace('{plugin}', `${name}@2.0.0`).replace('{runtime}', '0.1.0').replace('{requirements}', '@deepseek-ai/dsh ^0.2.0, @deepseek-ai/dsh-core ^0.2.0')
-const MIRROR = 'https://registry.npmmirror.com/'
-const OFFICIAL = 'https://registry.npmjs.org/'
-
-/** The registries the Host asks: pnpm's own first, which names npm's own registry, then the mirror. */
-const REGISTRIES = { registry: null, fallbackRegistries: [MIRROR], resolved: OFFICIAL }
-
-/** pnpm's own registry as the options label it: by npm's own name once read, the neutral default name until then. */
-const OFFICIAL_OPTION = `${en.registryOfficial} registry.npmjs.org`
-const UNREAD_OPTION = `${en.registryDefault} registry.npmjs.org`
-const MIRROR_OPTION = `${en.registryNpmmirror} registry.npmmirror.com`
 
 const IDLE_INSTALL: InstallState = {
-  open: false, spec: '', registries: null, registry: { kind: 'offered', registry: null }, registryOpen: false, registryError: false, attempts: null,
+  open: false, spec: '',
   phase: 'idle', inputError: null, subject: null, runs: [], detailsOpen: false, logPath: null,
   installed: null, installedVersion: null, restartRequired: false, failure: null, approvedBuilds: [], enabling: false,
 }
@@ -129,10 +119,6 @@ function renderTab(
     cancelInstall: vi.fn(),
     reconcileInstall: vi.fn(),
     toggleInstallDetails: vi.fn(),
-    toggleRegistryOptions: vi.fn(),
-    chooseRegistry: vi.fn(),
-    changeRegistry: vi.fn(),
-    useGithubMirror: vi.fn(),
     approveBuildsAndRetry: vi.fn(),
     enableInstalled: vi.fn(),
     clearHighlight: vi.fn(),
@@ -145,7 +131,7 @@ function renderTab(
     checkVersions: vi.fn(),
     ensureVersions: vi.fn(),
     openUpdate: vi.fn(),
-    openGitUpdate: vi.fn(),
+    openTabUpdate: vi.fn(),
     runUpdate: vi.fn(),
     closeUpdate: vi.fn(),
     toggleUpdateOutput: vi.fn(),
@@ -313,8 +299,8 @@ describe('PluginManagerPage', () => {
         const tab = owner as PluginTabProps
         return (
           <>
-            <button type="button" onClick={() => { tab.install({ spec: 'dsh-a@1.0.0', registry: 'https://r.example/', title: 'Alpha', version: '1.0.0' }) }}>Discover install</button>
-            <button type="button" onClick={() => { tab.update({ packageName: 'dsh-a', version: '1.1.0', spec: 'git+https://git.example/o/a.git#bbbbbbb' }) }}>Discover update</button>
+            <button type="button" onClick={() => { tab.install({ spec: 'dsh-a@1.0.0', title: 'Alpha', version: '1.0.0' }) }}>Discover install</button>
+            <button type="button" onClick={() => { tab.update({ packageName: 'dsh-a', version: '1.1.0' }) }}>Discover update</button>
             <button type="button" onClick={() => { tab.openPackage('dsh-better-sidebar') }}>Discover open</button>
             <button type="button" onClick={() => { tab.setSubpage({ title: 'Alpha', onBack: () => { tab.setSubpage(null) } }) }}>Discover page</button>
           </>
@@ -333,9 +319,9 @@ describe('PluginManagerPage', () => {
     expect(screen.queryByRole('tablist')).toBeNull()
     expect(screen.queryByRole('button', { name: en.refresh })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Discover install' }))
-    expect(actions.installFrom).toHaveBeenCalledWith({ spec: 'dsh-a@1.0.0', registry: 'https://r.example/', title: 'Alpha', version: '1.0.0' })
+    expect(actions.installFrom).toHaveBeenCalledWith({ spec: 'dsh-a@1.0.0', title: 'Alpha', version: '1.0.0' })
     fireEvent.click(screen.getByRole('button', { name: 'Discover update' }))
-    expect(actions.openGitUpdate).toHaveBeenCalledWith({ packageName: 'dsh-a', version: '1.1.0', spec: 'git+https://git.example/o/a.git#bbbbbbb' })
+    expect(actions.openTabUpdate).toHaveBeenCalledWith({ packageName: 'dsh-a', version: '1.1.0' })
     fireEvent.click(screen.getByRole('button', { name: 'Discover open' }))
     expect(openInstalledPackage).toHaveBeenCalledWith('dsh-better-sidebar')
     // A tab's own page replaces the heading with a crumb row that leads back to the tab.
@@ -373,8 +359,8 @@ describe('PluginManagerPage', () => {
     expect(document.querySelector('[data-plugin-bar]')).toBeNull()
   })
 
-  it('shows a confirmed version by name above its spec, as a check and a refusal with retry, without the spec form or another registry', () => {
-    const confirmed: InstallState = { ...IDLE_INSTALL, open: true, spec: 'dsh-a@1.0.0', confirmed: { title: 'Alpha', version: '1.0.0' }, registries: REGISTRIES }
+  it('shows a confirmed version by name above its spec, as a check and a refusal with retry, without the spec form', () => {
+    const confirmed: InstallState = { ...IDLE_INSTALL, open: true, spec: 'dsh-a@1.0.0', confirmed: { title: 'Alpha', version: '1.0.0' } }
     const { actions, set } = renderTab({ install: { ...confirmed, phase: 'checking' } })
     const dialog = screen.getByRole('dialog', { name: en.installConfirmedTitle })
     expect([...dialog.querySelectorAll('[data-install-subject] p')].map(line => line.textContent))
@@ -387,10 +373,8 @@ describe('PluginManagerPage', () => {
     expect(screen.getByRole('alert').textContent).toBe(en.installProblemNotFound.replace('{reason}', 'dsh-a'))
     fireEvent.click(screen.getByRole('button', { name: en.retry }))
     expect(actions.runInstall).toHaveBeenCalledOnce()
-    set({ install: { ...confirmed, inputError: { problem: 'network', reason: 'r', registries: [null, MIRROR] } } })
-    expect(screen.getByRole('alert').textContent).toMatch(/^No registry could be reached/)
-    set({ install: { ...confirmed, registries: null, inputError: { problem: 'not-found', reason: 'dsh-a' } } })
-    expect(screen.getByRole('alert')).toBeTruthy()
+    set({ install: { ...confirmed, inputError: { problem: 'not-reviewed', reason: 'dsh-a is not a plugin reviewed on SoleAPI' } } })
+    expect(screen.getByRole('alert').textContent).toBe(en.installProblemNotReviewed.replace('{reason}', 'dsh-a is not a plugin reviewed on SoleAPI'))
     set({ install: confirmed })
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('dialog', { name: en.installConfirmedTitle })).toBeTruthy()
@@ -400,29 +384,19 @@ describe('PluginManagerPage', () => {
     expect(actions.closeInstall).toHaveBeenCalled()
     set({
       install: {
-        ...confirmed, phase: 'failed', subject: { spec: 'dsh-a@1.0.0', status: 'accepted', kind: 'registry', bundle: true, registry: null },
-        failure: { reason: 'failed', kind: 'network', failedAt: 'registry' },
-      },
-    })
-    expect(screen.queryByRole('button', { name: en.installChangeRegistry })).toBeNull()
-    // No edit to return to after a failure, and no GitHub mirror recovery, which reopens the spec form.
-    expect(screen.queryByRole('button', { name: en.installEditAria })).toBeNull()
-    set({
-      install: {
-        ...confirmed, phase: 'failed',
-        subject: { spec: 'git+https://github.com/o/r.git#abc', status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' },
-        failure: { reason: 'failed', kind: 'network', failedAt: 'spec-host' },
+        ...confirmed, phase: 'failed', subject: { spec: 'dsh-a@1.0.0', name: 'dsh-a', version: '1.0.0' },
+        failure: { reason: 'failed', kind: 'network' },
       },
     })
     expect(screen.getByText(en.installFailedTitle)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.installUseGithubMirror })).toBeNull()
-    // A Git spec checks without a name or version; the confirmed name and version head the card, above the spec.
+    // No edit to return to after a failure; the confirmed name heads the card, above the spec.
+    expect(screen.queryByRole('button', { name: en.installEditAria })).toBeNull()
     expect([...document.querySelectorAll('[data-install-subject] p')].map(line => line.textContent))
-      .toEqual(['Alpha', en.installSubjectGit, en.installVersion.replace('{version}', '1.0.0'), 'git+https://github.com/o/r.git#abc'])
+      .toEqual(['Alpha', en.installVersion.replace('{version}', '1.0.0'), 'dsh-a@1.0.0'])
     set({
       install: {
         ...confirmed, phase: 'running', requestId: 'r' as never,
-        subject: { spec: 'dsh-a@1.0.0', status: 'accepted', kind: 'registry', bundle: true, registry: null },
+        subject: { spec: 'dsh-a@1.0.0', name: 'dsh-a', version: '1.0.0' },
       },
     })
     fireEvent.click(screen.getByRole('button', { name: en.cancel }))
@@ -1351,23 +1325,6 @@ describe('PluginManagerPage', () => {
     expect(actions.editInstallSpec).toHaveBeenCalledExactlyOnceWith('dsh-plugin-whale-pet')
   })
 
-  it.each([
-    { example: INSTALL_GIT_EXAMPLE, key: 'installGitTemplateHint' as const },
-    { example: INSTALL_PATH_EXAMPLE, key: 'installPathTemplateHint' as const },
-  ])('asks for a real value when the field holds $example, including after a language change', ({ example, key }) => {
-    const install = { ...IDLE_INSTALL, open: true, spec: example }
-    const { set, setLanguage } = renderTab({ install })
-    const hint = screen.getByRole('status')
-    expect(hint.textContent).toBe(en[key])
-    expect(screen.getByRole('textbox', { name: en.installSpecLabel }).getAttribute('aria-describedby')).toBe(hint.id)
-    setLanguage(zh)
-    expect(screen.getByRole('status').textContent).toBe(zh[key])
-    expect(screen.getByRole('note').textContent).toContain(zh.installGuideSafety)
-    set({ install: { ...install, spec: '@actual/plugin' } })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByRole('textbox', { name: zh.installSpecLabel }).getAttribute('aria-describedby')).toBeNull()
-  })
-
   it('opens a guide under the field and drops an example into it', () => {
     const { actions } = renderTab({ install: { ...IDLE_INSTALL, open: true } })
     expect(screen.queryByText(en.installGuideIdHint)).toBeNull()
@@ -1501,14 +1458,11 @@ describe('PluginManagerPage', () => {
     expect(within(detail).getByText(en.rowStateIdle)).toBeTruthy()
   })
 
-  describe.each(['package', 'custom registry'] as const)('%s input IME confirmation', (input) => {
+  describe('package input IME confirmation', () => {
     beforeEach(() => { vi.useFakeTimers() })
     afterEach(() => { cleanup(); vi.useRealTimers() })
-    const inputName = input === 'package' ? en.installSpecLabel : en.registryCustom
-    const open: InstallState = {
-      ...IDLE_INSTALL, open: true, spec: 'dsh-new', registryOpen: true,
-      registry: { kind: 'custom', url: 'https://npm.corp.example/' },
-    }
+    const inputName = en.installSpecLabel
+    const open: InstallState = { ...IDLE_INSTALL, open: true, spec: 'dsh-new' }
     const enter = (field: HTMLElement) => {
       // oxlint-disable-next-line typescript/no-deprecated -- Exercise native Enter's legacy keyCode in the IME regression.
       const event = new KeyboardEvent('keydown', { key: 'Enter', isComposing: false, keyCode: 13, bubbles: true, cancelable: true })
@@ -1532,17 +1486,6 @@ describe('PluginManagerPage', () => {
       expect(actions.runInstall).toHaveBeenCalledOnce()
     })
 
-    it('keeps composition state independent from the other input', () => {
-      const { actions } = renderTab({ install: open })
-      const field = screen.getByRole('textbox', { name: inputName })
-      const other = screen.getByRole('textbox', { name: input === 'package' ? en.registryCustom : en.installSpecLabel })
-      fireEvent.compositionStart(field)
-      enter(other)
-      expect(actions.runInstall).toHaveBeenCalledOnce()
-      enter(field)
-      expect(actions.runInstall).toHaveBeenCalledOnce()
-    })
-
     it.each(['active', 'ended'] as const)('clears %s composition on blur and dialog reopen', (phase) => {
       const { actions, set } = renderTab({ install: open })
       const field = screen.getByRole('textbox', { name: inputName })
@@ -1559,28 +1502,12 @@ describe('PluginManagerPage', () => {
       expect(actions.runInstall).toHaveBeenCalledTimes(2)
     })
 
-    if (input === 'custom registry') {
-      it('clears composition when the registry menu closes and reopens', () => {
-        const { actions, set } = renderTab({ install: open })
-        fireEvent.compositionStart(screen.getByRole('textbox', { name: inputName }))
-        set({ install: { ...open, registryOpen: false } })
-        set({ install: open })
-        enter(screen.getByRole('textbox', { name: inputName }))
-        expect(actions.runInstall).toHaveBeenCalledOnce()
-      })
-    }
-
     it.each([
       { signal: 'isComposing', isComposing: true, keyCode: 13 },
       { signal: 'legacy keyCode 229', isComposing: false, keyCode: 229 },
     ])('leaves $signal Enter to the IME and installs on the next ordinary Enter', ({ isComposing, keyCode }) => {
-      const { actions } = renderTab({
-        install: {
-          ...IDLE_INSTALL, open: true, spec: 'dsh-new', registryOpen: input === 'custom registry',
-          registry: { kind: 'custom', url: 'https://npm.corp.example/' },
-        },
-      })
-      const field = screen.getByRole('textbox', { name: input === 'package' ? en.installSpecLabel : en.registryCustom })
+      const { actions } = renderTab({ install: open })
+      const field = screen.getByRole('textbox', { name: inputName })
       fireEvent.compositionStart(field)
       if (!isComposing) fireEvent.compositionEnd(field)
       // oxlint-disable-next-line typescript/no-deprecated -- Exercise the legacy IME signal when isComposing is false.
@@ -1624,8 +1551,8 @@ describe('PluginManagerPage', () => {
       ['invalid-spec', en.installProblemInvalid.replace('{reason}', 'r')],
       ['already-installed', en.installProblemInstalled],
       ['shipped', en.installProblemShipped],
+      ['not-reviewed', en.installProblemNotReviewed.replace('{reason}', 'r')],
       ['not-found', en.installProblemNotFound],
-      ['not-a-package', en.installProblemNotPackage],
       ['not-a-bundle', en.installProblemNotBundle.replace('{reason}', 'r')],
       ['network', en.installProblemNetwork],
       ['unknown', en.installProblemUnknown.replace('{reason}', 'r')],
@@ -1635,15 +1562,12 @@ describe('PluginManagerPage', () => {
       expect(screen.getByRole('alert').textContent).toBe(sentence)
       expect(screen.getByRole('textbox', { name: en.installSpecLabel }).getAttribute('aria-invalid')).toBe('true')
     }
-    // A check no registry answered names them all.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', inputError: { problem: 'network', reason: 'r', registries: [null, MIRROR] } } })
-    expect(screen.getByRole('alert').textContent).toBe(en.installProblemNetworkAll.replace('{registries}', `${en.registryDefault}, ${en.registryNpmmirror}`))
     fireEvent.click(screen.getByRole('button', { name: en.close }))
     expect(actions.closeInstall).toHaveBeenCalledTimes(1)
   })
 
   it('shows the subject while installing, folds the pnpm output behind the details, and stops through the Host', () => {
-    const subject = { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.4.2', description: 'A sidebar.', bundle: true, registry: null } as const
+    const subject = { spec: 'dsh-x', name: 'dsh-x', version: '1.4.2', description: 'A sidebar.' } as const
     const run = { jobId: 'j1', command: 'pnpm add dsh-x', cwd: '/home/u/.dsh/profiles/web', output: 'Progress: resolved \x1b[96m1\x1b[39m\n' }
     const { actions, set } = renderTab({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'running', subject, runs: [run] } })
     expect(screen.getByRole('status').textContent).toBe(en.installingTitle)
@@ -1686,7 +1610,7 @@ describe('PluginManagerPage', () => {
   })
 
   it('waits with the Host through starting, stopping, and applying, and words an unconfirmed stop', () => {
-    const subject = { spec: 'slow', status: 'accepted', kind: 'registry', name: 'slow', bundle: true, registry: null } as const
+    const subject = { spec: 'slow', name: 'slow' } as const
     const { actions, set } = renderTab({ install: { ...IDLE_INSTALL, open: true, spec: 'slow', phase: 'starting', subject } })
     expect(screen.getByRole('status').textContent).toBe(en.installStarting)
     expect(screen.getByRole('button', { name: en.installCancel })).toHaveProperty('disabled', false)
@@ -1719,34 +1643,33 @@ describe('PluginManagerPage', () => {
   })
 
   it('offers to enable what a finished install added, and says when it waits for a restart', () => {
-    const subject = { spec: '/plugins/dsh-x', status: 'accepted', kind: 'path', name: 'dsh-x', bundle: true, registry: null } as const
+    const subject = { spec: 'dsh-x', name: 'dsh-x' } as const
     const { actions, set } = renderTab({
       install: {
         ...IDLE_INSTALL,
         open: true,
-        spec: '/plugins/dsh-x',
+        spec: 'dsh-x',
         phase: 'done',
         subject,
-        runs: [{ jobId: 'j1', command: 'pnpm add /plugins/dsh-x', cwd: '/p', output: 'Done in 1s\n', exitCode: 0 }],
+        runs: [{ jobId: 'j1', command: 'pnpm add dsh-x@1.0.0', cwd: '/p', output: 'Done in 1s\n', exitCode: 0 }],
         installed: 'dsh-x',
       },
     })
     expect(screen.getByText(en.installedTitle)).toBeTruthy()
     expect(screen.getByText(en.installedTitle).parentElement?.querySelector('[data-state="done"]')).not.toBeNull()
-    // A path without a description reads by its kind.
+    // A package without a description reads by its name alone.
     expect(screen.getByText('dsh-x')).toBeTruthy()
-    expect(screen.getByText(en.installSubjectPath)).toBeTruthy()
     expect(screen.queryByText(en.installDoneRestart)).toBeNull()
     // No way back to the spec from here; enabling is the one action.
     expect(screen.queryByRole('button', { name: en.installEditAria })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.installEnableNow }))
     expect(actions.enableInstalled).toHaveBeenCalledTimes(1)
-    set({ install: { ...IDLE_INSTALL, open: true, spec: '/plugins/dsh-x', phase: 'done', subject, installed: 'dsh-x', restartRequired: true, restartReason: 'host-module', enabling: true } })
+    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'done', subject, installed: 'dsh-x', restartRequired: true, restartReason: 'host-module', enabling: true } })
     expect(screen.getByRole('button', { name: en.installEnableNow })).toHaveProperty('disabled', true)
     expect(screen.getByText(en.installDoneRestart.replace('{reason}', en.restartReasonHostModule))).toBeTruthy()
 
     // A run that named no bundle leaves only Done.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'done', subject: { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', bundle: true, registry: null } } })
+    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'done', subject: { spec: 'dsh-x', name: 'dsh-x' } } })
     expect(screen.getByText(en.installDoneNothing)).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.installEnableNow })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.installClose }))
@@ -1757,7 +1680,7 @@ describe('PluginManagerPage', () => {
     const name = '@acme/shipped-exploration'
     const { actions, setLanguage } = renderTab({ install: {
       ...IDLE_INSTALL, open: true, spec: name, phase: 'done', installed: name, installedVersion: '1.0.0',
-      subject: { status: 'accepted', spec: name, name, kind: 'registry', registry: null, bundle: true, bundled: true, version: '1.0.0' },
+      subject: { spec: name, name, bundled: true, version: '1.0.0' },
     } })
     setLanguage(dict)
     expect(screen.getByText(dict.installBundledTitle)).toBeTruthy()
@@ -1769,7 +1692,7 @@ describe('PluginManagerPage', () => {
   })
 
   it('asks to allow the scripts a blocked install left pending, retries with them, and says what was allowed', () => {
-    const subject = { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', bundle: true, registry: null } as const
+    const subject = { spec: 'dsh-x', name: 'dsh-x' } as const
     const { actions, set } = renderTab({
       install: {
         ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject,
@@ -1795,50 +1718,29 @@ describe('PluginManagerPage', () => {
     expect(screen.getByText(en.installDoneApproved.replace('{names}', 'native'))).toBeTruthy()
   })
 
-  it('names the exact spec when pnpm installed another version than the one inspected', () => {
-    const subject = { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.4.2', bundle: true, registry: null } as const
-    const other = en.installDoneOtherVersion
-      .replace('{installed}', '1.4.1').replaceAll('{version}', '1.4.2').replace('{exact}', 'dsh-x@1.4.2')
-    const done = { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'done', installed: 'dsh-x' } as const
-    const { set } = renderTab({ install: { ...done, subject, installedVersion: '1.4.1' } })
-    expect(screen.getByText(other)).toBeTruthy()
-    // The subject card shows the version pnpm installed.
+  it('shows the version a finished install installed on its card', () => {
+    const subject = { spec: 'dsh-x', name: 'dsh-x', version: '1.4.2' } as const
+    renderTab({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'done', installed: 'dsh-x', subject, installedVersion: '1.4.1' } })
     expect(screen.getByText(en.installVersion.replace('{version}', '1.4.1'))).toBeTruthy()
-    // A run that fell back to another registry may have received another release, so nothing is claimed.
-    set({ install: { ...done, subject, installedVersion: '1.4.1', attempts: { registries: [null, 'https://mirror.example/'], total: 2 } } })
-    expect(screen.queryByText(other)).toBeNull()
-    set({ install: { ...done, subject, installedVersion: '1.4.1', attempts: { registries: [null], total: 2 } } })
-    expect(screen.getByText(other)).toBeTruthy()
-    const { name: _name, ...unnamed } = subject
-    set({ install: { ...done, subject: unnamed, installedVersion: '1.4.1' } })
-    expect(screen.queryByText(other)).toBeNull()
-    set({ install: { ...done, subject, installedVersion: '1.4.2' } })
-    expect(screen.queryByText(other)).toBeNull()
-    set({ install: { ...done, subject: { ...subject, kind: 'path' }, installedVersion: '1.4.1' } })
-    expect(screen.queryByText(other)).toBeNull()
   })
 
   it('words a failed install by its kind, else in the Host\'s words, and retries it', () => {
-    const subject = { spec: 'github:a/b', status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' } as const
+    const subject = { spec: 'dsh-x', name: 'dsh-x' } as const
     const { actions, set } = renderTab({
       install: {
         ...IDLE_INSTALL,
         open: true,
-        spec: 'github:a/b',
+        spec: 'dsh-x',
         phase: 'failed',
         subject,
         detailsOpen: true,
-        runs: [{ jobId: 'j1', command: 'pnpm add github:a/b', cwd: '/p', output: 'ERR\n', exitCode: 1 }],
-        failure: { reason: 'ERR\n', kind: 'network', failedAt: 'spec-host' },
+        runs: [{ jobId: 'j1', command: 'pnpm add dsh-x@1.0.0', cwd: '/p', output: 'ERR\n', exitCode: 1 }],
+        failure: { reason: 'ERR\n', kind: 'network' },
       },
     })
     expect(screen.getByRole('alert').textContent).toBe(en.installFailedTitle)
-    // A git spec the Host could not reach reads by its own host: no registry stands in for it, so none is offered.
-    expect(screen.getByText(en.installFailureNetworkHost.replace('{host}', 'github.com'))).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.installChangeRegistry })).toBeNull()
-    // A git spec without a manifest reads by its address and kind.
-    expect(screen.getByText('github:a/b')).toBeTruthy()
-    expect(screen.getByText(en.installSubjectGit)).toBeTruthy()
+    expect(screen.getByText(en.installFailureNetwork)).toBeTruthy()
+    expect(screen.getByText('dsh-x')).toBeTruthy()
     expect(screen.getByText(en.terminalExitCode.replace('{code}', '1'))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: en.installRetry }))
     expect(actions.runInstall).toHaveBeenCalledTimes(1)
@@ -1872,13 +1774,10 @@ describe('PluginManagerPage', () => {
     expect(screen.getByText(en.installFailureGeneric)).toBeTruthy()
     set({ install: { ...IDLE_INSTALL, open: true, spec: 'x', phase: 'failed', failure: null } })
     expect(screen.getByText(en.installFailureGeneric)).toBeTruthy()
-    // A tarball spec reads by its kind too.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: '/p/x.tgz', phase: 'failed', subject: { spec: '/p/x.tgz', status: 'accepted', kind: 'tarball', bundle: null, registry: null }, failure: null } })
-    expect(screen.getByText(en.installSubjectTarball)).toBeTruthy()
   })
 
   it('names an enable-stage failure and points the details at the complete Host log', () => {
-    const subject = { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', bundle: true, registry: null } as const
+    const subject = { spec: 'dsh-x', name: 'dsh-x' } as const
     const logPath = '/home/u/.dsh/profiles/web/plugin-manager/runs/install.log'
     const enabling: InstallState = {
       ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject, detailsOpen: true, logPath,
@@ -1904,297 +1803,6 @@ describe('PluginManagerPage', () => {
     // Without a settled run's log the details offer no path.
     set({ install: { ...enabling, logPath: null } })
     expect(screen.queryByText(en.installLogPath.replace('{path}', logPath))).toBeNull()
-  })
-
-  it.each(['network', 'timeout'] as const)('shows GitHub recovery only after a %s failure and returns to package input', (kind) => {
-    const subject = { spec: 'github:a/b', status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' } as const
-    const failed: InstallState = {
-      ...IDLE_INSTALL, open: true, spec: subject.spec, registries: REGISTRIES, phase: 'failed', subject,
-      failure: { reason: 'GitHub connection failed', kind, failedAt: 'spec-host' },
-    }
-    const { actions, set, setLanguage } = renderTab({ install: { ...failed, phase: 'idle', failure: null } })
-    expect(screen.queryByText(en.installGithubFailedTitle)).toBeNull()
-    set({ install: failed })
-    const dialog = screen.getByRole('dialog', { name: kind === 'timeout' ? en.installGithubTimeoutTitle : en.installGithubFailedTitle })
-    expect(within(dialog).getByText(en.installGithubFailedDescription)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.installRetry })).toBeNull()
-    fireEvent.click(within(dialog).getByRole('button', { name: en.installUseGithubMirror }))
-    expect(actions.useGithubMirror).toHaveBeenCalledOnce()
-    expect(actions.runInstall).not.toHaveBeenCalled()
-    fireEvent.click(within(dialog).getByRole('button', { name: en.cancel }))
-    expect(actions.closeInstall).toHaveBeenCalledOnce()
-    setLanguage(zh)
-    expect(screen.getByRole('dialog', { name: kind === 'timeout' ? '连接 GitHub 超时' : '无法访问 GitHub' })).toBeTruthy()
-    expect(screen.getByText('请尝试其他安装来源。')).toBeTruthy()
-    set({ install: { ...IDLE_INSTALL, open: true, mirrorRecovery: true, registries: REGISTRIES, registry: { kind: 'offered', registry: MIRROR } } })
-    const form = within(screen.getByRole('dialog', { name: zh.installTitle }))
-    expect(form.queryByText(zh.installDescription)).toBeNull()
-    expect(form.queryByRole('textbox', { name: zh.installSpecLabel })).toBeNull()
-    const input = screen.getByRole('textbox', { name: zh.installPackageLabel })
-    expect(input).toHaveProperty('value', '')
-    expect(document.activeElement).toBe(input)
-    expect(screen.getByRole('button', { name: zh.installRun })).toHaveProperty('disabled', true)
-    expect(form.getAllByRole('button')).toEqual([
-      form.getByRole('button', { name: zh.close }),
-      form.getByRole('button', { name: zh.installGuideToggle }),
-      form.getByRole('button', { name: '安装源 中国大陆镜像源' }),
-      form.getByRole('button', { name: zh.installRun }),
-    ])
-  })
-
-  it('offers another way instead of a mirror the failed GitHub install already asked', () => {
-    const subject = { spec: 'github:a/b', status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' } as const
-    const failed: InstallState = {
-      ...IDLE_INSTALL, open: true, spec: subject.spec, registries: REGISTRIES, registry: { kind: 'offered', registry: MIRROR },
-      phase: 'failed', subject, failure: { reason: 'GitHub connection timed out', kind: 'timeout', failedAt: 'spec-host' },
-    }
-    const { actions, set, setLanguage } = renderTab({ install: failed })
-    // The mirror picked from the options, also while pnpm's own configuration is unread, typed as an address, or named
-    // by pnpm's own configuration.
-    for (const patch of [
-      {},
-      { registries: { ...REGISTRIES, resolved: null } },
-      { registry: { kind: 'custom', url: ' https://registry.npmmirror.com ' } },
-      { registries: { ...REGISTRIES, resolved: MIRROR }, registry: { kind: 'offered', registry: null } },
-    ] as const) {
-      set({ install: { ...failed, ...patch } })
-      const dialog = within(screen.getByRole('dialog', { name: en.installGithubTimeoutTitle }))
-      expect(dialog.getByText(en.installGithubFailedDescription)).toBeTruthy()
-      expect(dialog.getAllByRole('button')).toEqual([
-        dialog.getByRole('button', { name: en.close }),
-        dialog.getByRole('button', { name: en.cancel }),
-        dialog.getByRole('button', { name: en.installTryAnotherWay }),
-      ])
-    }
-    fireEvent.click(screen.getByRole('button', { name: en.installTryAnotherWay }))
-    expect(actions.useGithubMirror).toHaveBeenCalledOnce()
-    expect(actions.runInstall).not.toHaveBeenCalled()
-    // The form it returns to opens the guide to the package-name example.
-    set({ install: { ...IDLE_INSTALL, open: true, mirrorRecovery: true, registries: REGISTRIES, registry: failed.registry } })
-    expect(screen.getByRole('button', { name: en.installGuideHide }).getAttribute('aria-expanded')).toBe('true')
-    expect(screen.getByText(en.installGuideIdHint)).toBeTruthy()
-    // A typed address other than the mirror can still switch to it.
-    set({ install: { ...failed, registry: { kind: 'custom', url: 'npm.corp' } } })
-    expect(screen.getByRole('button', { name: en.installUseGithubMirror })).toBeTruthy()
-    setLanguage(zh)
-    set({ install: failed })
-    expect(screen.getByRole('button', { name: '试试其他方式' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '改用国内镜像' })).toBeNull()
-  })
-
-  it('keeps the ordinary failure view for registry errors, other hosts, and unavailable mirrors', () => {
-    const failed: InstallState = {
-      ...IDLE_INSTALL, open: true, registries: REGISTRIES, phase: 'failed',
-      subject: { spec: 'github:a/b', status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' },
-      failure: { reason: 'failed', kind: 'network', failedAt: 'registry' },
-    }
-    const { set } = renderTab({ install: failed })
-    expect(screen.getByRole('button', { name: en.installChangeRegistry })).toBeTruthy()
-    for (const patch of [
-      { subject: { ...failed.subject!, host: 'gitlab.com' } },
-      { subject: null },
-      { registries: { ...REGISTRIES, fallbackRegistries: [] } },
-      { registries: null },
-      { failure: { reason: 'not found', kind: 'not-found' as const, failedAt: 'spec-host' as const } },
-    ]) {
-      set({ install: { ...failed, failure: { reason: 'failed', kind: 'network', failedAt: 'spec-host' }, ...patch } })
-      expect(screen.queryByRole('dialog', { name: en.installGithubFailedTitle })).toBeNull()
-      expect(screen.getByRole('button', { name: en.installRetry })).toBeTruthy()
-    }
-  })
-
-  it('selects the custom registry from its whole area and focuses the address without clearing it', () => {
-    const open = { ...IDLE_INSTALL, open: true, registryOpen: true, registries: REGISTRIES }
-    const { actions, set } = renderTab({ install: open })
-    const field = screen.getByRole('textbox', { name: en.registryCustom })
-    const label = screen.getByRole('radio', { name: en.registryCustom }).parentElement!
-    const area = label.parentElement!
-    expect(field).toHaveProperty('disabled', false)
-    for (const target of [area, label, screen.getByText(en.registryCustomHint)]) {
-      field.blur()
-      set({ install: open })
-      actions.chooseRegistry.mockClear()
-      fireEvent.pointerDown(target)
-      fireEvent.click(target)
-      expect(actions.chooseRegistry).toHaveBeenCalledExactlyOnceWith({ kind: 'custom', url: '' })
-      expect(document.activeElement).toBe(field)
-    }
-    set({ install: { ...open, registry: { kind: 'custom', url: 'https://npm.corp/' } } })
-    field.blur()
-    actions.chooseRegistry.mockClear()
-    field.focus()
-    fireEvent.click(field)
-    fireEvent.click(area)
-    expect(document.activeElement).toBe(field)
-    expect(field).toHaveProperty('value', 'https://npm.corp/')
-    expect(actions.chooseRegistry).not.toHaveBeenCalled()
-    field.blur()
-    fireEvent.click(screen.getByRole('radio', { name: OFFICIAL_OPTION }))
-    set({ install: open })
-    expect(field).toHaveProperty('value', 'https://npm.corp/')
-    fireEvent.click(screen.getByRole('radio', { name: MIRROR_OPTION }))
-    set({ install: { ...open, registry: { kind: 'offered', registry: MIRROR } } })
-    fireEvent.click(area)
-    expect(actions.chooseRegistry).toHaveBeenLastCalledWith({ kind: 'custom', url: 'https://npm.corp/' })
-    expect(document.activeElement).toBe(field)
-  })
-
-  it('keeps the selected registry on keyboard focus and selects custom through its radio', () => {
-    const open = { ...IDLE_INSTALL, open: true, registryOpen: true, registries: REGISTRIES }
-    const { actions } = renderTab({ install: open })
-    const field = screen.getByRole('textbox', { name: en.registryCustom })
-    const official = screen.getByRole('radio', { name: OFFICIAL_OPTION })
-    official.focus()
-    fireEvent.keyDown(official, { key: 'Tab' })
-    expect(document.activeElement).toBe(field)
-    expect(official).toHaveProperty('checked', true)
-    expect(actions.chooseRegistry).not.toHaveBeenCalled()
-    fireEvent.keyDown(field, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(official)
-    fireEvent.keyDown(official, { key: 'Tab', shiftKey: true })
-    const toggle = screen.getByRole('button', { name: `${en.registryToggle} ${en.registryOfficial}` })
-    expect(document.activeElement).toBe(toggle)
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledOnce()
-    actions.toggleRegistryOptions.mockClear()
-    field.focus()
-    fireEvent.keyDown(field, { key: 'Tab' })
-    expect(document.activeElement).toBe(toggle)
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledOnce()
-    const custom = screen.getByRole('radio', { name: en.registryCustom })
-    custom.focus()
-    fireEvent.keyDown(custom, { key: ' ' })
-    fireEvent.click(custom)
-    expect(actions.chooseRegistry).toHaveBeenCalledExactlyOnceWith({ kind: 'custom', url: '' })
-    expect(document.activeElement).toBe(field)
-  })
-
-  it('focuses an invalid custom address when submission opens its registry menu', () => {
-    const open = { ...IDLE_INSTALL, open: true, spec: 'dsh-new', registry: { kind: 'custom' as const, url: 'invalid' } }
-    const { actions, set } = renderTab({ install: open })
-    fireEvent.click(screen.getByRole('button', { name: en.installRun }))
-    expect(actions.runInstall).toHaveBeenCalledOnce()
-    set({ install: { ...open, registryOpen: true, registryError: true } })
-    const field = screen.getByRole('textbox', { name: en.registryCustom })
-    expect(document.activeElement).toBe(field)
-    expect(field.getAttribute('aria-invalid')).toBe('true')
-    expect(screen.getByRole('alert').textContent).toBe(en.registryCustomInvalid)
-    fireEvent.keyDown(field, { key: 'Escape' })
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledOnce()
-    expect(actions.closeInstall).not.toHaveBeenCalled()
-  })
-
-  it('offers the registries under the spec, folded by default, and picks or types one', () => {
-    const open = { ...IDLE_INSTALL, open: true, registries: REGISTRIES }
-    const { actions, set } = renderTab({ install: open })
-    // Folded, the toggle names the registry the install asks first, by name alone.
-    const toggle = screen.getByRole('button', { name: `${en.registryToggle} ${en.registryOfficial}` })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByRole('radio')).toBeNull()
-    fireEvent.click(toggle)
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledTimes(1)
-    set({ install: { ...open, registryOpen: true } })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} ${en.registryOfficial}` }).getAttribute('aria-expanded')).toBe('true')
-    const radios = screen.getAllByRole('radio')
-    expect(radios).toHaveLength(3)
-    expect(radios[0]).toHaveProperty('checked', true)
-    // The options carry the host each names; the control does not.
-    expect(radios.map(radio => radio.parentElement?.textContent)).toEqual([OFFICIAL_OPTION, MIRROR_OPTION, en.registryCustom])
-    // The options float from the toggle, so the dialog card itself does not grow.
-    expect(screen.getByRole('dialog').contains(screen.getByRole('group', { name: en.registryLegend }))).toBe(false)
-    // Escape folds the options without reaching the dialog; a pointer outside them folds them too.
-    fireEvent.keyDown(document.body, { key: 'Escape' })
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledTimes(2)
-    expect(actions.closeInstall).not.toHaveBeenCalled()
-    fireEvent.pointerDown(document.body)
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledTimes(3)
-    fireEvent.pointerDown(screen.getByRole('group', { name: en.registryLegend }))
-    expect(actions.toggleRegistryOptions).toHaveBeenCalledTimes(3)
-    fireEvent.click(screen.getByRole('radio', { name: MIRROR_OPTION }))
-    expect(actions.chooseRegistry).toHaveBeenLastCalledWith({ kind: 'offered', registry: MIRROR })
-    set({ install: { ...open, registryOpen: true, registry: { kind: 'offered', registry: MIRROR } } })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} ${en.registryNpmmirror}` })).toBeTruthy()
-    // A typed registry: the radio picks it, the field carries it, and it is asked alone.
-    fireEvent.click(screen.getByRole('radio', { name: new RegExp(en.registryCustom) }))
-    expect(actions.chooseRegistry).toHaveBeenLastCalledWith({ kind: 'custom', url: '' })
-    set({ install: { ...open, registryOpen: true, registry: { kind: 'custom', url: 'npm.corp' }, registryError: true } })
-    const field = screen.getByRole('textbox', { name: en.registryCustom })
-    expect(field).toHaveProperty('value', 'npm.corp')
-    expect(field.getAttribute('aria-invalid')).toBe('true')
-    expect(screen.getByRole('alert').textContent).toBe(en.registryCustomInvalid)
-    fireEvent.change(field, { target: { value: 'https://npm.corp/' } })
-    expect(actions.chooseRegistry).toHaveBeenLastCalledWith({ kind: 'custom', url: 'https://npm.corp/' })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} ${en.registryCustom}` })).toBeTruthy()
-    // Enter in the field installs, once there is a spec.
-    fireEvent.keyDown(field, { key: 'Enter' })
-    expect(actions.runInstall).not.toHaveBeenCalled()
-    set({ install: { ...open, spec: 'dsh-x', registryOpen: true, registry: { kind: 'custom', url: 'https://npm.corp/' } } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: en.registryCustom }), { key: 'Enter' })
-    expect(actions.runInstall).toHaveBeenCalledTimes(1)
-    // A remembered registry that does not parse as a URL reads as written.
-    set({ install: { ...open, registry: { kind: 'offered', registry: 'garbage' } } })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} garbage` })).toBeTruthy()
-    // A registry the Host configured that the dictionary does not know reads by its host, listed first.
-    const corporate = { registry: 'https://npm.corp.example/', fallbackRegistries: [], resolved: OFFICIAL }
-    set({ install: { ...open, registryOpen: true, registries: corporate, registry: { kind: 'offered', registry: 'https://npm.corp.example/' } } })
-    expect(screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['npm.corp.example', OFFICIAL_OPTION, en.registryCustom])
-    // pnpm's own configuration naming another registry reads by that host, never as npm's own.
-    set({ install: { ...open, registryOpen: true, registries: { ...REGISTRIES, resolved: 'https://npm.corp.example/' } } })
-    expect(screen.getByRole('radio', { name: 'npm.corp.example' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: `${en.registryToggle} npm.corp.example` })).toBeTruthy()
-    // One that names the mirror reads by the mirror's name, and the mirror the Host offers is not listed twice.
-    set({ install: { ...open, registryOpen: true, registries: { ...REGISTRIES, resolved: MIRROR } } })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} ${en.registryNpmmirror}` })).toBeTruthy()
-    const mirrorLabels = screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)
-    expect(mirrorLabels).toEqual([MIRROR_OPTION, en.registryCustom])
-    expect(new Set(mirrorLabels).size).toBe(mirrorLabels.length)
-    // A configuration the Host could not read keeps the neutral default name.
-    set({ install: { ...open, registryOpen: true, registries: { ...REGISTRIES, resolved: null } } })
-    expect(screen.getByRole('button', { name: `${en.registryToggle} ${en.registryDefault}` })).toBeTruthy()
-    // Before the Host answers, only pnpm's own is offered, under the neutral name its unread configuration keeps.
-    set({ install: { ...open, registryOpen: true, registries: null } })
-    expect(screen.getAllByRole('radio')).toHaveLength(2)
-    expect(screen.getByRole('radio', { name: UNREAD_OPTION })).toBeTruthy()
-  })
-
-  it('names the registry each attempt asks while installing, badges each run, and says when every registry failed', () => {
-    const subject = { spec: 'dsh-x', status: 'accepted', kind: 'registry', name: 'dsh-x', bundle: true, registry: null } as const
-    const runs = [
-      { jobId: 'j1', command: 'pnpm add dsh-x', cwd: '/p', output: 'ERR\n', exitCode: 1 },
-      { jobId: 'j2', command: `pnpm add dsh-x --registry=${MIRROR}`, cwd: '/p', output: 'Progress\n' },
-    ]
-    const { actions, set } = renderTab({
-      install: {
-        ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'running', subject, runs, detailsOpen: true, attempts: { registries: [null, MIRROR], total: 2 },
-      },
-    })
-    expect(screen.getByRole('status').textContent).toBe(en.installingTitle)
-    expect(screen.getByText(en.installAttempt
-      .replace('{previous}', en.registryDefault).replace('{registry}', en.registryNpmmirror).replace('{index}', '2').replace('{total}', '2'))).toBeTruthy()
-    expect(screen.getByText(en.installAttemptBadge.replace('{index}', '1').replace('{registry}', en.registryDefault))).toBeTruthy()
-    expect(screen.getByText(en.installAttemptBadge.replace('{index}', '2').replace('{registry}', en.registryNpmmirror))).toBeTruthy()
-    // The first attempt says nothing about a registry before it; a single run carries no badge.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'running', subject, runs: [runs[0] as never], detailsOpen: true, attempts: { registries: [null], total: 2 } } })
-    expect(screen.queryByText(en.installAttemptBadge.replace('{index}', '1').replace('{registry}', en.registryDefault))).toBeNull()
-    expect(screen.getByRole('status').parentElement?.textContent).toBe(en.installingTitle)
-    // Every registry failed: the failure names them all, and the registries can be changed from here.
-    set({
-      install: {
-        ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject, runs,
-        attempts: { registries: [null, MIRROR], total: 2 }, failure: { reason: 'ERR', kind: 'network', failedAt: 'registry' },
-      },
-    })
-    expect(screen.getByText(en.installFailureNetworkAll.replace('{registries}', `${en.registryDefault}, ${en.registryNpmmirror}`))).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: en.installChangeRegistry }))
-    expect(actions.changeRegistry).toHaveBeenCalledTimes(1)
-    // One registry that failed reads as the plain network failure; a stale copy on it still offers another registry.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject, attempts: { registries: [null], total: 1 }, failure: { reason: 'ERR', kind: 'network', failedAt: 'registry' } } })
-    expect(screen.getByText(en.installFailureNetwork)).toBeTruthy()
-    expect(screen.getByRole('button', { name: en.installChangeRegistry })).toBeTruthy()
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject, attempts: { registries: [null], total: 1 }, failure: { reason: 'ERR', kind: 'not-found', failedAt: 'registry' } } })
-    expect(screen.getByRole('button', { name: en.installChangeRegistry })).toBeTruthy()
-    // A failure the Host laid at neither offers no other registry.
-    set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'failed', subject, attempts: { registries: [null], total: 1 }, failure: { reason: 'ERR', kind: 'disk-full' } } })
-    expect(screen.queryByRole('button', { name: en.installChangeRegistry })).toBeNull()
   })
 
   it('scrolls to and marks the package an install enabled, then lets the mark go', () => {
@@ -2447,13 +2055,11 @@ it('keeps bundle configuration mounted while its operation is pending', () => {
   expect(panel.textContent).toBe('Configuration')
 })
 
-describe('registry versions and updates', () => {
-  const MIRROR = 'https://registry.npmmirror.com/'
+describe('versions and updates', () => {
   const updatable = (): PackageView => pkg({ update: 'registry', version: '0.16.0', source: 'dsh-better-sidebar@0.16.0' })
   const runtime = '0.8.3'
-  const listed = (versions: PluginVersion[], attempts: RegistryAttempt[] = [{ registry: null }]): VersionCheck => ({
-    phase: 'done', checkedAt: 0,
-    list: { status: 'listed', installed: '0.16.0', registry: attempts.at(-1)?.registry ?? null, attempts, versions, omitted: 0 },
+  const listed = (versions: PluginVersion[]): VersionCheck => ({
+    phase: 'done', checkedAt: 0, list: { status: 'listed', installed: '0.16.0', versions, omitted: 0 },
   })
   const v = (version: string, more: Partial<PluginVersion> = {}): PluginVersion => ({
     version, tags: [], prerelease: false, bundle: true, ...more,
@@ -2473,7 +2079,7 @@ describe('registry versions and updates', () => {
       v('1.3.2', { deprecated: 'use 1.4.0' }),
       v('1.3.1', { bundle: false }),
     ]
-    const check = listed(versions, [{ registry: null, problem: 'network', reason: 'ETIMEDOUT' }, { registry: MIRROR }])
+    const check = listed(versions)
     const { actions, navigation } = renderTab({ packages: [updatable()], versions: { 'dsh-better-sidebar': check } })
     expect(screen.getByText(/^Update to /)).toBeTruthy()
     open(navigation)
@@ -2497,9 +2103,6 @@ describe('registry versions and updates', () => {
     expect(within(row('0.16.0')).getByText(en.versionsInstalledTag)).toBeTruthy()
     fireEvent.click(within(row('1.3.2')).getByRole('button', { name: 'Update to 1.3.2' }))
     expect(actions.openUpdate).toHaveBeenLastCalledWith('dsh-better-sidebar', '1.3.2')
-    // The registry that answered, marked as a fallback after the first one failed.
-    expect(within(section()).getByText(en.registryNpmmirror)).toBeTruthy()
-    expect(within(section()).getByText(en.versionsFallbackTag)).toBeTruthy()
     fireEvent.click(within(section()).getByRole('checkbox', { name: en.versionsShowPrerelease }))
     expect(row('2.1.0-beta.1')).toBeTruthy()
     fireEvent.click(within(section()).getByRole('button', { name: en.versionsRecheck }))
@@ -2521,50 +2124,38 @@ describe('registry versions and updates', () => {
     if (title === en.versionsBlocked) expect(within(section()).getByText(`2.0.0 needs @deepseek-ai/dsh >=0.9.0; this DSH is ${runtime}`)).toBeTruthy()
   })
 
-  it('reports a refused check with the registries asked and a retry', () => {
-    const attempts: RegistryAttempt[] = [
-      { registry: null, problem: 'network', reason: 'pnpm view timed out after 20000ms' },
-      { registry: MIRROR, problem: 'network', reason: 'getaddrinfo ENOTFOUND registry.npmmirror.com' },
-    ]
+  it.each([
+    ['network', en.versionsFailedNetwork],
+    ['not-reviewed', en.versionsFailedNotReviewed],
+    ['not-found', en.versionsFailedNotReviewed],
+    ['not-updatable', en.versionsFailedOther],
+    ['unknown', en.versionsFailedOther],
+  ] as const)('reports a %s refusal by its title, in SoleAPI\'s words, with a retry', (problem, title) => {
     const { actions, navigation } = renderTab({ packages: [updatable()], versions: {
-      'dsh-better-sidebar': { phase: 'done', checkedAt: 0, list: { status: 'refused', problem: 'network', reason: 'down', attempts } },
+      'dsh-better-sidebar': { phase: 'done', checkedAt: 0, list: { status: 'refused', problem, reason: 'socket closed' } },
     } })
     open(navigation)
-    expect(within(section()).getByText(en.versionsFailedNetwork)).toBeTruthy()
-    expect(within(section()).getByText(`${en.registryNpmmirror} ${en.versionsProblemNetwork}`)).toBeTruthy()
+    expect(within(section()).getByText(title)).toBeTruthy()
+    expect(within(section()).getByText('socket closed')).toBeTruthy()
     expect(within(section()).queryByRole('button', { name: en.versionsRecheck })).toBeNull()
-    fireEvent.click(within(section()).getByRole('button', { name: en.versionsDetails }))
-    expect(within(section()).getByText('getaddrinfo ENOTFOUND registry.npmmirror.com')).toBeTruthy()
-    expect(within(section()).getByText(en.versionsPrimaryTag)).toBeTruthy()
     fireEvent.click(within(section()).getByRole('button', { name: en.retry }))
     expect(actions.checkVersions).toHaveBeenCalledWith('dsh-better-sidebar')
   })
 
-  it('reports a check the transport lost by its words, and lists a single registry\'s answer without a fallback mark', () => {
-    const { navigation, set } = renderTab({ packages: [updatable()], versions: {
-      'dsh-better-sidebar': { phase: 'done', checkedAt: 0, list: { status: 'refused', problem: 'unknown', reason: 'socket closed', attempts: [] } },
-    } })
+  it('keeps the list unfolded across a new answer and says how many versions it leaves out', () => {
+    const { navigation, set } = renderTab({ packages: [updatable()], versions: { 'dsh-better-sidebar': listed([v('0.17.0')]) } })
     open(navigation)
-    expect(within(section()).getByText(en.versionsFailedOther)).toBeTruthy()
-    expect(within(section()).getByText('socket closed')).toBeTruthy()
-    expect(within(section()).queryByRole('button', { name: en.versionsDetails })).toBeNull()
-    // A refused list can name a registry that answered before a later lookup failed.
-    set({ versions: { 'dsh-better-sidebar': { phase: 'done', checkedAt: 0, list: { status: 'refused', problem: 'unknown', reason: 'boom', attempts: [{ registry: null }] } } } })
-    fireEvent.click(within(section()).getByRole('button', { name: en.versionsDetails }))
-    expect(within(section()).getByText(en.registryDefault)).toBeTruthy()
-    expect(within(section()).queryByText(en.versionsProblemUnknown)).toBeNull()
+    fireEvent.click(within(section()).getByRole('button', { name: /Update to 0\.17\.0 available/ }))
     set({ versions: { 'dsh-better-sidebar': { ...listed([v('0.17.0')]), list: { ...(listed([v('0.17.0')]) as Extract<VersionCheck, { phase: 'done' }>).list, omitted: 3 } } as VersionCheck } })
     expect(within(section()).queryByText(/^Published/)).toBeNull()
-    // The section stays unfolded across the new answer.
     expect(within(section()).getByRole('button', { name: /Update to 0\.17\.0 available/ }).getAttribute('aria-expanded')).toBe('true')
     expect(within(section()).getByText('3 more versions newer than the installed one are not listed')).toBeTruthy()
-    expect(within(section()).queryByText(en.versionsFallbackTag)).toBeNull()
     expect(within(section()).queryByRole('checkbox')).toBeNull()
   })
 
   it.each([
     ['linked', pkg({ source: 'link:/dev/dsh-better-sidebar' })],
-    ['Git', pkg({ update: 'git', version: '0.16.0', source: 'git+https://git.example/o/plugins.git#aaaaaaa' })],
+    ['Git', pkg({ version: '0.16.0', source: 'git+https://git.example/o/plugins.git#aaaaaaa' })],
   ])('shows no Versions section for a %s package', (_name, linked) => {
     const { actions, navigation } = renderTab({ packages: [linked] })
     open(navigation)
@@ -2573,30 +2164,21 @@ describe('registry versions and updates', () => {
   })
 
   const base: UpdateState = {
-    packageName: 'dsh-better-sidebar', from: '1.3.0', to: '1.4.0', source: { kind: 'registry', registry: MIRROR }, phase: 'confirm', steps: [], result: null, outputOpen: false,
+    packageName: 'dsh-better-sidebar', from: '1.3.0', to: '1.4.0', phase: 'confirm', steps: [], result: null, outputOpen: false,
   }
   const change = (application: ChangeResult['application'], more: Partial<ChangeResult> = {}): ChangeResult => ({
     changed: true, application, stage: 'install', target: 'dsh-better-sidebar', ...more,
   })
   const dialog = (): HTMLElement => screen.getByRole('dialog')
 
-  it('confirms an update with its versions and registry, and runs it', () => {
+  it('confirms an update with its versions, and runs it', () => {
     const { actions } = renderTab({ packages: [updatable()], update: base })
     expect(within(dialog()).getByText('1.3.0')).toBeTruthy()
-    expect(within(dialog()).getByText(en.registryNpmmirror)).toBeTruthy()
     expect(within(dialog()).getByText(en.updateDescription.replaceAll('{from}', '1.3.0').replace('{to}', '1.4.0'))).toBeTruthy()
     fireEvent.click(within(dialog()).getByRole('button', { name: en.update }))
     expect(actions.runUpdate).toHaveBeenCalledOnce()
     fireEvent.click(within(dialog()).getByRole('button', { name: en.cancel }))
     expect(actions.closeUpdate).toHaveBeenCalledOnce()
-  })
-
-  it('names a Git update\'s repository as the place it installs from', () => {
-    const source = { kind: 'git', spec: 'git+https://git.example/o/plugins.git#bbbbbbb&path:/packages/sidebar' } as const
-    const { set } = renderTab({ packages: [updatable()], update: { ...base, source } })
-    expect(within(dialog()).getByText('git.example/o/plugins')).toBeTruthy()
-    set({ update: { ...base, source, phase: 'running', steps: ['checking', 'removing', 'installing'] } })
-    expect(within(dialog()).getByText('Install 1.4.0 from git.example/o/plugins')).toBeTruthy()
   })
 
   it('names a package that left the list by its package name', () => {
@@ -2614,19 +2196,19 @@ describe('registry versions and updates', () => {
   })
 
   it.each([
-    ['applied', { step: 'install', result: change('applied') }, 'Updated to 1.4.0', [['done', 'Check 1.4.0'], ['done', `Install 1.4.0 from ${en.registryNpmmirror}`]]],
-    ['restart', { step: 'install', result: change('restart-required', { restartReason: 'host-module' }) }, '1.4.0 installed; it takes effect after a restart', [['done', 'Check 1.4.0'], ['done', `Install 1.4.0 from ${en.registryNpmmirror}`]]],
+    ['applied', { step: 'install', result: change('applied') }, 'Updated to 1.4.0', [['done', 'Check 1.4.0'], ['done', 'Install 1.4.0']]],
+    ['restart', { step: 'install', result: change('restart-required', { restartReason: 'host-module' }) }, '1.4.0 installed; it takes effect after a restart', [['done', 'Check 1.4.0'], ['done', 'Install 1.4.0']]],
     ['refused', { step: 'check', result: change('failed', { error: { code: 'incompatible-version' } }) }, 'Cannot update to 1.4.0', [['failed', 'Check 1.4.0']]],
     ['removal failure', { step: 'remove', result: change('failed', { stage: 'remove', error: { code: 'operation-error', diagnostic: 'EBUSY' } }) }, 'Could not remove 1.3.0', [['done', 'Check 1.4.0'], ['failed', 'Stop and remove 1.3.0']]],
     ['restored', {
       step: 'install', result: change('failed', { packageResult: { exitCode: 1, output: '\nERR_PNPM_FETCH_404 Not Found', truncated: false, logPath: '/l', kind: 'not-found' } }),
       restore: change('applied'),
-    }, 'Update failed; restored 1.3.0', [['done', 'Check 1.4.0'], ['failed', `Install 1.4.0 from ${en.registryNpmmirror}`], ['done', 'Install 1.3.0 again']]],
+    }, 'Update failed; restored 1.3.0', [['done', 'Check 1.4.0'], ['failed', 'Install 1.4.0'], ['done', 'Install 1.3.0 again']]],
     ['kept', { step: 'install', result: change('failed', {
       error: { code: 'operation-error', diagnostic: 'ETARGET' }, packageResult: { exitCode: 1, output: 'ETARGET', truncated: false, logPath: '/l' },
-    }) }, 'Could not update to 1.4.0', [['done', 'Check 1.4.0'], ['failed', `Install 1.4.0 from ${en.registryNpmmirror}`]]],
+    }) }, 'Could not update to 1.4.0', [['done', 'Check 1.4.0'], ['failed', 'Install 1.4.0']]],
     ['broken', { step: 'install', result: change('cancelled'), restore: change('failed', { packageResult: { exitCode: 1, output: 'gone', truncated: false, logPath: '/l' } }) },
-      en.updateBroken, [['done', 'Check 1.4.0'], ['failed', `Install 1.4.0 from ${en.registryNpmmirror}`], ['failed', 'Install 1.3.0 again']]],
+      en.updateBroken, [['done', 'Check 1.4.0'], ['failed', 'Install 1.4.0'], ['failed', 'Install 1.3.0 again']]],
   ] as const)('reports a %s outcome with the steps its answer implies', (_name, answer, title, steps) => {
     const result = { from: '1.3.0', to: '1.4.0', ...answer } as PluginUpdateResult
     const { actions } = renderTab({ packages: [updatable()], update: { ...base, phase: 'done', result } })

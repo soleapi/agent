@@ -800,7 +800,6 @@
   gap: 12px;
 }
 
-.sourceList,
 .versions {
   display: flex;
   flex-direction: column;
@@ -809,40 +808,12 @@
   list-style: none;
 }
 
-.sourceRow,
 .versionRow {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 0;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-
-.sourceError {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-state-error-primary);
-  overflow-wrap: anywhere;
-}
-
-.sourceForm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.sourceField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-}
-
-.sourceActions {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .confirmHead {

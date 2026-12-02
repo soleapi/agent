@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { Context } from '@deepseek-ai/cordis'
@@ -10,6 +10,7 @@ import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import z from '@deepseek-ai/schemastery'
 import semver from 'semver'
+import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { TypertRemoteService, Remote, RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { detailImageResponse, NPM_FILE_SOURCES } from '@deepseek-ai/dsh-plugin-detail'
 import type { NpmFileSource } from '@deepseek-ai/dsh-plugin-detail/types'
@@ -28,31 +29,31 @@ import {
 import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
 import type {} from '@deepseek-ai/dsh-hmr'
 import type { ProfileContext, ProfileManifest } from '@deepseek-ai/dsh-app-boot'
-import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage } from './operations.ts'
+import { bundleManifest, runProfilePnpm, saveManifest } from './operations.ts'
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
-import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
-import { attributeFailure, normalizeRegistry, NPMMIRROR_REGISTRY, registryPlan } from './registry.ts'
+import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, type ParsedInstallSpec } from './install-spec.ts'
+import { pluginRegistry } from './registry.ts'
+import { installArguments, resolveInstallTarget, type InstallTargetRefusal } from './install-target.ts'
+import { readReviewedPackage } from './reviewed.ts'
 import { flatten, writePluginEnabled } from './patch.ts'
 import { incompatiblePlugin, ManagementFailure } from './failure.ts'
 import { PluginManagerError, readProfileState } from './error.ts'
 import { approveBuilds, recordPendingBuilds } from './build-approval.ts'
-import { checkGitConnection, checkGithubConnection, type GithubConnectionFailure } from './github-connection.ts'
-import { chooseGitTransport, sshGitSpec } from './git-transport.ts'
-import { newerVersions, VERSION_FIELDS, VERSION_LIST_FIELDS, versionFacts } from './versions.ts'
+import { newerVersions, versionFacts } from './versions.ts'
 import type {
-  BundleDetail, BundleInfo, BundleRowInfo, ChangeResult, InspectOptions, InstallBundleOptions, ListVersionsOptions, ManagementError,
+  BundleDetail, BundleInfo, BundleRowInfo, ChangeResult, InstallBundleOptions, ManagementError,
   PackageResult, PluginChange, PluginEntryId, PluginInfo, PluginInstallCancellation, PluginInstallProgress, PluginInstallRequestId,
-  PluginRegistries, PluginSpecInspection, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, Registry,
-  RegistryAttempt, UpdateBundleOptions,
+  PluginSpecInspection, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, UpdateBundleOptions,
   PluginOperation, PluginOperationId,
 } from './types.ts'
 export type * from './types.ts'
 export { classifyInstallFailure, type InstallFailureFacts } from './install-failure.ts'
 export { PluginManagerError, type PluginManagerErrorCode } from './error.ts'
 export { InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
+export { resolveInstallTarget, installArguments, type InstallTarget, type InstallTargetRefusal } from './install-target.ts'
 
-/** The pnpm executable, registries, and limits for diagnostics, lookups and connection checks. */
+/** The pnpm executable and limits for diagnostics and plugin registry requests. Plugins install only from SoleAPI's plugin registry. */
 export interface Config {
   /** The pnpm executable name or path; resolved through `PATH` like the `sole plugin` command. */
   pnpmCommand?: string
@@ -60,26 +61,12 @@ export interface Config {
   outputBytes?: number
   /** Maximum time to wait for another process's profile package operation. */
   lockWaitMs?: number
-  /** Bound on one registry lookup an inspection runs, in milliseconds. */
+  /** Bound on one plugin registry request: an inspection, a version listing, or the check before an installation, in milliseconds. */
   inspectTimeoutMs?: number
-  /** Maximum duration of the GitHub repository connection check before installation, in milliseconds. */
-  githubConnectionTimeoutMs?: number
-  /** Maximum duration of each HTTP(S) and SSH access probe of a self-hosted Git repository before installation, in milliseconds. */
-  gitTransportTimeoutMs?: number
   /** Maximum time one captured package run may print nothing before the manager terminates it, in milliseconds. */
   idleTimeoutMs?: number
-  /** The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's own configuration names. */
-  registry?: string
-  /**
-   * Registries asked in turn, as http(s) URLs, while the one before is unreachable or holds no copy of the package.
-   * A registry outside this set and `registry` is asked alone, and so is the one pnpm's own configuration names
-   * unless that is npm's own registry or one of these.
-   */
-  fallbackRegistries?: string[]
   /** How many of the newest versions above the installed one a version listing reads and returns. */
   versionListLimit?: number
-  /** How many single-version registry lookups a version listing runs at once. */
-  versionLookupConcurrency?: number
   /** Largest bundle detail document, and largest locale file read for one, in bytes. */
   detailMaxBytes?: number
   /** Largest image served beside a bundle detail document, in bytes. */
@@ -93,17 +80,8 @@ export interface Config {
 /** The Fetch route serving images beside bundle detail documents. */
 const DETAIL_FILE_PATH = '/api/plugin-manager/detail-file'
 
-/** An http(s) URL, as pnpm's `--registry` takes it. */
-const REGISTRY_URL = /^https?:\/\/\S+$/
-
 /** The profile files an installation writes and a failed or cancelled one restores. */
 const RESTORED_FILES = ['package.json', 'pnpm-lock.yaml'] as const
-
-/** The manifest fields an inspection reads for a registry spec. */
-const INSPECT_FIELDS = ['name', 'version', 'description', 'dsh'] as const
-
-/** pnpm's colour escapes, which a JSON answer may be wrapped in. */
-const ANSI_SEQUENCE = /\x1b\[[0-9;]*m/g
 
 /** Preserve the exact observed diagnostic, including non-Error failures. */
 function messageOf(error: unknown): string { return error instanceof Error ? error.message : String(error) }
@@ -132,57 +110,39 @@ interface InstallControl {
   result: Promise<ChangeResult | null>
 }
 
-/** A manifest field that is a string, when the manifest carries one. */
-function stringField(manifest: object, field: string): string | undefined {
-  const value = (manifest as Record<string, unknown>)[field]
-  return typeof value === 'string' ? value : undefined
-}
-
 /** The fields of the sole installation's own manifest the manager reads. */
 interface InstallationManifest {
   dependencies?: Record<string, string>
-}
-
-/** What a package manifest says about the package: identity, one-liner, and whether it is a bundle. */
-function inspectionOf(kind: 'registry' | 'path', manifest: object, registry: Registry): Extract<PluginSpecInspection, { status: 'accepted' }> {
-  const dsh = (manifest as { dsh?: unknown }).dsh
-  const declared = typeof dsh === 'object' && dsh !== null ? dsh as { bundle?: unknown } : undefined
-  const bundle = declared !== undefined && typeof declared.bundle === 'object' && declared.bundle !== null
-  const name = stringField(manifest, 'name')
-  const version = stringField(manifest, 'version')
-  const description = stringField(manifest, 'description')
-  return {
-    status: 'accepted', kind, bundle, registry,
-    ...name === undefined ? {} : { name },
-    ...version === undefined ? {} : { version },
-    ...description === undefined || description === '' ? {} : { description },
-  }
 }
 
 function refused(problem: Extract<PluginSpecInspection, { status: 'refused' }>['problem'], reason: string): PluginSpecInspection {
   return { status: 'refused', problem, reason }
 }
 
-/**
- * An installed bundle an update can replace and its installed version: a registry copy with its parsed registry spec,
- * or a Git copy with the saved spec that installs it again and the repository directory it pins.
- */
-type UpdateTarget<B> =
-  | { kind: 'registry'; bundle: B; installed: string; parsed: Extract<ParsedInstallSpec, { kind: 'registry' }> }
-  | { kind: 'git'; bundle: B; installed: string; source: string; origin: string }
+/** The management refusal for an installation request nothing can install: SoleAPI's answer, or the request's form. */
+function targetFailure(refusal: InstallTargetRefusal): Error {
+  switch (refusal.problem) {
+    case 'invalid-spec': return new ManagementFailure('invalid-spec')
+    case 'not-reviewed':
+    case 'not-found': return new ManagementFailure('not-reviewed')
+    case 'network':
+    case 'unknown': return new Error(refusal.reason)
+    /* v8 ignore next -- InstallTargetRefusal['problem'] is a closed union */
+    default: return assertNever(refusal.problem)
+  }
+}
 
-/** What an update installs: the target spec, the registry asked first when one is named, and whether the save is exact. */
-interface UpdatePlan {
-  spec: string
-  registry: Registry | undefined
-  saveExact: boolean
+/** An installed bundle an update can replace, with its installed version. */
+interface UpdateTarget<B> {
+  readonly bundle: B
+  readonly installed: string
 }
 
 /**
  * Why an update cannot replace a listed bundle, or what it replaces.
  * @param bundle The listed bundle, or undefined for a name the inventory does not list.
  * @param name The package name, for the refusal.
- * @returns The bundle, its installed version, and how it was installed; or the refusal's diagnostic.
+ * @returns The bundle and its installed version; or the refusal's diagnostic.
  */
 function updateRefusal<B extends Pick<BundleInfo, 'name' | 'installed' | 'availability' | 'official' | 'version' | 'source' | 'readOnlyReason'>>(
   bundle: B | undefined, name: string,
@@ -194,56 +154,12 @@ function updateRefusal<B extends Pick<BundleInfo, 'name' | 'installed' | 'availa
   if (bundle.readOnlyReason !== undefined) return `${bundle.name} carries plugin management and cannot be removed`
   const installed = bundle.version
   if (installed === undefined || semver.valid(installed) === null) return `${bundle.name} declares no semver version`
-  // Only a pinned commit reinstalls the removed version when its replacement fails.
-  const origin = pinnedGitOrigin(bundle.source)
-  if (origin !== undefined) return { kind: 'git', bundle, installed, source: bundle.source, origin }
   const parsed = parsedForRegistry(bundle.source)
   // A protocol in the saved range, such as an `npm:` alias, names another package than the dependency.
   if (parsed.kind !== 'registry' || parsed.name !== bundle.name || parsed.range?.includes(':') === true) {
-    return `${bundle.name} is installed neither from a registry under its own name nor from a Git commit`
+    return `${bundle.name} is not installed from a registry under its own name`
   }
-  return { kind: 'registry', bundle, installed, parsed }
-}
-
-/** What asking planned registries in turn answered: the parsed output and the registry that gave it, or the last refusal. */
-type RegistryAnswer =
-  | { status: 'answered'; answer: unknown; registry: Registry; attempts: RegistryAttempt[] }
-  | { status: 'refused'; problem: NonNullable<RegistryAttempt['problem']>; reason: string; attempts: RegistryAttempt[] }
-
-/**
- * Map items with at most `limit` calls in flight, stopping new calls once one answers `stop`.
- * @param items - the items, in order.
- * @param limit - the most calls in flight.
- * @param map - the call for one item.
- * @param stop - whether an answer ends the remaining calls.
- * @returns the answers of the calls that ran, in item order; items after a stop stay absent.
- */
-async function mapConcurrent<T, R>(
-  items: readonly T[], limit: number, map: (item: T) => Promise<R>, stop: (answer: R) => boolean,
-): Promise<(R | undefined)[]> {
-  const answers: (R | undefined)[] = items.map(() => undefined)
-  let next = 0
-  let stopped = false
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (!stopped && next < items.length) {
-      const index = next++
-      const answer = await map(items[index] as T)
-      answers[index] = answer
-      if (stop(answer)) stopped = true
-    }
-  }))
-  return answers
-}
-
-/** The refusal `pnpm view --json` prints on stdout, `{ error: { code, message } }`, as one log line; empty for anything else. */
-function printedError(printed: string): string {
-  let parsed: unknown
-  try { parsed = JSON.parse(printed || 'null') }
-  catch { return '' /* not JSON: nothing pnpm printed as a refusal */ }
-  const error = typeof parsed === 'object' && parsed !== null ? (parsed as { error?: unknown }).error : undefined
-  if (typeof error !== 'object' || error === null) return ''
-  const { code, message } = error as { code?: unknown; message?: unknown }
-  return [code, message].filter((part): part is string => typeof part === 'string').join('  ')
+  return { bundle, installed }
 }
 
 /** What applying the saved profile reports into a change result. */
@@ -252,23 +168,6 @@ type Reload = Pick<ChangeResult, 'warnings' | 'restartReason'>
 /** The bundles a profile manifest selects. */
 function bundleSelection(manifest: ProfileManifest): readonly string[] {
   return manifest.dsh?.profile?.bundles ?? []
-}
-
-/**
- * The package an installation spec names before pnpm runs: a registry name, a local directory's manifest name, or the
- * dependency saved with this git or tarball spec or the SSH form of its Git URL, compared as the plugin list shows saved specs.
- * @param spec The installation spec.
- * @param dependencies The profile's saved dependencies.
- * @param profileDir The profile directory saved local paths are relative to.
- * @returns The package name, or `undefined` when only the installation tells it.
- */
-function specPackageName(spec: string, dependencies: Readonly<Record<string, string>>, profileDir: string): string | undefined {
-  const parsed = parsedForRegistry(spec)
-  if (parsed.kind === 'registry') return parsed.name
-  if (parsed.kind === 'path') return packageName(parsed.path)
-  const alternative = parsed.kind === 'tarball' && parsed.path !== undefined ? `file:${parsed.path}` : sshGitSpec(parsed)
-  const specs = alternative === undefined ? [spec] : [spec, alternative]
-  return Object.entries(dependencies).find(([dependency, saved]) => specs.includes(dependencySpec(dependency, saved, profileDir)))?.[0]
 }
 
 /** The package name a local directory declares, or `undefined` without a readable manifest. */
@@ -281,7 +180,7 @@ function packageName(dir: string): string | undefined {
   }
 }
 
-/** The spec's form, for deciding whether a failed attempt was the registry's; a form the parser refuses has no host of its own. */
+/** The spec's form; a form the parser refuses reads as a registry name that matches nothing installed. */
 function parsedForRegistry(spec: string): ParsedInstallSpec {
   try {
     return parseInstallSpec(spec)
@@ -329,13 +228,8 @@ export class PluginManager extends TypertRemoteService {
     outputBytes: z.number().step(1).min(1).default(16384),
     lockWaitMs: z.number().step(1).min(0).default(120000),
     inspectTimeoutMs: z.number().step(1).min(1000).default(20000),
-    githubConnectionTimeoutMs: z.number().step(1).min(1000).default(5000),
-    gitTransportTimeoutMs: z.number().step(1).min(1000).default(5000),
     idleTimeoutMs: z.number().step(1).min(1000).default(600000),
-    registry: z.string().pattern(REGISTRY_URL),
-    fallbackRegistries: z.array(z.string().pattern(REGISTRY_URL)).default([NPMMIRROR_REGISTRY]),
     versionListLimit: z.number().step(1).min(1).default(20),
-    versionLookupConcurrency: z.number().step(1).min(1).default(4),
     detailMaxBytes: z.natural().min(1).default(1024 * 1024),
     detailImageMaxBytes: z.natural().min(1).default(5 * 1024 * 1024),
     detailFetchTimeoutMs: z.natural().min(1).max(MAX_TIMER_DELAY_MS).default(15000),
@@ -343,24 +237,17 @@ export class PluginManager extends TypertRemoteService {
   })
   /** Management bundles remain protected if their files become unreadable. */
   private readonly managementBundles = new Set<string>()
-  /**
-   * The registry each package was last installed from by this manager in this process. pnpm verifies lockfile tarball
-   * URLs against its default registry unless they belong to a named registry, so a later removal names it again.
-   */
-  private readonly installedFrom = new Map<string, Registry>()
   private readonly ownerEntryId: string | undefined
   private readonly packageOperations = new Set<Promise<unknown>>()
   private readonly profile: ProfileContext
   private readonly outputBytes: number
   private readonly lockWaitMs: number
   private readonly inspectTimeoutMs: number
-  private readonly githubConnectionTimeoutMs: number
-  private readonly gitTransportTimeoutMs: number
   private readonly idleTimeoutMs: number
   private readonly pnpmCommand: string
   private readonly versionListLimit: number
-  private readonly versionLookupConcurrency: number
-  private readonly configuredRegistries: Omit<PluginRegistries, 'resolved'>
+  /** SoleAPI's plugin registry, the only one installations, listings, and removals use. */
+  private readonly registry: string
   private readonly ownerContext: Context
   private readonly abort = new AbortController()
   /** Installations by request id, from their call until it settles. */
@@ -376,16 +263,10 @@ export class PluginManager extends TypertRemoteService {
     this.outputBytes = (config as Required<Config>).outputBytes
     this.lockWaitMs = (config as Required<Config>).lockWaitMs
     this.inspectTimeoutMs = (config as Required<Config>).inspectTimeoutMs
-    this.githubConnectionTimeoutMs = (config as Required<Config>).githubConnectionTimeoutMs
-    this.gitTransportTimeoutMs = (config as Required<Config>).gitTransportTimeoutMs
     this.idleTimeoutMs = (config as Required<Config>).idleTimeoutMs
     this.pnpmCommand = (config as Required<Config>).pnpmCommand
     this.versionListLimit = (config as Required<Config>).versionListLimit
-    this.versionLookupConcurrency = (config as Required<Config>).versionLookupConcurrency
-    this.configuredRegistries = {
-      registry: config.registry === undefined ? null : normalizeRegistry(config.registry),
-      fallbackRegistries: (config as Required<Config>).fallbackRegistries.map(normalizeRegistry),
-    }
+    this.registry = pluginRegistry(process.env.DSH_SOLEAPI_ORIGIN)
     const required = config as Required<Config>
     this.detail = {
       profile: this.profile, maxDocumentBytes: required.detailMaxBytes, maxImageBytes: required.detailImageMaxBytes,
@@ -506,7 +387,7 @@ export class PluginManager extends TypertRemoteService {
   listBundles(): Promise<BundleInfo[]> {
     return Promise.resolve(this.readBundles().map((bundle) => {
       const target = updateRefusal(bundle, bundle.name)
-      return typeof target === 'string' ? bundle : { ...bundle, update: target.kind }
+      return typeof target === 'string' ? bundle : { ...bundle, update: 'registry' as const }
     }))
   }
 
@@ -605,141 +486,70 @@ export class PluginManager extends TypertRemoteService {
     return bundles
   }
 
-  /** Read the registries this manager asks: the configured first one, its fallbacks in order, and what pnpm's own configuration names.
-   * @returns The registries in pnpm's comparison form; null is the one pnpm's own configuration names, `resolved` as pnpm reads it now.
+  /** Read what a spec names before installing it: an Official bundle the installation offers, or a plugin SoleAPI reviewed.
+   * @param spec A package name, optionally followed by `@` and a version, tag, or range.
+   * @param signal Ends the registry request early.
+   * @returns The exact version an installation of the spec installs, or why nothing would install.
    */
   @Remote
-  async registries(): Promise<PluginRegistries> {
-    return {
-      ...this.configuredRegistries, fallbackRegistries: [...this.configuredRegistries.fallbackRegistries],
-      resolved: await readProfileRegistry(this.profile.dir, {
-        ...this.profile.packageManager ?? { command: this.pnpmCommand }, timeoutMs: this.inspectTimeoutMs,
-      }),
-    }
-  }
-
-  /** Read what a spec names before installing it.
-   * @param spec One package spec: a registry name, an absolute path, a git address, or a tarball.
-   * @param options The registry asked first.
-   * @param signal Ends a registry lookup early.
-   * @returns The package the spec names, or why it is refused.
-   */
-  @Remote
-  async inspect(spec: string, options?: InspectOptions, signal?: AbortSignal): Promise<PluginSpecInspection> {
-    let parsed
-    try {
-      parsed = parseInstallSpec(spec)
-    } catch (error) {
-      /* v8 ignore next 2 -- parseInstallSpec throws nothing but its own refusal */
-      if (!(error instanceof InvalidInstallSpecError)) throw error
-      return refused('invalid-spec', error.reason)
-    }
+  async inspect(spec: string, signal?: AbortSignal): Promise<PluginSpecInspection> {
+    const resolved = await this.resolveTarget(spec, signal)
+    if ('refused' in resolved) return refused(resolved.refused.problem, resolved.refused.reason)
+    const { name, version, packument } = resolved.target
     const manifest = readProfileManifest('sole', this.profile.dir)
     const installation = JSON.parse(readFileSync(this.profile.installAnchor, 'utf8')) as InstallationManifest
-    const known = new Set([
+    const known = [
       ...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {}), ...Object.keys(installation.dependencies ?? {}),
-    ])
-    const plan = registryPlan(options?.registry, await this.registries())
-    const registry = plan[0] as Registry
-    switch (parsed.kind) {
-      case 'git': return { status: 'accepted', kind: 'git', bundle: null, registry, host: parsed.host }
-      case 'tarball':
-        if (parsed.path !== undefined && !existsSync(parsed.path)) return refused('not-a-package', 'the tarball does not exist')
-        return { status: 'accepted', kind: 'tarball', bundle: null, registry, ...parsed.host === undefined ? {} : { host: parsed.host } }
-      case 'path': {
-        if (!existsSync(parsed.path)) return refused('not-a-package', 'the path does not exist')
-        let read: object
-        try {
-          read = JSON.parse(await readFile(join(parsed.path, 'package.json'), 'utf8')) as object
-        } catch (error) {
-          return refused('not-a-package', `no readable package.json at the path: ${messageOf(error)}`)
-        }
-        const inspection = inspectionOf('path', read, registry)
-        if (inspection.name === undefined) return refused('not-a-package', 'the package.json names no package')
-        if (known.has(inspection.name)) return refused('already-installed', `${inspection.name} is already installed`)
-        if (!inspection.bundle) return refused('not-a-bundle', `${inspection.name} declares no dsh.bundle`)
-        return inspection
-      }
-      case 'registry': {
-        if (known.has(parsed.name)) return refused('already-installed', `${parsed.name} is already installed`)
-        const asked = await this.askRegistries(spec.trim(), INSPECT_FIELDS, plan, parsed, signal)
-        const registries = asked.attempts.map(attempt => attempt.registry)
-        if (asked.status === 'refused') return { status: 'refused', problem: asked.problem, reason: asked.reason, registries }
-        // pnpm prints a range's highest match as one object; npm's array of every match is read by its last entry.
-        const latest: unknown = Array.isArray(asked.answer) ? asked.answer.at(-1) : asked.answer
-        if (typeof latest !== 'object' || latest === null) return { status: 'refused', problem: 'unknown', reason: 'pnpm view answered no package', registries }
-        const inspection = inspectionOf('registry', latest, asked.registry)
-        const named = inspection.name === undefined ? { ...inspection, name: parsed.name } : inspection
-        if (!named.bundle) return { status: 'refused', problem: 'not-a-bundle', reason: `${named.name} declares no dsh.bundle`, registries }
-        return named
-      }
-    }
+    ]
+    if (known.includes(name)) return refused('already-installed', `${name} is already installed`)
+    const published = packument?.versions[version]
+    if (published !== undefined && !versionFacts(published, name, version).bundle) return refused('not-a-bundle', `${name} declares no dsh.bundle`)
+    const description = published?.description
+    return { status: 'accepted', name, version, ...typeof description === 'string' && description !== '' ? { description } : {} }
   }
 
-  /** Read the published versions newer than an installed registry package's version, from the first registry that answers.
-   * Official bundles follow the DSH version and are not listed.
+  /** Read the versions SoleAPI offers newer than an installed plugin's version. Official bundles follow the DSH version and are not listed.
    * @param name Installed profile dependency name.
-   * @param options The registry asked first; absent, the one the package was installed from in this process, else the configured one.
-   * @param signal Ends the lookups early.
+   * @param signal Ends the registry request early.
    * @returns At most `versionListLimit` newer versions, newest first, with their tags, deprecation, bundle declaration,
-   * and DSH compatibility, and the registry that answered; or why no list could be read, with every registry asked.
+   * and DSH compatibility; or why no list could be read.
    */
   @Remote
-  async listVersions(name: string, options?: ListVersionsOptions, signal?: AbortSignal): Promise<PluginVersionList> {
+  async listVersions(name: string, signal?: AbortSignal): Promise<PluginVersionList> {
     const target = updateRefusal((await this.listBundles()).find(bundle => bundle.name === name), name)
-    if (typeof target === 'string') return { status: 'refused', problem: 'not-updatable', reason: target, attempts: [] }
-    if (target.kind === 'git') return { status: 'refused', problem: 'not-updatable', reason: `${name} is installed from Git, which lists no versions`, attempts: [] }
-    const plan = registryPlan(this.registryFor(name, options?.registry), await this.registries())
-    const listing = await this.askRegistries(name, VERSION_LIST_FIELDS, plan, target.parsed, signal)
-    if (listing.status === 'refused') return listing
-    let newer
-    try { newer = newerVersions(listing.answer, target.installed) }
-    catch (error) { return { status: 'refused', problem: 'unknown', reason: messageOf(error), attempts: listing.attempts } }
+    if (typeof target === 'string') return { status: 'refused', problem: 'not-updatable', reason: target }
+    const answer = await readReviewedPackage(this.registry, name, {
+      timeoutMs: this.inspectTimeoutMs, ...signal === undefined ? {} : { signal },
+    })
+    if (answer.status === 'refused') return { status: 'refused', problem: answer.problem, reason: answer.reason }
+    const { packument } = answer
+    const newer = newerVersions({ versions: Object.keys(packument.versions), time: packument.time, 'dist-tags': packument['dist-tags'] }, target.installed)
     const listed = newer.slice(0, this.versionListLimit)
     const exemptions = readProfileVersionExemptions(this.profile.dir)
-    const looked = await mapConcurrent(listed, this.versionLookupConcurrency, async (published) => {
-      const spec = `${name}@${published.version}`
-      const answer = await this.askRegistries(spec, VERSION_FIELDS, [listing.registry], { kind: 'registry', spec, name }, signal)
-      if (answer.status === 'refused') return answer
-      const facts = versionFacts(answer.answer, name, published.version)
+    const versions: PluginVersion[] = []
+    for (const published of listed) {
+      const facts = versionFacts(packument.versions[published.version], name, published.version)
       let compatibility
       try { compatibility = evaluatePluginCompatibility(facts.manifest, exemptions) }
-      catch (error) { return { status: 'refused' as const, problem: 'unknown' as const, reason: messageOf(error), attempts: answer.attempts } }
-      const version: PluginVersion = {
+      catch (error) { return { status: 'refused', problem: 'unknown', reason: messageOf(error) } }
+      versions.push({
         ...published, bundle: facts.bundle, ...facts.deprecated === undefined ? {} : { deprecated: facts.deprecated },
         ...compatibility === undefined || compatibility.exempted ? {} : { incompatible: incompatiblePlugin(compatibility) },
-      }
-      return { status: 'read' as const, version }
-    }, answer => answer.status === 'refused')
-    const versions: PluginVersion[] = []
-    for (const answer of looked) {
-      /* v8 ignore next -- a lookup stops the rest only by refusing, which returns below */
-      if (answer === undefined) continue
-      if (answer.status === 'refused') return { ...answer, attempts: [...listing.attempts.slice(0, -1), ...answer.attempts] }
-      versions.push(answer.version)
+      })
     }
-    return {
-      status: 'listed', installed: target.installed, registry: listing.registry, attempts: listing.attempts,
-      versions, omitted: newer.length - listed.length,
-    }
+    return { status: 'listed', installed: target.installed, versions, omitted: newer.length - listed.length }
   }
 
   /**
-   * Replace an installed bundle with a newer version. A registry copy updates to `name@version`, checked on the registry
-   * first: it must exist, declare a bundle, and accept the running DSH version, or nothing changes. A Git copy updates
-   * to the Git spec `options.spec` names, which must pin a full commit of the repository directory the copy came from;
-   * with HMR, a network failure or timeout reaching its repository stops the update before anything changes. pnpm reads
-   * a Git package only while installing it, so its bundle and compatibility are checked then. Either target
-   * installation is undone, profile files and modules included, before its bundle loads unless it installs `name` at
-   * `version`. With HMR the installed version is removed, so its plugins stop, and the target is installed with the same
-   * selection; when that installation fails or is cancelled, the removed version is installed again: a registry copy
-   * from the registry it came from, a Git copy from its saved spec. Without HMR the target is installed over the running
-   * version and the result reports the restart.
+   * Replace an installed plugin with a newer version SoleAPI offers. The target is checked first: SoleAPI must offer it,
+   * it must declare a bundle and accept the running DSH version, or nothing changes. The target installation is undone,
+   * profile files and modules included, before its bundle loads unless it installs `name` at `version`. With HMR the
+   * installed version is removed, so its plugins stop, and the target is installed with the same selection; when that
+   * installation fails or is cancelled, the removed version is installed again from SoleAPI, which fails when SoleAPI
+   * no longer offers it. Without HMR the target is installed over the running version and the result reports the restart.
    * @param name Installed profile dependency name.
    * @param version Exact version newer than the installed one.
-   * @param options The registry asked first, as for `listVersions`; the Git spec of `version`, required for and accepted
-   * only by a bundle `listBundles` lists with `update: 'git'`; and the request id naming the progress and the target
-   * installation's logs and cancellation.
+   * @param options The request id naming the progress and the target installation's logs and cancellation.
    * @returns The versions, the last step that ran with its result, and the reinstallation when one ran.
    */
   @Remote
@@ -756,40 +566,23 @@ export class PluginManager extends TypertRemoteService {
       result: { changed: false, application: 'failed', stage: 'install', target: name, error },
     })
     if (typeof target === 'string') return refusedBefore({ code: 'invalid-spec', diagnostic: target })
-    const { bundle } = target
     if (semver.valid(version) === null || !semver.gt(version, from)) {
       return refusedBefore({ code: 'invalid-spec', diagnostic: `${version} is not a version newer than the installed ${from}` })
     }
-    const planned = target.kind === 'git'
-      ? this.planGitUpdate(name, target.origin, options)
-      : await this.checkRegistryUpdate(name, version, options)
-    if ('code' in planned) return refusedBefore(planned)
-    const { spec, registry, saveExact } = planned
-    const { enabled } = bundle
+    const checked = await this.checkUpdate(name, version)
+    if (checked !== undefined) return refusedBefore(checked)
+    const { enabled } = target.bundle
     // A lock timeout or disposal rejects instead of reporting; it reads as the failed step it is.
     const settled = (stage: ChangeResult['stage'], target: string, operation: Promise<ChangeResult>): Promise<ChangeResult> =>
       operation.catch((error: unknown) => ({ changed: false, application: 'failed', stage, target, error: managementError(error) }))
+    const spec = `${name}@${version}`
     const installTarget = (): Promise<ChangeResult> => settled('install', spec, this.installBundle(spec, {
-      saveExact, enabled, expected: { name, version },
-      ...registry === undefined ? {} : { registry }, ...requestId === undefined ? {} : { requestId },
+      enabled, ...requestId === undefined ? {} : { requestId },
     }))
     if (this.ownerContext.get('hmr') === undefined) {
       announce('installing')
       return { from, to: version, step: 'install', result: await installTarget() }
     }
-    // A Git host that cannot be reached would fail the target and the reinstallation alike, so nothing is removed.
-    const unreachable = target.kind === 'git' ? await this.gitHostUnreachable(spec) : undefined
-    if (unreachable !== undefined) {
-      return {
-        from, to: version, step: 'check',
-        result: {
-          changed: false, application: 'failed', stage: 'install', target: name, failedAt: 'spec-host', packageResult: unreachable,
-          error: { code: 'operation-error', diagnostic: unreachable.output },
-        },
-      }
-    }
-    // The removed version is installed again where it came from, else over the configured plan, as its removal asks.
-    const previousRegistry = this.installedFrom.get(name)
     announce('removing')
     const removal = await settled('remove', name, this.removeBundle(name))
     if (removal.application === 'failed' || removal.application === 'cancelled') return { from, to: version, step: 'remove', result: removal }
@@ -800,132 +593,41 @@ export class PluginManager extends TypertRemoteService {
     // A target that installed but failed to start is still a dependency; it goes before the removed version returns.
     if (result.stage === 'enable') await settled('remove', name, this.removeBundle(name))
     // The reinstallation carries no request id, so cancelling the update cannot leave the package removed.
-    const previous = target.kind === 'git' ? target.source : `${name}@${from}`
-    const restore = await settled('install', previous, this.installBundle(previous, {
-      saveExact, enabled, ...previousRegistry === undefined ? {} : { registry: previousRegistry },
-    }))
+    const previous = `${name}@${from}`
+    const restore = await settled('install', previous, this.installBundle(previous, { enabled }))
     return { from, to: version, step: 'install', result, restore }
   }
 
   /**
-   * The target of a Git copy's update: the caller's Git spec, pinned to a full commit of the copy's repository directory.
-   * @param name The package name.
-   * @param origin The repository directory the installed copy pins.
-   * @param options The caller's spec and registry.
-   * @returns The spec and the registry its dependencies are asked from first, or why the update is refused.
-   */
-  private planGitUpdate(name: string, origin: string, options: UpdateBundleOptions | undefined): UpdatePlan | ManagementError {
-    const spec = options?.spec
-    const pinned = spec === undefined ? undefined : pinnedGitOrigin(spec)
-    if (spec === undefined || pinned === undefined) {
-      return { code: 'invalid-spec', diagnostic: `${name} is installed from Git and updates only to a Git spec pinned to a full commit` }
-    }
-    if (pinned !== origin) {
-      return { code: 'invalid-spec', diagnostic: `${spec} is not in the repository directory ${name} is installed from, ${origin}` }
-    }
-    return { spec, registry: this.registryFor(name, options?.registry), saveExact: false }
-  }
-
-  /**
-   * Check that the network reaches the repository of a Git update's target. Only a network failure or a timeout
-   * counts: a check Git cannot run, or one the repository refuses without credentials, leaves the answer to pnpm.
-   * @param spec The target's pinned Git spec.
-   * @returns The failed check, or undefined when the host answered or the check could not tell.
-   */
-  private async gitHostUnreachable(spec: string): Promise<PackageResult | undefined> {
-    const parsed = parseInstallSpec(spec)
-    /* v8 ignore next -- planGitUpdate accepts only a pinned Git spec */
-    if (parsed.kind !== 'git') return undefined
-    const env = this.profile.packageManager?.env === undefined ? {} : { env: this.profile.packageManager.env }
-    const check = checkGitConnection(parsed, this.profile.dir, {
-      timeoutMs: this.githubConnectionTimeoutMs, outputBytes: this.outputBytes, signal: this.abort.signal, ...env,
-    })
-    this.packageOperations.add(check)
-    let failure: GithubConnectionFailure | undefined
-    try { failure = await check } finally { this.packageOperations.delete(check) }
-    this.abort.signal.throwIfAborted()
-    if (failure?.kind !== 'network' && failure?.kind !== 'timeout') return undefined
-    // The answer keeps a plain PackageResult; the check's command line stays out of the wire fields.
-    const { argv: _argv, ...packageResult } = failure
-    return packageResult
-  }
-
-  /**
-   * Check a registry copy's update target on the registry plan before anything changes.
+   * Check an update's target on SoleAPI's plugin registry before anything changes.
    * @param name The package name.
    * @param version The target version.
-   * @param options The caller's registry, as for `listVersions`; a spec is refused.
-   * @returns The exact spec and the registry that answered for it, or why the target cannot replace the bundle.
+   * @returns Why the target cannot replace the bundle, or undefined when it can.
    */
-  private async checkRegistryUpdate(
-    name: string, version: string, options: UpdateBundleOptions | undefined,
-  ): Promise<UpdatePlan | ManagementError> {
-    const spec = `${name}@${version}`
-    if (options?.spec !== undefined) return { code: 'invalid-spec', diagnostic: `${name} is installed from a registry and updates only to ${spec}` }
-    const plan = registryPlan(this.registryFor(name, options?.registry), await this.registries())
-    const checked = await this.askRegistries(spec, VERSION_FIELDS, plan, { kind: 'registry', spec, name })
-    if (checked.status === 'refused') return { code: 'operation-error', diagnostic: checked.reason }
-    const facts = versionFacts(checked.answer, name, version)
+  private async checkUpdate(name: string, version: string): Promise<ManagementError | undefined> {
+    const answer = await readReviewedPackage(this.registry, name, { timeoutMs: this.inspectTimeoutMs, signal: this.abort.signal })
+    if (answer.status === 'refused') {
+      return answer.problem === 'network' || answer.problem === 'unknown'
+        ? { code: 'operation-error', diagnostic: answer.reason }
+        : { code: 'not-reviewed' }
+    }
+    const published = answer.packument.versions[version]
+    if (published === undefined) return { code: 'not-reviewed' }
+    const facts = versionFacts(published, name, version)
     if (!facts.bundle) return { code: 'not-bundle' }
     let compatibility
     try { compatibility = evaluatePluginCompatibility(facts.manifest, readProfileVersionExemptions(this.profile.dir)) }
     catch (error) { return { code: 'operation-error', diagnostic: messageOf(error) } }
     if (compatibility !== undefined && !compatibility.exempted) return { code: 'incompatible-version', incompatible: [incompatiblePlugin(compatibility)] }
-    return { spec, registry: checked.registry, saveExact: true }
+    return undefined
   }
 
-  /**
-   * The registry a version listing or an update asks first.
-   * @param name The package name.
-   * @param requested The caller's registry, when it named one.
-   * @returns The requested registry, else the one this process last installed the package from, else undefined for the configured one.
-   */
-  private registryFor(name: string, requested: Registry | undefined): Registry | undefined {
-    return requested !== undefined ? requested : this.installedFrom.get(name)
-  }
-
-  /**
-   * Ask registries in turn through `pnpm view`, moving to the next one while a failure is the registry's: unreachable,
-   * timed out, or without the package or version, which a mirror not yet synced reports.
-   * @param spec The registry spec viewed.
-   * @param fields The manifest fields printed.
-   * @param plan The registries, in order; never empty.
-   * @param parsed The spec's form, which decides whether a failure was the registry's.
-   * @param signal Ends the lookup; a dropped lookup is not carried to the next registry.
-   * @returns The parsed answer and the registry that gave it, or the last refusal, with every registry asked.
-   */
-  private async askRegistries(
-    spec: string, fields: readonly string[], plan: readonly Registry[], parsed: ParsedInstallSpec, signal?: AbortSignal,
-  ): Promise<RegistryAnswer> {
-    const attempts: RegistryAttempt[] = []
-    for (const [index, registry] of plan.entries()) {
-      const view = await viewProfilePackage(this.profile.dir, spec, {
-        ...this.profile.packageManager ?? { command: this.pnpmCommand },
-        fields, timeoutMs: this.inspectTimeoutMs, ...signal === undefined ? {} : { signal }, registry,
-      })
-      const printed = view.stdout.replace(ANSI_SEQUENCE, '').trim()
-      if (view.exitCode !== 0 || view.cause !== undefined || view.timedOut) {
-        // pnpm prints a refusal as `{ error: { code, message } }` on stdout, with nothing on stderr.
-        const log = [view.stderr.trim(), printedError(printed), view.cause === undefined ? '' : messageOf(view.cause)].filter(Boolean).join('\n')
-        const kind = classifyInstallFailure({ log, timedOut: view.timedOut, ...view.cause === undefined ? {} : { cause: view.cause } })
-        const reason = view.timedOut ? `pnpm view timed out after ${String(this.inspectTimeoutMs)}ms` : log || printed || `pnpm view exited with ${String(view.exitCode)}`
-        const problem = kind === 'not-found' || kind === 'no-matching-version' ? 'not-found' : kind === 'network' || kind === 'timeout' ? 'network' : 'unknown'
-        attempts.push({ registry, problem, reason })
-        if (index < plan.length - 1 && signal?.aborted !== true && attributeFailure(kind, log, parsed) === 'registry') continue
-        return { status: 'refused', problem, reason, attempts }
-      }
-      try {
-        const answer: unknown = JSON.parse(printed || 'null')
-        attempts.push({ registry })
-        return { status: 'answered', answer, registry, attempts }
-      } catch (error) {
-        const reason = `unreadable pnpm view output: ${messageOf(error)}`
-        attempts.push({ registry, problem: 'unknown', reason })
-        return { status: 'refused', problem: 'unknown', reason, attempts }
-      }
-    }
-    /* v8 ignore next -- the plan is never empty: every attempt returns or continues to the next */
-    throw new Error('no registry was asked')
+  /** Resolve an installation request against the Official catalog and SoleAPI's plugin registry. */
+  private resolveTarget(spec: string, signal?: AbortSignal): ReturnType<typeof resolveInstallTarget> {
+    return resolveInstallTarget(spec, {
+      registry: this.registry, installAnchor: this.profile.installAnchor, runtimeVersion: getDshRuntimeVersion(),
+      timeoutMs: this.inspectTimeoutMs, ...signal === undefined ? {} : { signal },
+    })
   }
 
   /** Persist a plugin entry's desired enablement and apply it on live profiles.
@@ -960,35 +662,68 @@ export class PluginManager extends TypertRemoteService {
   }
 
   /**
-   * Install a package using the same pnpm implementation as sole plugin. GitHub
-   * repositories get a connection check bounded by githubConnectionTimeoutMs before pnpm starts;
-   * only network failures or timeouts stop installation, and a stop streams the check's diagnostic
-   * as the installation's install-log run under its request id, while pnpm owns authentication and transport fallback. An
-   * HTTP(S) Git URL on another host is installed over SSH instead when access probes bounded by gitTransportTimeoutMs
-   * find that only SSH can read it. A run
-   * that fails, is cancelled, or adds a package without a bundle patch restores
-   * `package.json` and `pnpm-lock.yaml` as they were; downloaded files can stay.
-   * @param spec One package spec, including local paths relative to the invocation directory.
-   * @param options Whether to activate the installed bundle (defaults to true), the request id a cancellation names,
-   * the pending build scripts to allow, whether to save an exact dependency, and the registry asked first.
-   * @returns Package-manager diagnostics, the registries asked, and the observed activation outcome.
+   * Install a plugin SoleAPI reviewed, or an Official bundle the installation offers, using the same pnpm implementation
+   * as sole plugin. The spec is a package name with an optional version, tag, or range; it resolves on SoleAPI's plugin
+   * registry to one exact version, which pnpm installs from that registry and saves exactly. Git URLs, tarballs, local
+   * paths, and names SoleAPI did not review are refused before pnpm runs. A run that fails, is cancelled, installs
+   * another package or version, or adds a package without a bundle patch restores `package.json` and `pnpm-lock.yaml`
+   * as they were; downloaded files can stay.
+   * @param spec The package to install.
+   * @param options Whether to activate the installed bundle (defaults to true), the request id a cancellation names, and
+   * the pending build scripts to allow.
+   * @returns Package-manager diagnostics and the observed activation outcome.
    */
   @Remote
   installBundle(spec: string, options?: InstallBundleOptions): Promise<ChangeResult> {
+    return this.installPackage(spec, options, async (signal) => {
+      const resolved = await this.resolveTarget(spec, signal)
+      if ('refused' in resolved) throw targetFailure(resolved.refused)
+      const { target } = resolved
+      return { args: installArguments(target, this.registry), name: target.name, expected: { name: target.name, version: target.version } }
+    })
+  }
+
+  /**
+   * Install a bundle from a local package directory, for in-process callers that produced the directory themselves,
+   * such as a plugin the person asked the agent to create. No Remote surface, tool, or command reaches this: what
+   * people and models install goes through {@link installBundle}. Otherwise behaves as `installBundle`.
+   * @param directory Absolute path of the package directory.
+   * @param options As for `installBundle`.
+   * @returns Package-manager diagnostics and the observed activation outcome.
+   */
+  installLocalBundle(directory: string, options?: InstallBundleOptions): Promise<ChangeResult> {
+    return this.installPackage(directory, options, () => {
+      if (!isAbsolute(directory)) throw new ManagementFailure('invalid-spec')
+      const name = packageName(directory)
+      return Promise.resolve({ args: ['add', directory], ...name === undefined ? {} : { name } })
+    })
+  }
+
+  /**
+   * Run one installation: plan it, run pnpm, check what it installed, and apply the bundle.
+   * @param request The spec as requested, for the change record.
+   * @param options Activation, request id, and build approvals.
+   * @param plan Resolves the pnpm arguments, the package the run adds when known, and the package and version it must install.
+   * @returns The change result.
+   */
+  private installPackage(
+    request: string, options: InstallBundleOptions | undefined,
+    plan: (signal: AbortSignal) => Promise<{ args: string[]; name?: string; expected?: { name: string; version: string } }>,
+  ): Promise<ChangeResult> {
     const requestId = options?.requestId
     const control: InstallControl = { abort: new AbortController(), phase: 'installing', result: Promise.resolve(null) }
     const stopped = (): boolean => control.abort.signal.aborted || this.abort.signal.aborted
     if (requestId !== undefined) this.installs.set(requestId, control)
-    const announce = (phase: PluginInstallProgress['phase'], attempt?: PluginInstallProgress['attempt']): void => {
-      if (requestId !== undefined) this.ownerContext.emit('plugin-manager/install-state', { requestId, phase, ...attempt === undefined ? {} : { attempt } })
+    const announce = (phase: PluginInstallProgress['phase']): void => {
+      if (requestId !== undefined) this.ownerContext.emit('plugin-manager/install-state', { requestId, phase })
     }
     const result = this.change(async (result) => {
-      if (spec.trim() === '' || spec.startsWith('-')) throw new ManagementFailure('invalid-spec')
+      if (stopped()) throw new InstallCancelledError()
+      const planned = await plan(AbortSignal.any([this.abort.signal, control.abort.signal]))
       if (stopped()) throw new InstallCancelledError()
       const before = readProfileManifest('sole', this.profile.dir).dependencies ?? {}
       // With HMR, an installed package is removed before another version is installed, so its plugins stop first.
-      const known = specPackageName(spec, before, this.profile.dir)
-      if (this.ownerContext.get('hmr') !== undefined && known !== undefined && Object.hasOwn(before, known)) {
+      if (this.ownerContext.get('hmr') !== undefined && planned.name !== undefined && Object.hasOwn(before, planned.name)) {
         throw new ManagementFailure('already-installed')
       }
       if (options?.approvedBuilds !== undefined) {
@@ -999,78 +734,16 @@ export class PluginManager extends TypertRemoteService {
       let name: string
       let version: string | undefined
       try {
-        result.registries = []
-        const parsed = parsedForRegistry(spec)
-        const signal = AbortSignal.any([this.abort.signal, control.abort.signal])
-        const env = this.profile.packageManager?.env === undefined ? {} : { env: this.profile.packageManager.env }
-        const connection = checkGithubConnection(parsed, this.profile.dir, {
-          timeoutMs: this.githubConnectionTimeoutMs, outputBytes: this.outputBytes, signal, ...env,
-        })
-        this.packageOperations.add(connection)
-        let connectionFailure: GithubConnectionFailure | undefined
-        try { connectionFailure = await connection }
-        finally { this.packageOperations.delete(connection) }
+        announce('installing')
+        const run = await this.runPnpm(planned.args, control.abort.signal, requestId, planned.expected)
+        result.packageResult = run
         if (stopped()) throw new InstallCancelledError()
-        if (connectionFailure?.kind === 'network' || connectionFailure?.kind === 'timeout') {
-          // The answer keeps a plain PackageResult; the check's command line is only streamed as the run below.
-          const { argv, ...packageResult } = connectionFailure
-          result.packageResult = packageResult
-          result.failedAt = 'spec-host'
-          // pnpm never runs, so the check is the installation's only run: stream its failure into the install log.
-          // A timed-out Git reports no exit code of its own, unlike the result, which records the status it is read as.
-          if (requestId !== undefined) {
-            this.ownerContext.emit('plugin-manager/install-log', {
-              requestId, jobId: randomUUID(), argv, cwd: this.profile.dir, stream: 'stderr',
-              text: connectionFailure.output, exitCode: connectionFailure.timedOut === true ? null : connectionFailure.exitCode,
-            })
-          }
-          throw new Error(connectionFailure.output)
-        }
-        const transport = chooseGitTransport(parsed, this.profile.dir, { timeoutMs: this.gitTransportTimeoutMs, signal, ...env })
-        this.packageOperations.add(transport)
-        let installSpec: string
-        try { installSpec = await transport }
-        finally { this.packageOperations.delete(transport) }
-        if (stopped()) throw new InstallCancelledError()
-        // The last run is the result's; the registries asked stay listed whatever the outcome.
-        const plan = registryPlan(options?.registry, await this.registries())
-        let run: PackageResult | undefined
-        let used: Registry = null
-        for (const [index, registry] of plan.entries()) {
-          if (index > 0) await this.restoreFiles(files)
-          // A stop that landed while the files went back, or before the first run, starts no run with a dead signal.
-          if (stopped()) throw new InstallCancelledError()
-          result.registries.push(registry)
-          used = registry
-          announce('installing', { registry, index: index + 1, total: plan.length })
-          run = await this.runPnpm(
-            ['add', installSpec, ...options?.saveExact === true ? ['--save-exact'] : [], ...registryArguments(registry)],
-            control.abort.signal, requestId, options?.expected,
-          )
-          result.packageResult = run
-          if (stopped()) throw new InstallCancelledError()
-          // A compatibility refusal is the package's own answer, so no other registry is asked.
-          if (run.incompatible !== undefined) throw new ManagementFailure('incompatible-version', run.incompatible)
-          // So is a run that installed another package, version, or no bundle where the caller expects one.
-          if (run.unmet !== undefined) throw new ManagementFailure(run.unmet)
-          // A run this manager terminated is not a success, even when pnpm trapped the signal and exited 0.
-          if (run.exitCode === 0 && run.timedOut !== true) break
-          /* v8 ignore next 2 -- runPnpm classifies every run it does not report as succeeded */
-          if (run.kind === undefined) break
-          // What the last failed run could not reach; a later run that succeeds leaves nothing to say.
-          delete result.failedAt
-          // A run this manager terminated got no answer from the registry at all, so no registry explains it.
-          if (run.timedOut === true) break
-          const failedAt = attributeFailure(run.kind, run.output, parsedForRegistry(installSpec))
-          if (failedAt !== 'other') result.failedAt = failedAt
-          if (failedAt !== 'registry' || index === plan.length - 1) break
-        }
-        /* v8 ignore next -- the plan is never empty, so a run always settled */
-        if (run === undefined) throw new Error('no registry was asked')
-        // A terminated run reports no usable exit status, so neither its files nor its bundle are trusted.
-        const succeeded = run.exitCode === 0 && run.timedOut !== true
-        if (succeeded) delete result.failedAt
-        if (!succeeded) {
+        if (run.incompatible !== undefined) throw new ManagementFailure('incompatible-version', run.incompatible)
+        // A run that installed another package, version, or no bundle where the caller expects one.
+        if (run.unmet !== undefined) throw new ManagementFailure(run.unmet)
+        // A terminated run reports no usable exit status, so neither its files nor its bundle are trusted, even when
+        // pnpm trapped the signal and exited 0.
+        if (run.exitCode !== 0 || run.timedOut === true) {
           // pnpm-workspace.yaml is not restored, so the names it left undecided, or reported as blocked, are offered for approval.
           try { result.pendingBuilds = await recordPendingBuilds(this.profile.dir, run.output) }
           catch (error) {
@@ -1081,10 +754,7 @@ export class PluginManager extends TypertRemoteService {
         const after = readProfileManifest('sole', this.profile.dir).dependencies ?? {}
         const installed = Object.keys(after).filter(name => before[name] !== after[name])
         // Without HMR a repeated installation can leave the saved dependency as it was.
-        if (installed.length === 0) {
-          const local = specPackageName(spec, after, this.profile.dir)
-          if (local !== undefined && Object.hasOwn(after, local)) installed.push(local)
-        }
+        if (installed.length === 0 && planned.name !== undefined && Object.hasOwn(after, planned.name)) installed.push(planned.name)
         const target = installed[0]
         if (installed.length !== 1 || target === undefined) throw new ManagementFailure('ambiguous-install')
         name = target
@@ -1095,7 +765,6 @@ export class PluginManager extends TypertRemoteService {
         if (compatibility !== undefined && !compatibility.exempted) throw new ManagementFailure('incompatible-version', [incompatiblePlugin(compatibility)])
         for (const file of bundlePatchPaths(dir, manifest.dsh.bundle)) loadOverlayPatches('sole', file)
         version = manifest.version
-        this.installedFrom.set(name, used)
       } catch (error) {
         // pnpm has exited by now, so the files it rewrote go back as they were.
         await this.restoreFiles(files)
@@ -1115,7 +784,7 @@ export class PluginManager extends TypertRemoteService {
         const selected = bundleSelection(readProfileManifest('sole', this.profile.dir)).includes(name)
         Object.assign(result, await this.publishAndReload(selected ? this.bundleRows(name).map(row => row.id) : []))
       })
-    }, { stage: 'install', target: spec, enabled: options?.enabled !== false }, 'install')
+    }, { stage: 'install', target: request, enabled: options?.enabled !== false }, 'install')
     control.result = result
     return result.finally(() => { if (requestId !== undefined) this.installs.delete(requestId) })
   }
@@ -1175,14 +844,12 @@ export class PluginManager extends TypertRemoteService {
         return bundle.installed
       })
       if (!installed) return
-      // `pnpm remove` takes no `--registry` option; the generic configuration flag sets the same setting. A package
-      // installed before this process started is removed with the registry an installation asks first.
-      const registry = this.installedFrom.has(name) ? this.installedFrom.get(name) : this.configuredRegistries.registry
-      result.packageResult = await this.runPnpm(['remove', name, ...typeof registry === 'string' ? [`--config.registry=${registry}`] : []])
+      // `pnpm remove` takes no `--registry` option; the generic configuration flag sets the same setting, so pnpm
+      // verifies the lockfile's tarball URLs against the plugin registry they were installed from.
+      result.packageResult = await this.runPnpm(['remove', name, `--config.registry=${this.registry}`])
       if (result.packageResult.exitCode !== 0 || result.packageResult.timedOut === true) {
         throw new Error(result.packageResult.output)
       }
-      this.installedFrom.delete(name)
       Object.assign(result, await this.configure(() => this.publishAndReload()))
     }, { stage: 'remove', target: name }, 'remove')
   }
@@ -1222,7 +889,7 @@ export class PluginManager extends TypertRemoteService {
 
   /** Run one pnpm command in the profile, streaming its output as install-log chunks; `expected` is the package an `add` must install. */
   private async runPnpm(
-    args: readonly string[], signal?: AbortSignal, requestId?: PluginInstallRequestId, expected?: InstallBundleOptions['expected'],
+    args: readonly string[], signal?: AbortSignal, requestId?: PluginInstallRequestId, expected?: { name: string; version: string },
   ): Promise<PackageResult> {
     const jobId = randomUUID()
     const argv = ['pnpm', ...args]

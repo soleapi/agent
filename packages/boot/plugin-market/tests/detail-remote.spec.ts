@@ -97,7 +97,7 @@ async function mount(options: { profile?: boolean; connection?: boolean; catalog
     await ctx.plugin(Connection)
   }
   await ctx.plugin(PluginMarket, {
-    indexes: [INDEX],
+    fixedIndexes: [INDEX],
     ...options.profile === true ? {} : { detailCacheDir: join(home, 'cache') },
     ...options.catalogs === undefined ? {} : { detailCatalogs: options.catalogs },
   })
@@ -113,7 +113,7 @@ it('requires a clone cache directory outside a profile', async () => {
     constructor(inner: Context) { super(inner, 'pluginManager') }
   }
   await ctx.plugin(Manager)
-  await expect(ctx.plugin(PluginMarket, { indexes: [] })).rejects.toThrow('detailCacheDir must be an absolute path')
+  await expect(ctx.plugin(PluginMarket, { fixedIndexes: [] })).rejects.toThrow('detailCacheDir must be an absolute path')
 })
 
 it('reads market entries from their version source and the entry repository', async () => {

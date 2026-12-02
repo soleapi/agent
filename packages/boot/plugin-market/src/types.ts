@@ -17,8 +17,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'plugin-market/invalid-index': { readonly url: string; readonly path: string; readonly reason: string }
     /** A search page request is out of range; `field` names the offending query field. */
     'plugin-market/invalid-query': { readonly field: string; readonly reason: string }
-    /** Index sources cannot be saved without the settings service and this service's profile entry. */
-    'plugin-market/settings-unavailable': Record<string, never>
     /** The index lists no such plugin or version. */
     'plugin-market/unknown-plugin': { readonly name: string; readonly version: string }
     /**
@@ -39,8 +37,6 @@ export interface MarketIndexSummary {
   readonly description?: LocalizedText
   /** Failure message of the last read when it failed. */
   readonly error?: string
-  /** Set for a source the deployment lists before the configured ones; `setIndexes` cannot remove it. */
-  readonly fixed?: true
 }
 
 /**
@@ -74,9 +70,9 @@ export interface MarketListingVersion extends MarketVersion {
   readonly install: MarketInstallTarget
   readonly compatibility: MarketCompatibility
   /**
-   * Whether `pluginManager.updateBundle` accepts this version for the installed copy: the copy came from a Git commit
-   * (`pluginManager` lists it with `update: 'git'`), this version is newer, and it pins a commit in the same repository
-   * and `path:` directory. `compatibility` reports separately whether the running DSH accepts it.
+   * Whether `pluginManager.updateBundle` accepts this version for the installed copy: the copy was installed from a
+   * registry under its own name (`pluginManager` lists it with `update: 'registry'`), and this is a newer npm version.
+   * `compatibility` reports separately whether the running DSH accepts it.
    */
   readonly update: boolean
 }
@@ -168,13 +164,3 @@ export type PluginDetail =
     readonly document: PluginDetailDocumentId
   }
   | { readonly status: 'none' }
-
-declare module '@deepseek-ai/cordis' {
-  interface Events {
-    /**
-     * The configured index sources changed.
-     * @mode emit
-     */
-    'plugin-market/changed'(): void
-  }
-}

@@ -10,8 +10,8 @@
  * `sole --profile tui --resume abc` boots the tui profile with `--resume abc`,
  * and `sole --profile web -h` prints the web app's help, not this one's.
  *
- * `sole <name>` abbreviates `sole --profile <name>`; `plugin` manages a profile's
- * plugin dependencies by forwarding to pnpm.
+ * `sole <name>` abbreviates `sole --profile <name>`; `plugin` adds plugins SoleAPI
+ * reviewed to a profile, removes or lists them, and manages version exemptions.
  * @module @deepseek-ai/dsh/args
  */
 
@@ -49,11 +49,11 @@ interface DumpConfigSchemaInvocation {
   patches: string[]
 }
 
-/** Manage a profile's plugins: forward `args` to pnpm inside the profile directory. */
+/** Manage a profile's plugins: `add`, `remove`, `list`, or a version exemption command. */
 interface PluginInvocation {
   mode: 'plugin'
   profile: string
-  /** Raw pnpm arguments, verbatim. */
+  /** The arguments after `plugin`, verbatim; `runPlugin` accepts only its documented commands. */
   args: string[]
 }
 
@@ -152,7 +152,7 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   program
     .name('sole')
     .version(version, '-V, --version', 'output the version number')
-    .usage('[--profile] <name> [options] [app-args...]\n       sole plugin --profile <name> <pnpm-args...>')
+    .usage('[--profile] <name> [options] [app-args...]\n       sole plugin --profile <name> add <name>[@<version>] | remove <name> | list')
     .description('sole: boot a SoleAPI Agent profile — an ordered stack of plugin-bundle patch layers under your own overrides.')
     .addHelpText('after', HELP_EXAMPLES)
     .exitOverride()

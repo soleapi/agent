@@ -4,19 +4,22 @@ import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { execa } from 'execa'
+import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
   assertBundlePlatform, UnsupportedBundlePlatformError, bundlePatchPaths, initProfile, readProfileManifest,
   resolveBundleDir, resolveProfileDir, loadOverlayPatches, composeEntries, readProfileVersionExemptions,
-  evaluatePluginCompatibility, pluginCompatibilityWarning, type ProfileManifest,
+  evaluatePluginCompatibility, pluginCompatibilityWarning, getDshRuntimeVersion, type ProfileManifest,
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { parseInstallSpec } from './install-spec.ts'
+import { installArguments, resolveInstallTarget } from './install-target.ts'
+import { pluginRegistry } from './registry.ts'
 import { awaitTreeGone, leadsOwnGroup, treeAlive, type RunTree } from './run-tree.ts'
 import { incompatiblePlugin } from './failure.ts'
-import type { IncompatiblePlugin, PackageResult, Registry } from './types.ts'
+import type { IncompatiblePlugin, PackageResult } from './types.ts'
 export { setProfileVersionExemption, readProfileVersionExemptions } from '@deepseek-ai/dsh-app-boot'
 
 /** Profile and invocation locations supplied by the launcher. */
@@ -588,15 +591,53 @@ export async function runProfilePnpm(
   }
 }
 
-/** Initialize and run the sole plugin command with the same write lock as the service.
+/** A `sole plugin` request nothing runs for: an unsupported command, or a package SoleAPI does not offer as a reviewed plugin. */
+export class PluginCommandError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PluginCommandError'
+  }
+}
+
+/** The package commands `sole plugin` runs: add one plugin, remove one dependency, or list the dependencies. */
+export type PluginCommand =
+  | { readonly kind: 'add'; readonly spec: string }
+  | { readonly kind: 'remove'; readonly name: string }
+  | { readonly kind: 'list' }
+
+/** What `sole plugin` accepts, as its usage line. */
+export const PLUGIN_COMMAND_USAGE = 'usage: sole plugin add <name>[@<version>] | remove <name> | list'
+
+/**
+ * Read `sole plugin` arguments into a command. Arbitrary pnpm arguments are not accepted: options such as
+ * `--registry` would install from another source.
+ * @param args The arguments after `sole plugin`.
+ * @returns The command.
+ * @throws {PluginCommandError} for anything but one of the {@link PLUGIN_COMMAND_USAGE} forms.
+ */
+export function parsePluginCommand(args: readonly string[]): PluginCommand {
+  const [command, operand, ...rest] = args
+  const single = operand !== undefined && !operand.startsWith('-') && rest.length === 0
+  if (command === 'add' && single) return { kind: 'add', spec: operand }
+  if ((command === 'remove' || command === 'rm' || command === 'uninstall') && single) return { kind: 'remove', name: operand }
+  if ((command === 'list' || command === 'ls') && operand === undefined) return { kind: 'list' }
+  throw new PluginCommandError(PLUGIN_COMMAND_USAGE)
+}
+
+/** Initialize and run one sole plugin command with the same write lock as the service. `add` installs the same way the
+ * plugin manager does: only a plugin SoleAPI reviewed (or an Official bundle the installation offers), at an exact
+ * version from SoleAPI's plugin registry.
  * @param context Launcher-owned locations.
- * @param args Pnpm arguments.
+ * @param args The arguments after `sole plugin`.
  * @param options Output and cancellation policy.
  * @returns Completed package-manager result.
+ * @throws {PluginCommandError} for an unsupported command, or an `add` whose package SoleAPI does not offer.
  */
 export async function runPluginCommand(
   context: PackageOperationContext, args: readonly string[], options: PackageOperationOptions,
 ): Promise<PackageResult> {
+  const command = parsePluginCommand(args)
+  const registry = pluginRegistry(process.env.DSH_SOLEAPI_ORIGIN)
   const dir = context.dir ?? resolveProfileDir(context.profile, context.home)
   await mkdir(dir, { recursive: true })
   return withFileLock(join(dir, 'package.json'), async () => {
@@ -605,91 +646,21 @@ export async function runPluginCommand(
       initProfile(dir, template?.bundles ?? DEFAULT_PROFILE_BUNDLES)
       options.onOutput?.(`sole: initialized profile ${context.profile} at ${dir}\n`, 'stderr')
     }
-    return runProfilePnpm(context, args, options)
+    switch (command.kind) {
+      case 'add': {
+        const resolved = await resolveInstallTarget(command.spec, {
+          registry, installAnchor: context.installAnchor, runtimeVersion: getDshRuntimeVersion(),
+          timeoutMs: options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS, ...options.signal === undefined ? {} : { signal: options.signal },
+        })
+        if ('refused' in resolved) throw new PluginCommandError(resolved.refused.reason)
+        const { target } = resolved
+        const expected = { name: target.name, version: target.version }
+        return runProfilePnpm(context, installArguments(target, registry), { ...options, expected })
+      }
+      case 'remove': return runProfilePnpm(context, ['remove', command.name, `--config.registry=${registry}`], options)
+      case 'list': return runProfilePnpm(context, ['list'], options)
+      /* v8 ignore next -- PluginCommand is a closed union */
+      default: return assertNever(command)
+    }
   }, options.lockWaitMs === undefined ? undefined : { waitMs: options.lockWaitMs })
-}
-
-/** What one registry lookup answered. */
-export interface PackageViewResult {
-  /** pnpm's exit code, null when it ended without one or never started. */
-  exitCode: number | null
-  stdout: string
-  stderr: string
-  /** The lookup ran past its bound and was killed. */
-  timedOut: boolean
-  /** The failure of starting pnpm at all, when that is what happened. */
-  cause?: unknown
-}
-
-/** Bounds of one registry lookup. */
-export interface PackageViewOptions {
-  /** The pnpm executable name or path. Defaults to `pnpm`. */
-  command?: string
-  /** Prefix arguments for an application-owned executable. */
-  args?: readonly string[]
-  /** Application runtime environment, applied only to this package operation. */
-  env?: Readonly<Record<string, string>>
-  /** Ends the lookup early; the caller's signal, when it has one. */
-  signal?: AbortSignal
-  /** Bound on the lookup, in milliseconds. */
-  timeoutMs: number
-  /** The registry asked; null asks the one pnpm's own configuration names. */
-  registry?: Registry
-  /** The manifest fields printed, as `pnpm view` names them; registry-only fields such as `versions`, `time`, and `dist-tags` included. */
-  fields: readonly string[]
-}
-
-/**
- * Read the registry pnpm's own configuration names in the profile: its `.npmrc` chain and workspace settings,
- * as `pnpm config get registry` resolves them.
- * @param dir Profile directory.
- * @param options The pnpm executable and the time bound.
- * @returns The registry URL as pnpm printed it, or null when pnpm did not answer with one.
- */
-export async function readProfileRegistry(
-  dir: string, options: { command?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; timeoutMs: number },
-): Promise<string | null> {
-  const result = await execa(options.command ?? 'pnpm', [...options.args ?? [], 'config', 'get', 'registry'], {
-    cwd: dir, env: { ...scrubbedParentEnv(), ...options.env }, extendEnv: false, reject: false, stdin: 'ignore', timeout: options.timeoutMs,
-  })
-  // The registry is the last line: pnpm may print a notice before it.
-  const answer = result.exitCode === 0 ? result.stdout.trim().replace(/^[\s\S]*\n/, '').trim() : ''
-  return /^https?:\/\/\S+$/.test(answer) ? answer : null
-}
-
-/**
- * The argument that sends one pnpm command to a registry.
- * @param registry - the registry, or null for the one pnpm's own configuration names.
- * @returns `--registry=<url>` for a URL; nothing for null.
- */
-export function registryArguments(registry: Registry): string[] {
-  return registry === null ? [] : [`--registry=${registry}`]
-}
-
-/**
- * Ask the registry what a spec names through `pnpm view`, run in the profile
- * directory so the registry, proxy, and authentication settings of an install
- * apply. The lookup makes one request without pnpm's own retries: a registry
- * that does not answer is reported within `timeoutMs`, and the registries
- * configured after it are the retry.
- * @param dir Profile directory.
- * @param spec One registry spec: a package name with an optional range.
- * @param options The fields printed, the registry, cancellation, and the time bound.
- * @returns pnpm's exit, output, and how the lookup ended.
- */
-export async function viewProfilePackage(dir: string, spec: string, options: PackageViewOptions): Promise<PackageViewResult> {
-  const result = await execa(options.command ?? 'pnpm', [
-    ...options.args ?? [], 'view', spec, ...options.fields, '--json',
-    ...registryArguments(options.registry ?? null), '--config.fetch-retries=0',
-  ], {
-    cwd: dir, env: { ...scrubbedParentEnv(), ...options.env }, extendEnv: false, reject: false, stdin: 'ignore',
-    timeout: options.timeoutMs, ...options.signal === undefined ? {} : { cancelSignal: options.signal },
-  })
-  const cause = result.exitCode === undefined && !result.timedOut && !result.isCanceled
-    ? Object.assign(new Error(result.shortMessage), { code: result.code })
-    : undefined
-  return {
-    exitCode: result.exitCode ?? null, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut,
-    ...cause === undefined ? {} : { cause },
-  }
 }

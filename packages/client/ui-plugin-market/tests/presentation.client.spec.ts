@@ -181,10 +181,9 @@ describe('trimDocumentLead', () => {
 })
 
 describe('installCommand', () => {
-  it('names the profile, the spec, and the registry, quoting words a POSIX shell would split or expand', () => {
-    expect(installCommand('desktop', { spec: 'dsh-a@1.0.0', registry: 'https://r.example/npm/' }))
-      .toBe('sole plugin --profile desktop add dsh-a@1.0.0 --registry=https://r.example/npm/')
-    expect(installCommand("my profile's", { spec: 'git+https://github.com/o/r.git#0123&path:/packages/a' }))
-      .toBe("sole plugin --profile 'my profile'\\''s' add 'git+https://github.com/o/r.git#0123&path:/packages/a'")
+  it('names the profile and the spec without a registry, quoting words a POSIX shell would split or expand', () => {
+    expect(installCommand('desktop', 'dsh-a@1.0.0')).toBe('sole plugin --profile desktop add dsh-a@1.0.0')
+    expect(installCommand("my profile's", '@scope/dsh-a@1.0.0+build.1'))
+      .toBe("sole plugin --profile 'my profile'\\''s' add @scope/dsh-a@1.0.0+build.1")
   })
 })

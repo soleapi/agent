@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { expect, it } from 'vitest'
 import { launchWebScaffold, captureStableAria, compareOrRefreshGolden, webSnapshotMode, watchConsole, type WebScaffold } from './scaffold.ts'
-import { ZH_BROWSER_LOCALE } from './support.ts'
+import { ZH_BROWSER_LOCALE, stubbedPluginInstallOverlay } from './support.ts'
 
 it('reports a failed install whose pnpm printed nothing with its command line, output, and log file', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-install-silent-'))
   const overlay = join(scratch, 'cordis.patch.yml')
-  await writeFile(overlay, `- id: plugin-manager\n  config: ${JSON.stringify({ pnpmCommand: process.execPath })}\n`)
+  await writeFile(overlay, stubbedPluginInstallOverlay({ 'silent-package': '1.0.0' }))
   let scaffold: WebScaffold | undefined
   try {
     scaffold = await launchWebScaffold({ profile: { packages: [] }, extraOverlayPath: overlay })
@@ -29,7 +29,7 @@ it('reports a failed install whose pnpm printed nothing with its command line, o
       await page.goto(scaffold.authenticatedUrl)
       await page.waitForSelector('[class*="frame"]')
       if (await page.getByRole('dialog', { name: '设置' }).count() > 0) await page.keyboard.press('Escape')
-      await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
+      await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '已安装插件', exact: true }).click()
       await page.getByRole('button', { name: '添加插件', exact: true }).click()
       const dialog = page.getByRole('dialog')
       await dialog.getByRole('textbox').fill('silent-package')
@@ -39,7 +39,9 @@ it('reports a failed install whose pnpm printed nothing with its command line, o
       // The sentence names the failed stage; the details carry the Host's own record of the run.
       await failure.getByText('安装命令失败，原因见安装详情', { exact: true }).waitFor()
       await failure.getByRole('button', { name: '查看安装详情', exact: true }).click()
-      await failure.getByText('pnpm add silent-package', { exact: true }).waitFor()
+      // The Host adds the exact version SoleAPI offers, from SoleAPI's plugin registry.
+      const command = /^pnpm add silent-package@1\.0\.0 --save-exact --registry=https:\/\/soleapi\.com\/api\/public\/plugins\/npm\//
+      await failure.getByText(command).waitFor()
       await failure.getByText(/Command failed with exit code 1:/).waitFor()
       expect(await failure.getByText(/^完整日志：.*pnpm\.log$/).count()).toBe(1)
       expect(await readFile(join(profile, 'package.json'), 'utf8')).not.toContain('silent-package')

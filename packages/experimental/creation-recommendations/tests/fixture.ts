@@ -56,7 +56,7 @@ export async function fixture(initial?: PageCardState) {
   const bundles: BundleInfo[] = []
   const manager = {
     listBundles: vi.fn(async (): Promise<BundleInfo[]> => bundles),
-    installBundle: vi.fn(async (path: string): Promise<ChangeResult> => {
+    installLocalBundle: vi.fn(async (path: string): Promise<ChangeResult> => {
       bundles.push(installedBundle(current()!.bundleName!))
       return { application: 'applied', changed: true, stage: 'install', target: path }
     }),
