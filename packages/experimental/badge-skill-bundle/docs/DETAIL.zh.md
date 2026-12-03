@@ -1,1 +1,1 @@
-![DSH 徽章技能功能预览](preview.zh.svg)
+![SoleAPI 徽章技能功能预览](preview.zh.svg)

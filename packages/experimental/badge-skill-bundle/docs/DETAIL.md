@@ -1,1 +1,1 @@
-![DSH badge skill feature preview](preview.svg)
+![SoleAPI badge skill feature preview](preview.svg)
