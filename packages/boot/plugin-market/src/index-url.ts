@@ -1,4 +1,4 @@
-/** Index source URL validation shared by `setIndexes` and the per-use check of configured sources. */
+/** Index source URL validation for configured fixed index sources and the market tools. */
 import { parseGitMarketIndexSource } from '@deepseek-ai/dsh-plugin-market-index/source'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 

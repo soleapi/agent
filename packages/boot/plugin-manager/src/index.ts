@@ -51,8 +51,8 @@ import type {
 export type * from './types.ts'
 export { classifyInstallFailure, type InstallFailureFacts } from './install-failure.ts'
 export { PluginManagerError, type PluginManagerErrorCode } from './error.ts'
-export { InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
-export { resolveInstallTarget, installArguments, type InstallTarget, type InstallTargetRefusal } from './install-target.ts'
+export { InvalidInstallSpecError, parseInstallSpec, type ParsedInstallSpec } from './install-spec.ts'
+export type { InstallTarget, InstallTargetRefusal } from './install-target.ts'
 
 /** The pnpm executable and limits for diagnostics and plugin registry requests. Plugins install only from SoleAPI's plugin registry. */
 export interface Config {
