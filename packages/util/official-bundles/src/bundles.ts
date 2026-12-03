@@ -72,6 +72,13 @@ export const OPTIONAL_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-experimental-tool-worktree',
   '@deepseek-ai/dsh-experimental-forge-bundle',
   '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-feishu',
+  '@deepseek-ai/dsh-wecom',
+  '@deepseek-ai/dsh-dingtalk',
+  '@deepseek-ai/dsh-tencent-meeting',
+  '@deepseek-ai/dsh-notion',
+  '@deepseek-ai/dsh-tencent-docs',
+  '@deepseek-ai/dsh-linear',
 ]
 
 /** Public DSH release members available through the ordinary on-demand bundle installer. */
@@ -81,9 +88,8 @@ export const ON_DEMAND_BUNDLES: readonly string[] = [
 ]
 
 /**
- * The official connector bundles: release members published at the installation's version and installed separately,
- * only through the plugin manager's SoleAPI-reviewed installation. The installation does not ship them, and the plugin
- * manager does not list one until a profile installs it. `OFFICIAL_CONNECTOR_CATALOG` embeds their metadata in this
+ * The official connector bundles. The installation ships each one switched off, so `OPTIONAL_BUNDLES` also names it,
+ * and switching one on installs nothing from a registry. `OFFICIAL_CONNECTOR_CATALOG` embeds their metadata in this
  * order.
  */
 export const CONNECTOR_BUNDLES: readonly string[] = [

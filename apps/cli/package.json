@@ -114,6 +114,13 @@
     "@deepseek-ai/dsh-timeline": "workspace:*",
     "@deepseek-ai/dsh-experimental-forge-bundle": "workspace:*",
     "@deepseek-ai/dsh-client-ui-connectors": "workspace:*",
+    "@deepseek-ai/dsh-dingtalk": "workspace:*",
+    "@deepseek-ai/dsh-feishu": "workspace:*",
+    "@deepseek-ai/dsh-linear": "workspace:*",
+    "@deepseek-ai/dsh-notion": "workspace:*",
+    "@deepseek-ai/dsh-tencent-docs": "workspace:*",
+    "@deepseek-ai/dsh-tencent-meeting": "workspace:*",
+    "@deepseek-ai/dsh-wecom": "workspace:*",
     "@deepseek-ai/dsh-office-frame-forwarding-bundle": "workspace:*"
   },
   "devDependencies": {

@@ -4,7 +4,7 @@ import type { BundleInfo } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { CONNECTORS } from './connectors.ts'
 
-/** Whether the profile holds a connector's bundle, and whether it is switched on. */
+/** Whether the installation ships or the profile holds a connector's bundle, and whether it is switched on. */
 export type ConnectorStatus = 'missing' | 'installed' | 'enabled'
 
 /** The tab's state; connectors are keyed by package name once a read succeeded. */
@@ -106,6 +106,6 @@ export class ConnectorsController {
 }
 
 function statusOf(bundle: BundleInfo | undefined): ConnectorStatus {
-  if (bundle?.installed !== true) return 'missing'
+  if (bundle === undefined || !(bundle.installed || bundle.optional)) return 'missing'
   return bundle.enabled ? 'enabled' : 'installed'
 }

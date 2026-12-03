@@ -59,6 +59,16 @@ it('reads each connector as missing, installed, or on, once, and only after the 
   expect(listBundles).toHaveBeenCalledOnce()
 })
 
+it('reads a connector the installation ships as installed, or on once selected', async () => {
+  const shipped = (name: string, enabled: boolean): BundleInfo => ({
+    ...bundle(name, false, enabled), official: true, optional: true, availability: 'installation', removable: false,
+  })
+  const { face } = bench(Promise.resolve({ ok: true, value: [shipped(NOTION, false), shipped(TENCENT_DOCS, true)] }))
+  face.ensure()
+  await vi.waitFor(() => { expect(face.hooks.connectors.getSnapshot().status).toBe('ready') })
+  expect(face.hooks.connectors.getSnapshot().connectors).toMatchObject({ [NOTION]: 'installed', [TENCENT_DOCS]: 'enabled' })
+})
+
 it('reports a failed read, keeps a ready list visible while it reads again, and recovers on retry', async () => {
   const { controller, face } = bench(Promise.resolve(FAILED), Promise.resolve({ ok: true, value: [] }), Promise.resolve(FAILED))
   face.ensure()
