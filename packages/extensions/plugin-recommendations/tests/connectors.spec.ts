@@ -254,6 +254,14 @@ describe('official connector cards', () => {
     expect(f.manager.installBundle).not.toHaveBeenCalled()
   })
 
+  it('enables a connector the installation ships switched off without installing it', async () => {
+    const shipped: BundleInfo = { ...feishu, official: true, optional: true, availability: 'installation', installed: false, removable: false }
+    const f = await connectorCard([shipped])
+    expect(await f.act('enable')).toEqual(decision('enabled'))
+    expect(f.manager.setBundleEnabled).toHaveBeenCalledExactlyOnceWith(FEISHU, true)
+    expect(f.manager.installBundle).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['switches the Connectors tab on first', [tab], true],
     ['leaves a Connectors tab that is on', [{ ...tab, enabled: true }], false],

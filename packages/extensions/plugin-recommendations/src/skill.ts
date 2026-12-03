@@ -28,9 +28,9 @@ export function eligible(bundle: BundleInfo): boolean {
 }
 
 /**
- * What a card's plugin is in the profile now: a bundle the card can enable, which an installed official connector also
- * is, or an official connector to install. `connector`, the connector's catalog entry, is present exactly for an
- * official connector.
+ * What a card's plugin is in the profile now: a bundle the card can enable, which an official connector the installation
+ * ships or the profile installed also is, or an official connector to install. `connector`, the connector's catalog
+ * entry, is present exactly for an official connector.
  */
 type Target =
   | { readonly kind: 'enable'; readonly bundle: BundleInfo; readonly connector?: OfficialBundleCatalogEntry }
@@ -40,18 +40,19 @@ type Target =
  * Classify a card's plugin against one plugin manager listing; the catalog and the card share this classification.
  * @param bundles - one listing from the plugin manager.
  * @param name - the plugin's package name.
- * @returns `enable` for an eligible plugin or an installed, usable official connector, `install` for an official
- * connector the profile does not hold, or undefined for anything else, which neither the catalog nor a card offers.
+ * @returns `enable` for an eligible plugin or a shipped or installed, usable official connector, `install` for an
+ * official connector neither the installation nor the profile holds, or undefined for anything else, which neither the
+ * catalog nor a card offers.
  */
 export function targetOf(bundles: readonly BundleInfo[], name: string): Target | undefined {
   const bundle = bundles.find(item => item.name === name)
   const connector = OFFICIAL_CONNECTOR_CATALOG.find(item => item.packageName === name)
   if (connector === undefined) return bundle !== undefined && eligible(bundle) ? { kind: 'enable', bundle } : undefined
-  if (bundle?.installed !== true) return { kind: 'install', connector }
+  if (bundle === undefined || !(bundle.installed || bundle.optional)) return { kind: 'install', connector }
   return usable(bundle) ? { kind: 'enable', bundle, connector } : undefined
 }
 
-/** Whether a card could offer a connector now: the profile does not hold it, or holds it usable and switched off. */
+/** Whether a card could offer a connector now: nothing holds it, or it is held usable and switched off. */
 function offerable(target: Target | undefined): boolean {
   return target?.kind === 'install' || (target?.kind === 'enable' && !target.bundle.enabled)
 }

@@ -18,9 +18,13 @@ const OUTPUT = 'packages/util/official-bundles/src/catalog.generated.ts'
  * Read complete metadata without importing or activating any provider code.
  * @param root - Repository root containing the catalog's public packages.
  * @param names - Catalog admission list; defaults to the on-demand list.
+ * @param delivery - `on-demand` requires every entry to stay outside the DSH installation's runtime dependency closure,
+ * `shipped` requires every entry inside it.
  * @returns Offline entries in admission order, with metadata from the owning packages.
  */
-export function generateOfficialBundleCatalog(root: string, names: readonly string[] = ON_DEMAND_BUNDLES): OfficialBundleCatalogEntry[] {
+export function generateOfficialBundleCatalog(
+  root: string, names: readonly string[] = ON_DEMAND_BUNDLES, delivery: 'on-demand' | 'shipped' = 'on-demand',
+): OfficialBundleCatalogEntry[] {
   if (names.length === 0 || new Set(names).size !== names.length) throw new Error('An Official catalog must contain distinct package names')
   const manifests = new Map<string, { path: string; private: boolean; bundle: boolean; platforms?: DshBundleManifest['platforms']; runtime: string[] }>()
   for (const path of globSync(['packages/*/*/package.json', 'apps/*/package.json', 'vendor/*/package.json', 'vendor/im/*/package.json'], { cwd: root }).map(path => path.replaceAll('\\', '/')).sort()) {
@@ -38,15 +42,22 @@ export function generateOfficialBundleCatalog(root: string, names: readonly stri
       ...manifest.dsh?.bundle?.platforms === undefined ? {} : { platforms: manifest.dsh.bundle.platforms },
       runtime: runtime.flatMap(section => Object.keys(manifest[section] ?? {})) })
   }
-  const visited = new Set<string>()
-  const checkInstallation = (name: string): void => {
-    if (visited.has(name)) return
-    visited.add(name)
-    if (names.includes(name)) throw new Error(`${name}: Official catalog packages must not be installed by the DSH distribution`)
-    for (const dependency of manifests.get(name)?.runtime ?? []) checkInstallation(dependency)
+  const installation = new Set<string>()
+  const install = (name: string): void => {
+    if (installation.has(name)) return
+    installation.add(name)
+    for (const dependency of manifests.get(name)?.runtime ?? []) install(dependency)
   }
   if (!manifests.has('@deepseek-ai/dsh')) throw new Error('Official catalog requires the DSH installation manifest')
-  checkInstallation('@deepseek-ai/dsh')
+  install('@deepseek-ai/dsh')
+  for (const name of names) {
+    if (delivery === 'on-demand' && installation.has(name)) {
+      throw new Error(`${name}: Official on-demand catalog packages must not be installed by the DSH distribution`)
+    }
+    if (delivery === 'shipped' && !installation.has(name)) {
+      throw new Error(`${name}: Official shipped catalog packages must be installed by the DSH distribution`)
+    }
+  }
   return names.map((packageName) => {
     const entry = manifests.get(packageName)
     if (entry === undefined || !entry.path.startsWith('packages/') || !packageName.startsWith('@deepseek-ai/dsh-') || entry.private || !entry.bundle) {
@@ -131,7 +142,7 @@ function localized(value: LocalizedText): string {
  * @param check - Reject drift without changing the generated file.
  */
 export function syncOfficialBundleCatalog(root: string, check: boolean): void {
-  const source = renderOfficialBundleCatalog(generateOfficialBundleCatalog(root), generateOfficialBundleCatalog(root, CONNECTOR_BUNDLES))
+  const source = renderOfficialBundleCatalog(generateOfficialBundleCatalog(root), generateOfficialBundleCatalog(root, CONNECTOR_BUNDLES, 'shipped'))
   const path = resolve(root, OUTPUT)
   let current: string | undefined
   try { current = readFileSync(path, 'utf8') }
