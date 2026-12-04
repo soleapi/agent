@@ -124,7 +124,7 @@ describe('image generation', () => {
     expect(declared(adapter.requests[1])).toEqual(TOOLS)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ url: `${ORIGIN}/v1/images/generations`, authorization: 'Bearer sole_oat_test' })
-    expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2.6-sunburst', prompt: 'a red fox', n: 1, size: '2560x1440' })
+    expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2.6-sunburst', prompt: 'a red fox', n: 1, stream: true, size: '2560x1440' })
     const images = await ctx.imageGeneration.list()
     expect(images).toHaveLength(1)
     expect(images[0]).toMatchObject({ prompt: 'a red fox', model: 'gpt-image-2.6-sunburst', family: 'openai', width: 16, height: 9,

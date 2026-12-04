@@ -505,7 +505,7 @@ async function acceptsImages(ctx: Context, agent: Agent, signal: AbortSignal): P
 function renderImages(value: GenerateImageValue): ContentBlock[] {
   const count = value.images.length
   const blocks: ContentBlock[] = [{ type: 'text', text: [
-    `Generated ${String(count)} image${count === 1 ? '' : 's'} with ${value.model} and saved ${count === 1 ? 'it' : 'them'} to the user's gallery, which shows ${count === 1 ? 'it' : 'them'} to the user.`,
+    `Generated ${String(count)} image${count === 1 ? '' : 's'} with ${value.model} and saved ${count === 1 ? 'it' : 'them'} to the user's gallery. The conversation does not display ${count === 1 ? 'it' : 'them'} automatically: show ${count === 1 ? 'it' : 'each one'} in your reply as ![description](</path>) using the path below.`,
     ...value.images.map(image => `- ${image.id}: ${image.path}${image.width === undefined ? '' : ` (${String(image.width)}x${String(image.height)})`}`),
     'Pass a gallery id in reference_images to edit an image.',
     ...value.text === undefined ? [] : [`Model note: ${value.text}`],

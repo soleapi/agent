@@ -4,6 +4,7 @@
  */
 import { ImageGenerationError } from './error.ts'
 import { mediaTypeOf } from './image-bytes.ts'
+import { readEvents } from './sse.ts'
 import type { GalleryMediaType, ImageModel } from './types.ts'
 
 /** Aspect ratios the image tool accepts; each family accepts a subset. */
@@ -105,20 +106,25 @@ async function generateOpenai(
 ): Promise<ImageResult> {
   const size = openaiSize(request.aspectRatio, request.resolution)
   let response: Response
+  // Streaming makes the gateway answer with headers at once, so a proxy deadline on the first byte
+  // (Cloudflare's 524 after 100 seconds) does not cut off a slow generation.
   if (request.references.length === 0) {
-    const body = { model: request.model.id, prompt: request.prompt, n: request.count, ...size === undefined ? {} : { size } }
+    const body = { model: request.model.id, prompt: request.prompt, n: request.count, stream: true, ...size === undefined ? {} : { size } }
     response = await fetch('/v1/images/generations', { method: 'POST', body: JSON.stringify(body) }, signal)
   } else {
     const form = new FormData()
     form.set('model', request.model.id)
     form.set('prompt', request.prompt)
     form.set('n', String(request.count))
+    form.set('stream', 'true')
     if (size !== undefined) form.set('size', size)
     for (const image of request.references) {
       form.append('image[]', new Blob([new Uint8Array(image.bytes)], { type: image.mediaType }), image.name)
     }
     response = await fetch('/v1/images/edits', { method: 'POST', body: form }, signal)
   }
+  if (response.ok && response.body !== null && isEventStream(response)) return await readOpenaiStream(response.body)
+  // A gateway that ignores `stream` answers with the ordinary JSON body.
   const body = await readJson(response)
   const data = isRecord(body) && Array.isArray(body.data) ? body.data : []
   const images: GeneratedImage[] = []
@@ -126,6 +132,38 @@ async function generateOpenai(
     if (!isRecord(item)) continue
     if (typeof item.b64_json === 'string') images.push(decoded(item.b64_json))
     else if (typeof item.url === 'string') images.push(identified(await download(item.url, signal)))
+  }
+  if (images.length === 0) throw new ImageGenerationError('The model returned no image.', 'IMAGE_NO_IMAGE')
+  return { images, text: '' }
+}
+
+function isEventStream(response: Response): boolean {
+  return response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream') === true
+}
+
+/**
+ * Read the final images of an OpenAI image stream: `image_generation.completed` and `image_edit.completed`
+ * events carry them; partial images are skipped.
+ * @throws ImageGenerationError for an `error` event or a stream that ends without an image.
+ */
+async function readOpenaiStream(body: ReadableStream<Uint8Array>): Promise<ImageResult> {
+  const images: GeneratedImage[] = []
+  for await (const { event, data } of readEvents(body)) {
+    if (data === '[DONE]') break
+    let parsed: unknown
+    try { parsed = JSON.parse(data) as unknown }
+    catch (_notJson) {
+      // Keep-alive or vendor events that are not JSON carry no image.
+      continue
+    }
+    if (!isRecord(parsed)) continue
+    const type = typeof parsed.type === 'string' ? parsed.type : event
+    if (type === 'error' || isRecord(parsed.error)) {
+      const error = isRecord(parsed.error) ? parsed.error : parsed
+      const message = typeof error.message === 'string' ? error.message : 'the image stream reported an error'
+      throw new ImageGenerationError(`SoleAPI returned an error: ${message}`, 'IMAGE_REQUEST_FAILED')
+    }
+    if (type.endsWith('.completed') && typeof parsed.b64_json === 'string') images.push(decoded(parsed.b64_json))
   }
   if (images.length === 0) throw new ImageGenerationError('The model returned no image.', 'IMAGE_NO_IMAGE')
   return { images, text: '' }

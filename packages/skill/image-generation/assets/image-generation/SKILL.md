@@ -12,5 +12,5 @@ description: Generate or edit images with GPT and Gemini image models through So
 - `aspect_ratio` follows the intended use: 16:9 for banners and slides, 9:16 for phone screens and posters, 1:1 when unspecified. GPT models accept 1:1, 3:2, 2:3, 16:9, and 9:16 only.
 - Request `count` above 1 only when the user asks for options or variations; every image is billed.
 - To edit or continue from an earlier image, pass its gallery id (`img_...`) in `reference_images`. A user's image file can be passed by its path.
-- The images are shown to the user in the conversation and kept in the gallery; do not describe the result at length or repeat the file paths unless asked.
+- Every generated image is kept in the gallery, but the conversation does not display it on its own. After each successful call, show every returned image in your reply with Markdown, `![short description](</absolute/path/from/the/result.png>)`, using the path the result names. Do not describe the result at length.
 - If a call reports that sign-in is required, ask the user to sign in to SoleAPI; do not retry until they have.

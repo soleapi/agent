@@ -77,7 +77,7 @@ describe('GPT image requests', () => {
     const { calls, fetch } = recorder(Response.json({ data: [{ b64_json: b64(image) }, { b64_json: b64(image) }] }))
     const result = await generate(request({ count: 2, aspectRatio: '3:2' }), fetch, never, AbortSignal.timeout(1000))
     expect(calls[0]?.path).toBe('/v1/images/generations')
-    expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2', prompt: 'a cat', n: 2, size: '1536x1024' })
+    expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2', prompt: 'a cat', n: 2, stream: true, size: '1536x1024' })
     expect(result.images).toHaveLength(2)
     expect(result.images[0]?.mediaType).toBe('image/png')
   })
@@ -90,10 +90,41 @@ describe('GPT image requests', () => {
     const form = calls[0]?.body as FormData
     expect(form.get('model')).toBe('gpt-image-2')
     expect(form.get('n')).toBe('1')
+    expect(form.get('stream')).toBe('true')
     expect(form.has('size')).toBe(false)
     const file = form.getAll('image[]')[0] as File
     expect(file.name).toBe('ref.png')
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(reference)
+  })
+
+  const stream = (text: string): Response => {
+    const bytes = new TextEncoder().encode(text)
+    // Split mid-event so the reader has to join chunks.
+    const body = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(bytes.slice(0, 17)); controller.enqueue(bytes.slice(17)); controller.close()
+    } })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } })
+  }
+
+  it('reads completed images from an SSE stream and skips partial images', async () => {
+    const image = png(5, 5)
+    const sse = [
+      ': keep-alive', '',
+      'event: image_generation.partial_image', `data: ${JSON.stringify({ type: 'image_generation.partial_image', b64_json: b64(png(1, 1)) })}`, '',
+      'event: image_generation.completed', `data: ${JSON.stringify({ type: 'image_generation.completed', b64_json: b64(image) })}`, '',
+      'data: [DONE]', '', '',
+    ].join('\n')
+    const result = await generate(request({}), recorder(stream(sse)).fetch, never, AbortSignal.timeout(1000))
+    expect(result.images).toHaveLength(1)
+    expect(result.images[0]?.bytes).toEqual(image)
+  })
+
+  it('reports an error event and a stream without an image', async () => {
+    const failing = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: 'moderation_blocked' } })}\n\n`
+    await expect(generate(request({}), recorder(stream(failing)).fetch, never, AbortSignal.timeout(1000)))
+      .rejects.toMatchObject({ code: 'IMAGE_REQUEST_FAILED', message: 'SoleAPI returned an error: moderation_blocked' })
+    await expect(generate(request({}), recorder(stream(': ping\n\ndata: [DONE]\n\n')).fetch, never, AbortSignal.timeout(1000)))
+      .rejects.toMatchObject({ code: 'IMAGE_NO_IMAGE' })
   })
 
   it('downloads images returned as URLs', async () => {
