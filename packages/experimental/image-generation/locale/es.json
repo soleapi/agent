@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Generación de imágenes",
+    "description": "Genera y edita imágenes con modelos de imagen GPT y Gemini, y guárdalas en la galería local."
+  }
+}
