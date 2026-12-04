@@ -223,3 +223,14 @@ describe('compatibility warning', () => {
     )
   })
 })
+
+describe('workspace packages', () => {
+  it('admits every workspace package at the running dsh version', () => {
+    const packages = fileURLToPath(new URL('../../../', import.meta.url))
+    const issues = fs.globSync('*/*/package.json', { cwd: packages })
+      .map(file => JSON.parse(fs.readFileSync(`${packages}${file}`, 'utf8')) as object)
+      .map(manifest => evaluatePluginCompatibility(manifest))
+      .filter(issue => issue !== undefined)
+    expect(issues).toEqual([])
+  })
+})
