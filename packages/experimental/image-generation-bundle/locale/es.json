@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Generación de imágenes",
-    "description": "Dibuja y edita imágenes con GPT y Gemini a través de SoleAPI y explóralas en la galería de la barra lateral.",
-    "detail": "docs/DETAIL.md"
-  }
-}

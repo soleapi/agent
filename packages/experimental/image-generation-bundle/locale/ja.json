@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "画像生成",
-    "description": "SoleAPI 経由で GPT と Gemini を使って画像を描画・編集し、サイドバーのギャラリーで閲覧します。",
-    "detail": "docs/DETAIL.md"
-  }
-}

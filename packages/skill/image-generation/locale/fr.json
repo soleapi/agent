@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Génération d’images",
+    "description": "Générez et modifiez des images avec les modèles d’image GPT et Gemini, et conservez-les dans la galerie locale.",
+    "detail": "docs/DETAIL.md"
+  }
+}

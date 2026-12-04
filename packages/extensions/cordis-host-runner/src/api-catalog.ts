@@ -2414,6 +2414,42 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'imageGeneration',
+    summary: 'Image tools, the gallery, and the `imageGeneration` Remote namespace.',
+    description: 'Image tools, the gallery, and the `imageGeneration` Remote namespace.',
+    methods: [
+      {
+        signature: 'readonly gallery: Gallery',
+        description: 'Gallery the tools save to.',
+        parameters: [],
+      },
+      {
+        signature: '@Remote async list(): Promise<GalleryImage[]>',
+        description: 'List the gallery, newest first.',
+        parameters: [],
+        returns: 'gallery records.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *follow(signal: AbortSignal): AsyncIterable<GalleryImage[]>',
+        description: 'Follow the gallery: the current listing, then a new listing after each change.',
+        parameters: [{ name: 'signal', description: 'Client observation lifetime.' }],
+        returns: 'complete listings, newest image first.',
+      },
+      {
+        signature: '@Remote async delete(id: string): Promise<void>',
+        description: 'Delete one gallery image.',
+        parameters: [{ name: 'id', description: 'gallery id.' }],
+        returns: 'after the image left the gallery.',
+      },
+      {
+        signature: '@Remote async models(): Promise<ImageModel[]>',
+        description: 'List the image models SoleAPI offers.',
+        parameters: [],
+        returns: 'image models in catalog order.',
+      },
+    ],
+  },
+  {
     key: 'inspector',
     summary: 'Shared Host/Client service façade over the realm\'s source publisher.',
     description: 'Shared Host/Client service façade over the realm\'s source publisher.',
@@ -8257,6 +8293,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface FsWriteOutcome {\n    operation: \'create\' | \'update\';\n    version: FsVersion;\n    before: string | null;\n    after: string;\n}',
   },
   {
+    name: 'Gallery',
+    declaration: 'export class Gallery {\n    constructor(readonly root: string);\n    async save(bytes: Uint8Array, mediaType: GalleryMediaType, entry: GalleryEntry): Promise<GalleryImage>;\n    async list(): Promise<GalleryImage[]>;\n    async get(id: string): Promise<GalleryImage | undefined>;\n    async read(id: string): Promise<{\n        image: GalleryImage;\n        bytes: Uint8Array;\n    } | undefined>;\n    fileOf(image: GalleryImage): string;\n    async remove(id: string): Promise<boolean>;\n    onChange(listener: () => void): () => void;\n}',
+  },
+  {
+    name: 'GalleryEntry',
+    declaration: 'export type GalleryEntry = Omit<GalleryImage, \'id\' | \'createdAt\' | \'mediaType\' | \'bytes\' | \'width\' | \'height\'>;',
+  },
+  {
+    name: 'GalleryImage',
+    declaration: 'export interface GalleryImage {\n    readonly id: string;\n    readonly createdAt: number;\n    readonly prompt: string;\n    readonly model: string;\n    readonly family: ImageFamily;\n    readonly mediaType: GalleryMediaType;\n    readonly bytes: number;\n    readonly width?: number;\n    readonly height?: number;\n    readonly aspectRatio?: string;\n    readonly resolution?: string;\n    readonly sessionId?: string;\n    readonly references?: number;\n}',
+  },
+  {
+    name: 'GalleryMediaType',
+    declaration: 'export type GalleryMediaType = \'image/png\' | \'image/jpeg\' | \'image/webp\' | \'image/gif\';',
+  },
+  {
     name: 'GenerateOptions',
     declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
@@ -8381,8 +8433,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ImageBlock {\n    type: \'image\';\n    attachment: ImageAttachmentRef;\n    offloaded?: true;\n}',
   },
   {
+    name: 'ImageFamily',
+    declaration: 'export type ImageFamily = \'openai\' | \'gemini\';',
+  },
+  {
     name: 'ImageMediaType',
     declaration: 'export type ImageMediaType = \'image/png\' | \'image/jpeg\' | \'image/webp\' | \'image/gif\';',
+  },
+  {
+    name: 'ImageModel',
+    declaration: 'export interface ImageModel {\n    readonly id: string;\n    readonly name: string;\n    readonly family: ImageFamily;\n    readonly edits: boolean;\n}',
   },
   {
     name: 'ImAgentHost',

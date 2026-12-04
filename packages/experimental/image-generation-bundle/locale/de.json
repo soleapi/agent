@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Bilderzeugung",
-    "description": "Bilder mit GPT und Gemini über SoleAPI zeichnen und bearbeiten und in der Galerie der Seitenleiste ansehen.",
-    "detail": "docs/DETAIL.md"
-  }
-}

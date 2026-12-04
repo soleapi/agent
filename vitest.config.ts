@@ -390,9 +390,6 @@ export default defineConfig({
         // The speech entry also imports generated Remote definitions; voice-input.e2e.ts
         // exercises the built entry, while source tests cover mountVoiceInput.
         'packages/experimental/client-ui-voice-input/src/client/index.ts',
-        // The gallery entry binds the generated image generation Remote contribution, which exists
-        // only in lib; source tests exercise mountImageGeneration and its UI.
-        'packages/experimental/client-ui-image-generation/src/client/index.ts',
         // The permission entry binds generated Remote code; cua-permissions.e2e.ts covers
         // its built entry, while source tests exercise mountCuaPermissions and its UI.
         'packages/experimental/cua/src/client/index.ts',

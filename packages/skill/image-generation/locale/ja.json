@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "画像生成",
+    "description": "GPT と Gemini の画像モデルで画像を生成・編集し、ローカルのギャラリーに保存します。",
+    "detail": "docs/DETAIL.md"
+  }
+}
