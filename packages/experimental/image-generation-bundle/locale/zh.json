@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "图像生成",
+    "description": "通过 SoleAPI 调用 GPT 和 Gemini 画图、改图，并在侧栏画廊中浏览。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

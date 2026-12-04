@@ -91,7 +91,7 @@ async function harness(script: StreamChunk[][], options: { signedIn?: boolean; g
   }
   await ctx.plugin(Connection)
   const gallery = join(root, 'gallery')
-  await ctx.plugin(ImageGeneration, { origin: ORIGIN, root: gallery, defaultModel: 'gpt-image-2.6-sunburst' })
+  await ctx.plugin(ImageGeneration, ImageGeneration.Config({ origin: ORIGIN, root: gallery, defaultModel: 'gpt-image-2.6-sunburst' }))
   const adapter = new ScriptedAdapter(script)
   ctx.llm.registerAdapter(['fixture'], adapter)
   const agent = await loop.create(brandString<SessionId>(`image-${randomUUID()}`), { provider: 'fixture', model: 'fixture' }, { cwd: root })

@@ -44,8 +44,8 @@ declare module '@deepseek-ai/cordis' {
 /** Path of the Fetch route serving gallery image bytes. */
 export const GALLERY_FILE_PATH = '/api/image-generation/file'
 
-/** Deployment settings of the image tools and gallery. */
-export interface Config {
+/** Deployment settings of the image tools and gallery, after schema defaults have been applied. */
+export interface ResolvedConfig {
   /** SoleAPI origin the gateway requests and the public model catalog are sent to. */
   origin: string
   /** Absolute gallery directory. */
@@ -65,6 +65,9 @@ export interface Config {
   /** Maximum bytes of one reference image or one downloaded result. */
   maxImageBytes: number
 }
+
+/** Deployment settings as written in cordis.yml: every field with a default may be omitted. */
+export type Config = Pick<ResolvedConfig, 'origin' | 'root' | 'defaultModel'> & Partial<ResolvedConfig>
 
 const SKILL_NAME = 'image-generation'
 const TOOL_NAMES: readonly string[] = ['generate_image', 'list_image_models']
@@ -152,7 +155,7 @@ export interface GenerateImageValue {
 /** Image tools, the gallery, and the `imageGeneration` Remote namespace. */
 export default class ImageGeneration extends TypertRemoteService {
   static inject = ['tools', 'agents', 'skills', 'deepseekAccount', 'fs', 'workingDirectory']
-  static Config: z<Config> = z.object({
+  static Config: z<Config, ResolvedConfig> = z.object({
     origin: z.string().required(),
     root: z.string().required(),
     defaultModel: z.string().min(1).required(),
@@ -170,7 +173,7 @@ export default class ImageGeneration extends TypertRemoteService {
   private readonly catalog: ImageModelCatalog
   private readonly lifetime = new AbortController()
 
-  constructor(ctx: Context, private readonly config: Config) {
+  constructor(ctx: Context, private readonly config: ResolvedConfig) {
     super(ctx, 'imageGeneration', { namespace: 'imageGeneration' })
     const origin = new URL(config.origin)
     if (origin.username !== '' || origin.password !== ''

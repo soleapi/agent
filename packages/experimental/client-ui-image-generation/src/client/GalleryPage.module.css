@@ -1,0 +1,244 @@
+/* Page frame, header bar, and scroll column follow the Plugins and Automations pages. */
+.page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-specific-main-fill) fixed;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.pageBar {
+  --gallery-bar-top-inset: 16px;
+  --dsh-scrollbar-width: 9px;
+  flex: none;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  padding: 0 clamp(24px, 4vw, 48px);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+/* Collapsing the sidebar moves the macOS window controls above the page; the bar then clears them. */
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBar {
+  --gallery-bar-top-inset: calc(8px + var(--dsh-frame-top-clearance, 0px));
+}
+
+.pageHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--gallery-bar-top-inset) 0 16px;
+}
+
+/* First-level page title step shared with the Plugins and Automations pages. */
+.pageHeading h1 {
+  margin: 0;
+  font-size: 27px;
+  line-height: 34px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.count {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+.pageScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  --dsh-scrollbar-width: 9px;
+  --dsh-scrollbar-thumb-border: 2px;
+}
+
+.pageContent {
+  max-width: calc(1120px + 2 * clamp(24px, 4vw, 48px));
+  margin: 0 auto;
+  padding: 24px clamp(24px, 4vw, 48px) 48px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 767px) {
+  .pageContent,
+  .pageBar {
+    padding-inline: 20px;
+  }
+}
+
+.notice {
+  margin: 0 0 16px;
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 13px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skeleton {
+  aspect-ratio: 1;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-card-fill);
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  background: var(--dsw-alias-card-fill);
+  cursor: zoom-in;
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.thumb:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: -2px;
+}
+
+.caption {
+  padding: 10px 12px 12px;
+}
+
+.prompt {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.meta span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Actions float over the image's top-right corner while the card is hovered or focused. */
+.actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-specific-menu);
+  box-shadow: var(--dsw-shadow-sm);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.card:hover .actions,
+.card:focus-within .actions {
+  opacity: 1;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.action:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.action:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 96px 24px;
+  text-align: center;
+}
+
+.empty h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.empty p {
+  max-width: 420px;
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
+.confirmActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.danger {
+  color: var(--dsw-alias-state-error-primary);
+}
