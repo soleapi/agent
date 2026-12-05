@@ -12,7 +12,7 @@ import {
   reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion,
   type ProfileContext, type RuntimeResolution,
 } from '@deepseek-ai/dsh-app-boot'
-import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG } from '@deepseek-ai/dsh-official-bundles'
+import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
 import PluginManager, { type Config, type PluginChange, type PluginInstallLogChunk, type PluginInstallProgress, type PluginInstallRequestId } from '../src/index.ts'
 import type { PluginEntryId, PluginOperation } from '../src/types.ts'
 import Hmr from '@deepseek-ai/dsh-hmr'
@@ -1192,6 +1192,24 @@ it.each(OPTIONAL_BUNDLES)('offers %s switched off and never removable', async (o
   expect(await manager.setBundleEnabled(offered, true)).toMatchObject({ application: 'applied' })
   expect((await manager.listBundles()).find(row => row.name === offered)).toMatchObject({ enabled: true, optional: true, removable: false })
   expect(await manager.removeBundle(offered)).toMatchObject({ changed: false, application: 'failed' })
+})
+
+it('offers a shipped bundle the web template selects on the Official tab to profiles that predate it', async () => {
+  const shipped = '@deepseek-ai/dsh-image-generation'
+  expect(PROFILE_TEMPLATES.web!.bundles).toContain(shipped)
+  const { manager, profile } = await fixture()
+  const supplied = join(profile.home, 'node_modules', shipped)
+  mkdirSync(supplied, { recursive: true })
+  writeFileSync(join(supplied, 'package.json'), JSON.stringify({
+    name: shipped, version: '3.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  writeFileSync(join(supplied, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'shipped-row', name: './plugin.mjs' }] }]))
+  writeFileSync(join(supplied, 'plugin.mjs'), 'export function apply(ctx) { ctx.provide("shippedProbe", true) }\n')
+  writeFileSync(profile.installAnchor, JSON.stringify({ name: 'installation', dependencies: { [shipped]: '3.0.0' } }))
+  expect((await manager.listBundles()).find(row => row.name === shipped))
+    .toMatchObject({ enabled: false, installed: false, official: true, optional: false, removable: false })
+  expect(await manager.setBundleEnabled(shipped, true)).toMatchObject({ application: 'applied' })
+  expect((await manager.listBundles()).find(row => row.name === shipped)).toMatchObject({ enabled: true, official: true, removable: false })
 })
 
 it('removes a selected bundle no dependency holds by deselecting it without pnpm', async () => {

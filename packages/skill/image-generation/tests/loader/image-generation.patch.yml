@@ -1,0 +1,43 @@
+# Test-only patch over the shipped headless profile and this plugin's own bundle patch.
+# The fixtures replace only the model, the SoleAPI account, and deployment paths.
+- id: headless-startup
+  disabled: true
+
+- id: headless-runner
+  disabled: true
+
+- id: agent-loop
+  config:
+    agents:
+      - id: main
+        provider: image-generation-mock
+        model: image-generation-mock
+        cwd: !!js process.cwd()
+
+- id: session-persistence-jsonl
+  config:
+    root: './.sessions'
+    compression: none
+
+# The fixture plugin provides a signed-in account in place of the interactive sign-in.
+- id: deepseek-account
+  disabled: true
+
+- id: soleapi
+  disabled: true
+
+- id: image-generation
+  config:
+    origin: !!js process.env.DSH_SOLEAPI_ORIGIN
+    root: !!js "process.cwd() + '/.gallery'"
+    defaultModel: gpt-image-2.6-sunburst
+
+- insert:
+    - id: image-generation-fixtures
+      name: './fixture-plugin.ts'
+
+- id: sandbox-policy
+  inject: []
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.cwd()

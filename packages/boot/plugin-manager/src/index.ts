@@ -26,7 +26,7 @@ import {
   getDshRuntimeVersion, ResolutionRestartRequired,
   assertBundlePlatform, UnsupportedBundlePlatformError,
 } from '@deepseek-ai/dsh-app-boot'
-import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
+import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROFILE_TEMPLATES, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
 import type {} from '@deepseek-ai/dsh-hmr'
 import type { ProfileContext, ProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { bundleManifest, runProfilePnpm, saveManifest } from './operations.ts'
@@ -53,6 +53,9 @@ export { classifyInstallFailure, type InstallFailureFacts } from './install-fail
 export { PluginManagerError, type PluginManagerErrorCode } from './error.ts'
 export { InvalidInstallSpecError, parseInstallSpec, type ParsedInstallSpec } from './install-spec.ts'
 export type { InstallTarget, InstallTargetRefusal } from './install-target.ts'
+
+/** Bundles some shipped profile template selects. */
+const TEMPLATE_BUNDLES: ReadonlySet<string> = new Set(Object.values(PROFILE_TEMPLATES).flatMap(template => template.bundles))
 
 /** The pnpm executable and limits for diagnostics and plugin registry requests. Plugins install only from SoleAPI's plugin registry. */
 export interface Config {
@@ -428,7 +431,8 @@ export class PluginManager extends TypertRemoteService {
       const enabled = selected.includes(name)
       const shipped = Object.hasOwn(installation.dependencies ?? {}, name)
       const offered = catalog.get(name)
-      const official = optional || offered !== undefined
+      // A shipped bundle a template selects is official too: profiles created earlier can switch it on from the Official tab.
+      const official = optional || offered !== undefined || (shipped && TEMPLATE_BUNDLES.has(name))
       let target: Pick<BundleInfo, 'installTarget'> = {}
       let targetError: ManagementError | undefined
       if (offered !== undefined) {

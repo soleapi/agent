@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "图像生成",
+    "description": "使用 GPT 和 Gemini 图像模型生成和编辑图片，并保存在本地画廊。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

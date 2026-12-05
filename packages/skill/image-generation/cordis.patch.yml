@@ -1,0 +1,9 @@
+- insert:
+    - id: image-generation
+      name: '@deepseek-ai/dsh-image-generation'
+      config:
+        origin: !!js "process.env.DSH_SOLEAPI_ORIGIN || 'https://soleapi.com'"
+        root: !!js dshHomePath('image-generation', 'gallery')
+        defaultModel: gpt-image-2.6-sunburst
+    - id: ui-image-generation
+      name: '@deepseek-ai/dsh-client-ui-image-generation'
