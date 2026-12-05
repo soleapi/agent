@@ -2,8 +2,8 @@
  * Image generation through the SoleAPI gateway in the official OpenAI Images and Gemini `generateContent` formats,
  * with a local gallery. The `generate_image` and `list_image_models` tools are added for an Agent after the bundled
  * `image-generation` skill loads; each generated image is stored in the gallery directory and, when the calling model
- * accepts images, attached to the tool result. The `imageGeneration` Remote namespace lists, follows, and deletes
- * gallery images, and `GET /api/image-generation/file?id=` serves their bytes to owner Peers.
+ * accepts images, attached to the tool result. The `imageGeneration` Remote namespace follows and deletes gallery
+ * images, and `GET /api/image-generation/file?id=` serves their bytes to owner Peers.
  * @module @deepseek-ai/dsh-image-generation
  */
 import { readFile } from 'node:fs/promises'
@@ -62,7 +62,7 @@ export interface ResolvedConfig {
   maxImagesPerCall: number
   /** Maximum reference images of one call. */
   maxReferenceImages: number
-  /** Maximum bytes of one reference image or one downloaded result. */
+  /** Maximum bytes of one reference image. */
   maxImageBytes: number
 }
 
@@ -136,7 +136,7 @@ interface GenerateImageArgs {
 }
 
 /** Canonical result of one `generate_image` call. */
-export interface GenerateImageValue {
+interface GenerateImageValue {
   model: string
   prompt: string
   text?: string
@@ -195,15 +195,6 @@ export default class ImageGeneration extends TypertRemoteService {
   }
 
   /**
-   * List the gallery, newest first.
-   * @returns gallery records.
-   */
-  @Remote
-  async list(): Promise<GalleryImage[]> {
-    return await this.gallery.list()
-  }
-
-  /**
    * Follow the gallery: the current listing, then a new listing after each change.
    * @param signal - Client observation lifetime.
    * @returns complete listings, newest image first.
@@ -235,19 +226,6 @@ export default class ImageGeneration extends TypertRemoteService {
   @Remote
   async delete(id: string): Promise<void> {
     if (!await this.gallery.remove(id)) throw new RemoteError('image-generation/not-found', `No gallery image ${id}`, { id })
-  }
-
-  /**
-   * List the image models SoleAPI offers.
-   * @returns image models in catalog order.
-   */
-  @Remote
-  async models(): Promise<ImageModel[]> {
-    try { return [...await this.catalog.list()] }
-    catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      throw new RemoteError('image-generation/catalog-unavailable', reason, { reason }, { cause: error })
-    }
   }
 
   private registerTools(ctx: Context): void {
@@ -355,7 +333,7 @@ export default class ImageGeneration extends TypertRemoteService {
       ...args.resolution === undefined ? {} : { resolution: args.resolution },
     }
     let result
-    try { result = await generate(request, this.gateway(), (url, abort) => this.download(url, abort), signal) }
+    try { result = await generate(request, this.gateway(), signal) }
     catch (error) { throw this.classify(error, signal) }
     const visible = await acceptsImages(ctx, agent, signal)
     const attachments = visible ? ctx.get('attachments') : undefined
@@ -425,16 +403,6 @@ export default class ImageGeneration extends TypertRemoteService {
       }
       return response
     }
-  }
-
-  private async download(url: string, signal: AbortSignal): Promise<Uint8Array> {
-    if (!url.startsWith('https://')) throw new ImageGenerationError('The model returned an image URL that is not https.', 'IMAGE_NO_IMAGE')
-    const deadline = AbortSignal.timeout(this.config.requestTimeoutMs)
-    const response = await fetch(url, { signal: AbortSignal.any([signal, this.lifetime.signal, deadline]) })
-    if (!response.ok) throw new ImageGenerationError(`Downloading the generated image failed with ${String(response.status)}`, 'IMAGE_REQUEST_FAILED')
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.byteLength > this.config.maxImageBytes) throw new ImageGenerationError('The generated image exceeds the byte limit.', 'IMAGE_REQUEST_FAILED')
-    return bytes
   }
 
   /** Map transport failures to tool failures; the caller's own cancellation passes through. */

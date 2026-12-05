@@ -125,7 +125,7 @@ describe('image generation', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ url: `${ORIGIN}/v1/images/generations`, authorization: 'Bearer sole_oat_test' })
     expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2.6-sunburst', prompt: 'a red fox', n: 1, stream: true, size: '2560x1440' })
-    const images = await ctx.imageGeneration.list()
+    const images = await ctx.imageGeneration.gallery.list()
     expect(images).toHaveLength(1)
     expect(images[0]).toMatchObject({ prompt: 'a red fox', model: 'gpt-image-2.6-sunburst', family: 'openai', width: 16, height: 9,
       aspectRatio: '16:9', resolution: '2K', sessionId: agent.session.id })
@@ -146,7 +146,7 @@ describe('image generation', () => {
       done,
     ])
     await turn(agent)
-    const [first] = await ctx.imageGeneration.list()
+    const [first] = await ctx.imageGeneration.gallery.list()
     await writeFile(join(root, 'photo.png'), png(3, 3))
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       calls.push({ url: urlOf(input), authorization: null, body: init?.body })
@@ -161,7 +161,7 @@ describe('image generation', () => {
       { inlineData: { mimeType: 'image/png', data: Buffer.from(png(3, 3)).toString('base64') } },
       { text: 'make it blue' },
     ])
-    expect((await ctx.imageGeneration.list())[0]).toMatchObject({ prompt: 'make it blue', family: 'gemini', references: 2 })
+    expect((await ctx.imageGeneration.gallery.list())[0]).toMatchObject({ prompt: 'make it blue', family: 'gemini', references: 2 })
   })
 
   it('reports sign-in, unknown models, and invalid arguments to the model', async () => {
@@ -189,21 +189,20 @@ describe('image generation', () => {
     expect(reject).toHaveBeenCalledOnce()
   })
 
-  it('lists models, follows and deletes gallery images through the Remote methods', async () => {
+  it('follows and deletes gallery images through the Remote methods', async () => {
     const { ctx, agent } = await harness([call('skill', { name: 'image-generation' }), call('generate_image', { prompt: 'x', count: 2 }), done],
       { gateway: () => Response.json({ data: [{ b64_json: Buffer.from(png(1, 1)).toString('base64') }, { b64_json: Buffer.from(png(2, 2)).toString('base64') }] }) })
-    expect((await ctx.imageGeneration.models()).map(model => model.id)).toEqual(['gpt-image-2.6-sunburst', 'gemini-3.1-flash-image'])
     const lifetime = new AbortController()
     const follow = ctx.imageGeneration.follow(lifetime.signal)[Symbol.asyncIterator]()
     expect((await follow.next()).value).toEqual([])
     await turn(agent)
     const listing = (await follow.next()).value as { id: string }[]
     expect(listing.length).toBeGreaterThanOrEqual(1)
-    const images = await ctx.imageGeneration.list()
+    const images = await ctx.imageGeneration.gallery.list()
     expect(images).toHaveLength(2)
     await ctx.imageGeneration.delete(images[0]!.id)
     await expect(ctx.imageGeneration.delete(images[0]!.id)).rejects.toMatchObject({ code: 'image-generation/not-found' })
-    expect(await ctx.imageGeneration.list()).toHaveLength(1)
+    expect(await ctx.imageGeneration.gallery.list()).toHaveLength(1)
     lifetime.abort()
     await follow.return?.()
   })

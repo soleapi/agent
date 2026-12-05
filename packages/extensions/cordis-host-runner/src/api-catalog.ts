@@ -2424,12 +2424,6 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
-        signature: '@Remote async list(): Promise<GalleryImage[]>',
-        description: 'List the gallery, newest first.',
-        parameters: [],
-        returns: 'gallery records.',
-      },
-      {
         signature: '@Remote({ mode: \'stream\' }) async *follow(signal: AbortSignal): AsyncIterable<GalleryImage[]>',
         description: 'Follow the gallery: the current listing, then a new listing after each change.',
         parameters: [{ name: 'signal', description: 'Client observation lifetime.' }],
@@ -2440,12 +2434,6 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Delete one gallery image.',
         parameters: [{ name: 'id', description: 'gallery id.' }],
         returns: 'after the image left the gallery.',
-      },
-      {
-        signature: '@Remote async models(): Promise<ImageModel[]>',
-        description: 'List the image models SoleAPI offers.',
-        parameters: [],
-        returns: 'image models in catalog order.',
       },
     ],
   },
@@ -8294,7 +8282,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Gallery',
-    declaration: 'export class Gallery {\n    constructor(readonly root: string);\n    async save(bytes: Uint8Array, mediaType: GalleryMediaType, entry: GalleryEntry): Promise<GalleryImage>;\n    async list(): Promise<GalleryImage[]>;\n    async get(id: string): Promise<GalleryImage | undefined>;\n    async read(id: string): Promise<{\n        image: GalleryImage;\n        bytes: Uint8Array;\n    } | undefined>;\n    fileOf(image: GalleryImage): string;\n    async remove(id: string): Promise<boolean>;\n    onChange(listener: () => void): () => void;\n}',
+    declaration: 'export class Gallery {\n    constructor(private readonly root: string);\n    async save(bytes: Uint8Array, mediaType: GalleryMediaType, entry: GalleryEntry): Promise<GalleryImage>;\n    async list(): Promise<GalleryImage[]>;\n    async get(id: string): Promise<GalleryImage | undefined>;\n    async read(id: string): Promise<{\n        image: GalleryImage;\n        bytes: Uint8Array;\n    } | undefined>;\n    fileOf(image: GalleryImage): string;\n    async remove(id: string): Promise<boolean>;\n    onChange(listener: () => void): () => void;\n}',
   },
   {
     name: 'GalleryEntry',
@@ -8439,10 +8427,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ImageMediaType',
     declaration: 'export type ImageMediaType = \'image/png\' | \'image/jpeg\' | \'image/webp\' | \'image/gif\';',
-  },
-  {
-    name: 'ImageModel',
-    declaration: 'export interface ImageModel {\n    readonly id: string;\n    readonly name: string;\n    readonly family: ImageFamily;\n    readonly edits: boolean;\n}',
   },
   {
     name: 'ImAgentHost',

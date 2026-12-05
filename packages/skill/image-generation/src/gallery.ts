@@ -47,7 +47,7 @@ export class Gallery {
   private readonly listeners = new Set<() => void>()
 
   /** @param root - absolute directory holding the images. */
-  constructor(readonly root: string) {}
+  constructor(private readonly root: string) {}
 
   /**
    * Store one image and its metadata.

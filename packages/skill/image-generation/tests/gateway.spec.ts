@@ -23,7 +23,6 @@ function recorder(...responses: Response[]) {
 }
 
 const request = (overrides: Partial<ImageRequest>): ImageRequest => ({ model: GPT, prompt: 'a cat', count: 1, references: [], ...overrides })
-const never = (): Promise<Uint8Array> => Promise.reject(new Error('no download expected'))
 
 describe('public catalog', () => {
   const route = (source: string, taskType: string, path: string) => ({ source, taskType, path })
@@ -75,7 +74,7 @@ describe('GPT image requests', () => {
   it('sends a generation as JSON and decodes b64_json images', async () => {
     const image = png(4, 3)
     const { calls, fetch } = recorder(Response.json({ data: [{ b64_json: b64(image) }, { b64_json: b64(image) }] }))
-    const result = await generate(request({ count: 2, aspectRatio: '3:2' }), fetch, never, AbortSignal.timeout(1000))
+    const result = await generate(request({ count: 2, aspectRatio: '3:2' }), fetch, AbortSignal.timeout(1000))
     expect(calls[0]?.path).toBe('/v1/images/generations')
     expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2', prompt: 'a cat', n: 2, stream: true, size: '1536x1024' })
     expect(result.images).toHaveLength(2)
@@ -85,7 +84,7 @@ describe('GPT image requests', () => {
   it('sends reference images as an edit form', async () => {
     const reference = png(2, 2)
     const { calls, fetch } = recorder(Response.json({ data: [{ b64_json: b64(png(1, 1)) }] }))
-    await generate(request({ references: [{ bytes: reference, mediaType: 'image/png', name: 'ref.png' }] }), fetch, never, AbortSignal.timeout(1000))
+    await generate(request({ references: [{ bytes: reference, mediaType: 'image/png', name: 'ref.png' }] }), fetch, AbortSignal.timeout(1000))
     expect(calls[0]?.path).toBe('/v1/images/edits')
     const form = calls[0]?.body as FormData
     expect(form.get('model')).toBe('gpt-image-2')
@@ -114,37 +113,28 @@ describe('GPT image requests', () => {
       'event: image_generation.completed', `data: ${JSON.stringify({ type: 'image_generation.completed', b64_json: b64(image) })}`, '',
       'data: [DONE]', '', '',
     ].join('\n')
-    const result = await generate(request({}), recorder(stream(sse)).fetch, never, AbortSignal.timeout(1000))
+    const result = await generate(request({}), recorder(stream(sse)).fetch, AbortSignal.timeout(1000))
     expect(result.images).toHaveLength(1)
     expect(result.images[0]?.bytes).toEqual(image)
   })
 
   it('reports an error event and a stream without an image', async () => {
     const failing = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: 'moderation_blocked' } })}\n\n`
-    await expect(generate(request({}), recorder(stream(failing)).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(stream(failing)).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_REQUEST_FAILED', message: 'SoleAPI returned an error: moderation_blocked' })
-    await expect(generate(request({}), recorder(stream(': ping\n\ndata: [DONE]\n\n')).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(stream(': ping\n\ndata: [DONE]\n\n')).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_NO_IMAGE' })
-  })
-
-  it('downloads images returned as URLs', async () => {
-    const image = png(1, 1)
-    const { fetch } = recorder(Response.json({ data: [{ url: 'https://cdn.example/a.png' }] }))
-    const download = vi.fn(() => Promise.resolve(image))
-    const result = await generate(request({}), fetch, download, AbortSignal.timeout(1000))
-    expect(download).toHaveBeenCalledWith('https://cdn.example/a.png', expect.any(AbortSignal))
-    expect(result.images[0]?.bytes).toEqual(image)
   })
 
   it('reports the gateway error message and empty responses', async () => {
-    await expect(generate(request({}), recorder(Response.json({ error: { message: 'insufficient balance' } }, { status: 402 })).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(Response.json({ error: { message: 'insufficient balance' } }, { status: 402 })).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_REQUEST_FAILED', message: 'SoleAPI returned 402: insufficient balance' })
-    await expect(generate(request({}), recorder(new Response('bad gateway', { status: 502 })).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(new Response('bad gateway', { status: 502 })).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_REQUEST_FAILED', message: 'SoleAPI returned 502: bad gateway' })
-    await expect(generate(request({}), recorder(Response.json({ data: [] })).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(Response.json({ data: [] })).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_NO_IMAGE' })
     const unknown = Response.json({ data: [{ b64_json: b64(new Uint8Array([1, 2, 3])) }] })
-    await expect(generate(request({}), recorder(unknown).fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({}), recorder(unknown).fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_NO_IMAGE' })
   })
 })
@@ -158,7 +148,7 @@ describe('Gemini image requests', () => {
     const { calls, fetch } = recorder(reply(), reply())
     const reference = png(1, 1)
     const result = await generate(request({ model: GEMINI, count: 2, aspectRatio: '21:9', resolution: '2K',
-      references: [{ bytes: reference, mediaType: 'image/png', name: 'r.png' }] }), fetch, never, AbortSignal.timeout(1000))
+      references: [{ bytes: reference, mediaType: 'image/png', name: 'r.png' }] }), fetch, AbortSignal.timeout(1000))
     expect(calls.map(call => call.path)).toEqual(['/v1beta/models/gemini-3.1-flash-image:generateContent', '/v1beta/models/gemini-3.1-flash-image:generateContent'])
     expect(JSON.parse(calls[0]?.body as string)).toEqual({
       contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: b64(reference) } }, { text: 'a cat' }] }],
@@ -170,7 +160,7 @@ describe('Gemini image requests', () => {
 
   it('omits image config for automatic choices and reports a refusal text', async () => {
     const { calls, fetch } = recorder(answer([{ text: 'I cannot draw that.' }]))
-    await expect(generate(request({ model: GEMINI }), fetch, never, AbortSignal.timeout(1000)))
+    await expect(generate(request({ model: GEMINI }), fetch, AbortSignal.timeout(1000)))
       .rejects.toMatchObject({ code: 'IMAGE_NO_IMAGE', message: 'The model returned no image: I cannot draw that.' })
     expect((JSON.parse(calls[0]?.body as string) as { generationConfig: unknown }).generationConfig).toEqual({ responseModalities: ['IMAGE'] })
   })

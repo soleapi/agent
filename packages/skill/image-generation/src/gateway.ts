@@ -25,7 +25,7 @@ const OPENAI_SIZES: Readonly<Record<Resolution, Partial<Record<AspectRatio, stri
 }
 
 /** Aspect ratios GPT image models accept. */
-export const OPENAI_ASPECT_RATIOS: readonly AspectRatio[] = Object.keys(OPENAI_SIZES['1K']) as AspectRatio[]
+const OPENAI_ASPECT_RATIOS: readonly AspectRatio[] = Object.keys(OPENAI_SIZES['1K']) as AspectRatio[]
 
 /** One reference image sent with a request. */
 export interface ReferenceImage {
@@ -67,9 +67,6 @@ export interface ImageResult {
  */
 export type GatewayFetch = (path: string, init: { readonly method: 'POST'; readonly body: string | FormData }, signal: AbortSignal) => Promise<Response>
 
-/** Download an image a provider returned as a URL. */
-export type ImageDownload = (url: string, signal: AbortSignal) => Promise<Uint8Array>
-
 /**
  * Pixel `size` of a GPT request: absent for the automatic choice; a resolution without an aspect ratio is square.
  * @throws ImageGenerationError for an aspect ratio GPT image models do not accept.
@@ -87,23 +84,18 @@ export function openaiSize(aspectRatio: AspectRatio | undefined, resolution: Res
  * Generate the requested images through the model's official API.
  * @param request - validated request.
  * @param fetch - gateway transport carrying the credential and deadline.
- * @param download - reader for images returned as URLs.
  * @param signal - cancellation of the whole call.
  * @returns the images, in response order.
  * @throws ImageGenerationError when a response is refused or carries no image.
  */
-export async function generate(
-  request: ImageRequest, fetch: GatewayFetch, download: ImageDownload, signal: AbortSignal,
-): Promise<ImageResult> {
-  if (request.model.family === 'openai') return await generateOpenai(request, fetch, download, signal)
+export async function generate(request: ImageRequest, fetch: GatewayFetch, signal: AbortSignal): Promise<ImageResult> {
+  if (request.model.family === 'openai') return await generateOpenai(request, fetch, signal)
   // Gemini returns one image per request, so several images are several requests.
   const results = await Promise.all(Array.from({ length: request.count }, () => generateGemini(request, fetch, signal)))
   return { images: results.flatMap(result => result.images), text: results.map(result => result.text).filter(Boolean).join('\n') }
 }
 
-async function generateOpenai(
-  request: ImageRequest, fetch: GatewayFetch, download: ImageDownload, signal: AbortSignal,
-): Promise<ImageResult> {
+async function generateOpenai(request: ImageRequest, fetch: GatewayFetch, signal: AbortSignal): Promise<ImageResult> {
   const size = openaiSize(request.aspectRatio, request.resolution)
   let response: Response
   // Streaming makes the gateway answer with headers at once, so a proxy deadline on the first byte
@@ -127,12 +119,7 @@ async function generateOpenai(
   // A gateway that ignores `stream` answers with the ordinary JSON body.
   const body = await readJson(response)
   const data = isRecord(body) && Array.isArray(body.data) ? body.data : []
-  const images: GeneratedImage[] = []
-  for (const item of data) {
-    if (!isRecord(item)) continue
-    if (typeof item.b64_json === 'string') images.push(decoded(item.b64_json))
-    else if (typeof item.url === 'string') images.push(identified(await download(item.url, signal)))
-  }
+  const images = data.flatMap(item => isRecord(item) && typeof item.b64_json === 'string' ? [decoded(item.b64_json)] : [])
   if (images.length === 0) throw new ImageGenerationError('The model returned no image.', 'IMAGE_NO_IMAGE')
   return { images, text: '' }
 }
@@ -206,10 +193,7 @@ async function generateGemini(request: ImageRequest, fetch: GatewayFetch, signal
 }
 
 function decoded(base64: string): GeneratedImage {
-  return identified(new Uint8Array(Buffer.from(base64, 'base64')))
-}
-
-function identified(bytes: Uint8Array): GeneratedImage {
+  const bytes = new Uint8Array(Buffer.from(base64, 'base64'))
   const mediaType = mediaTypeOf(bytes)
   if (mediaType === undefined) throw new ImageGenerationError('The model returned an image in an unsupported encoding.', 'IMAGE_NO_IMAGE')
   return { bytes, mediaType }
