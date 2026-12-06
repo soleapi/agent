@@ -9,6 +9,7 @@ export interface ServerSentEvent {
 /**
  * Read the events of a `text/event-stream` body in arrival order.
  * @param body - response body; it is released when iteration ends.
+ * @returns the events; an event still open when the body ends is yielded last.
  */
 export async function * readEvents(body: ReadableStream<Uint8Array>): AsyncIterable<ServerSentEvent> {
   const reader = body.getReader()

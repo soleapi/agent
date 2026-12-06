@@ -1185,6 +1185,7 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   ConnectorOperationId: 'account operation id is owned by packages/client/ui-connector-account/README.md',
   SyncedConfig: 'packages/client/config/README.md',
   GalleryImage: 'local gallery listing entry is owned by packages/skill/image-generation/src/types.ts',
+  ImageModel: 'image model catalog entry is owned by packages/skill/image-generation/src/types.ts',
   CliAccountRegistration: 'vendor CLI and account registration is owned by packages/connector/cli-account/README.md',
   CliAccountHandle: 'registered account handle is owned by packages/connector/cli-account/README.md',
   UpstreamSkillsRegistration: 'entry skill and pinned upstream files registration is owned by packages/connector/upstream-skills/README.md',

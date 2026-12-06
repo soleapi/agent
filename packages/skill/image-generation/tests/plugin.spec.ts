@@ -1,9 +1,9 @@
-/** Skill admission, generation through a stubbed gateway, the gallery Remote, and the file route, in a real Agent loop. */
+/** Skill admission, generation through a stubbed gateway, the live default model, Remote methods, and the file route, in an Agent loop. */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -13,6 +13,7 @@ import { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk, 
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as ToolSkill from '@deepseek-ai/dsh-tool-skill'
+import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 import ImageGeneration, { GALLERY_FILE_PATH } from '../src/index.ts'
 import { png } from './fixtures.ts'
 
@@ -59,11 +60,17 @@ const urlOf = (input: string | URL | Request): string => input instanceof Reques
 
 interface GatewayCall { readonly url: string; readonly authorization: string | null; readonly body: unknown }
 
-async function harness(script: StreamChunk[][], options: { signedIn?: boolean; gateway?: (url: string) => Response } = {}) {
+interface HarnessOptions {
+  readonly signedIn?: boolean
+  readonly gateway?: (url: string) => Response
+  readonly catalog?: () => Response
+}
+
+async function harness(script: StreamChunk[][], options: HarnessOptions = {}) {
   const calls: GatewayCall[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = urlOf(input)
-    if (url === `${ORIGIN}/api/public/models?locale=en`) return Response.json(CATALOG)
+    if (url === `${ORIGIN}/api/public/models?locale=en`) return options.catalog?.() ?? Response.json(CATALOG)
     calls.push({ url, authorization: new Headers(init?.headers).get('authorization'), body: init?.body })
     return options.gateway?.(url) ?? Response.json({ data: [{ b64_json: Buffer.from(png(16, 9)).toString('base64') }] })
   }))
@@ -90,12 +97,13 @@ async function harness(script: StreamChunk[][], options: { signedIn?: boolean; g
     constructor(inner: Context) { super(inner, 'connection') }
   }
   await ctx.plugin(Connection)
-  const gallery = join(root, 'gallery')
-  await ctx.plugin(ImageGeneration, ImageGeneration.Config({ origin: ORIGIN, root: gallery, defaultModel: 'gpt-image-2.6-sunburst' }))
+  const configure = vi.fn((_policy: { auto?: boolean }, _owner: unknown) => () => {})
+  ctx.provide('settings', { configure } as never)
+  const live = await liveConfig(ctx, ImageGeneration, { origin: ORIGIN, root: join(root, 'gallery'), defaultModel: 'gpt-image-2.6-sunburst' })
   const adapter = new ScriptedAdapter(script)
   ctx.llm.registerAdapter(['fixture'], adapter)
   const agent = await loop.create(brandString<SessionId>(`image-${randomUUID()}`), { provider: 'fixture', model: 'fixture' }, { cwd: root })
-  return { ctx, agent, adapter, calls, routes, reject, root }
+  return { ctx, agent, adapter, calls, routes, reject, root, live, configure }
 }
 
 async function turn(agent: Agent): Promise<void> {
@@ -205,5 +213,43 @@ describe('image generation', () => {
     expect(await ctx.imageGeneration.gallery.list()).toHaveLength(1)
     lifetime.abort()
     await follow.return?.()
+  })
+
+  it('applies an edited default model to the next call and keeps its own fields off the generated settings pages', async () => {
+    const { ctx, agent, adapter, calls, live, configure } = await harness([
+      call('skill', { name: 'image-generation' }),
+      call('generate_image', { prompt: 'first' }),
+      done,
+    ])
+    const [policy, owner] = configure.mock.calls[0] as unknown[]
+    expect(policy).toEqual({ auto: false })
+    // The settings service keys page policies by the owner's own fiber; compare identities, since printing a Fiber walks Context proxies.
+    expect(Object.is((owner as Fiber).ctx.fiber, live.fiber.ctx.fiber)).toBe(true)
+    await turn(agent)
+    expect(calls.at(-1)?.url).toBe(`${ORIGIN}/v1/images/generations`)
+    await live.update({ defaultModel: 'gemini-3.1-flash-image' })
+    const gemini = Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: Buffer.from(png(2, 2)).toString('base64') } }] } }] })
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = urlOf(input)
+      if (url === `${ORIGIN}/api/public/models?locale=en`) return Response.json(CATALOG)
+      calls.push({ url, authorization: null, body: init?.body })
+      return gemini.clone()
+    })
+    adapter.script.push(call('list_image_models'), call('generate_image', { prompt: 'second' }), done)
+    await turn(agent)
+    expect(results(adapter.requests.at(-2)).at(-1)).toContain('Default model: gemini-3.1-flash-image')
+    expect(calls.at(-1)?.url).toBe(`${ORIGIN}/v1beta/models/gemini-3.1-flash-image:generateContent`)
+    expect((await ctx.imageGeneration.gallery.list())[0]).toMatchObject({ prompt: 'second', model: 'gemini-3.1-flash-image' })
+  })
+
+  it('lists the image models through the Remote method and reports an unreadable catalog', async () => {
+    let failing = false
+    const { ctx } = await harness([], { catalog: () => failing ? new Response('down', { status: 503 }) : Response.json(CATALOG) })
+    expect((await ctx.imageGeneration.models()).map(model => model.id)).toEqual(['gpt-image-2.6-sunburst', 'gemini-3.1-flash-image'])
+    failing = true
+    const fresh = await harness([], { catalog: () => new Response('down', { status: 503 }) })
+    await expect(fresh.ctx.imageGeneration.models()).rejects.toMatchObject({
+      code: 'image-generation/catalog-unavailable', details: { reason: 'SoleAPI model catalog returned 503' },
+    })
   })
 })

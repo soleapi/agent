@@ -6,8 +6,8 @@ export const NS = 'image-generation'
 
 /** English dictionary and key source. */
 export const en = {
-  panel: 'Gallery',
-  title: 'Gallery',
+  panel: 'My gallery',
+  title: 'My gallery',
   count: '{count} images',
   newImage: 'Draw an image',
   newPrompt: 'Draw an image: ',
@@ -28,6 +28,13 @@ export const en = {
   generating: 'Generating image…',
   generated: 'Generated {count} images with {model}',
   failed: 'Image generation failed',
+  defaultModel: 'Default model',
+  modelsLoading: 'Loading models…',
+  modelsRetry: 'Couldn’t load the models. Retry',
+  modelUnavailable: 'No longer offered',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'The default model could not be saved.',
 } as const
 
 /** One dictionary key. */
@@ -35,8 +42,8 @@ export type ImageGenerationKey = keyof typeof en
 
 /** Chinese dictionary. */
 export const zh: Record<ImageGenerationKey, string> = {
-  panel: '画廊',
-  title: '画廊',
+  panel: '我的画廊',
+  title: '我的画廊',
   count: '{count} 张图片',
   newImage: '画一张',
   newPrompt: '帮我画一张图：',
@@ -57,12 +64,19 @@ export const zh: Record<ImageGenerationKey, string> = {
   generating: '正在生成图片…',
   generated: '已用 {model} 生成 {count} 张图片',
   failed: '图片生成失败',
+  defaultModel: '默认模型',
+  modelsLoading: '正在加载模型…',
+  modelsRetry: '模型列表加载失败，点击重试',
+  modelUnavailable: '已不再提供',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: '默认模型保存失败。',
 }
 
 /** Japanese dictionary. */
 export const ja: Record<ImageGenerationKey, string> = {
-  panel: 'ギャラリー',
-  title: 'ギャラリー',
+  panel: 'マイギャラリー',
+  title: 'マイギャラリー',
   count: '{count} 枚の画像',
   newImage: '画像を描く',
   newPrompt: '画像を描いてください：',
@@ -83,12 +97,19 @@ export const ja: Record<ImageGenerationKey, string> = {
   generating: '画像を生成しています…',
   generated: '{model} で {count} 枚の画像を生成しました',
   failed: '画像の生成に失敗しました',
+  defaultModel: '既定のモデル',
+  modelsLoading: 'モデルを読み込み中…',
+  modelsRetry: 'モデルを読み込めませんでした。再試行',
+  modelUnavailable: '提供終了',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: '既定のモデルを保存できませんでした。',
 }
 
 /** Spanish dictionary. */
 export const es: Record<ImageGenerationKey, string> = {
-  panel: 'Galería',
-  title: 'Galería',
+  panel: 'Mi galería',
+  title: 'Mi galería',
   count: '{count} imágenes',
   newImage: 'Dibujar una imagen',
   newPrompt: 'Dibuja una imagen: ',
@@ -109,12 +130,19 @@ export const es: Record<ImageGenerationKey, string> = {
   generating: 'Generando imagen…',
   generated: '{count} imágenes generadas con {model}',
   failed: 'No se pudo generar la imagen',
+  defaultModel: 'Modelo predeterminado',
+  modelsLoading: 'Cargando modelos…',
+  modelsRetry: 'No se pudieron cargar los modelos. Reintentar',
+  modelUnavailable: 'Ya no disponible',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'No se pudo guardar el modelo predeterminado.',
 }
 
 /** French dictionary. */
 export const fr: Record<ImageGenerationKey, string> = {
-  panel: 'Galerie',
-  title: 'Galerie',
+  panel: 'Ma galerie',
+  title: 'Ma galerie',
   count: '{count} images',
   newImage: 'Dessiner une image',
   newPrompt: 'Dessine une image : ',
@@ -135,12 +163,19 @@ export const fr: Record<ImageGenerationKey, string> = {
   generating: 'Génération de l’image…',
   generated: '{count} images générées avec {model}',
   failed: 'Échec de la génération de l’image',
+  defaultModel: 'Modèle par défaut',
+  modelsLoading: 'Chargement des modèles…',
+  modelsRetry: 'Impossible de charger les modèles. Réessayer',
+  modelUnavailable: 'Plus proposé',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'Le modèle par défaut n’a pas pu être enregistré.',
 }
 
 /** German dictionary. */
 export const de: Record<ImageGenerationKey, string> = {
-  panel: 'Galerie',
-  title: 'Galerie',
+  panel: 'Meine Galerie',
+  title: 'Meine Galerie',
   count: '{count} Bilder',
   newImage: 'Bild zeichnen',
   newPrompt: 'Zeichne ein Bild: ',
@@ -161,12 +196,19 @@ export const de: Record<ImageGenerationKey, string> = {
   generating: 'Bild wird erzeugt…',
   generated: '{count} Bilder mit {model} erzeugt',
   failed: 'Bilderzeugung fehlgeschlagen',
+  defaultModel: 'Standardmodell',
+  modelsLoading: 'Modelle werden geladen…',
+  modelsRetry: 'Modelle konnten nicht geladen werden. Erneut versuchen',
+  modelUnavailable: 'Nicht mehr angeboten',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'Das Standardmodell konnte nicht gespeichert werden.',
 }
 
 /** Russian dictionary. */
 export const ru: Record<ImageGenerationKey, string> = {
-  panel: 'Галерея',
-  title: 'Галерея',
+  panel: 'Моя галерея',
+  title: 'Моя галерея',
   count: 'Изображений: {count}',
   newImage: 'Нарисовать изображение',
   newPrompt: 'Нарисуй изображение: ',
@@ -187,12 +229,19 @@ export const ru: Record<ImageGenerationKey, string> = {
   generating: 'Создание изображения…',
   generated: 'Создано изображений: {count} ({model})',
   failed: 'Не удалось создать изображение',
+  defaultModel: 'Модель по умолчанию',
+  modelsLoading: 'Загрузка моделей…',
+  modelsRetry: 'Не удалось загрузить модели. Повторить',
+  modelUnavailable: 'Больше не предлагается',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'Не удалось сохранить модель по умолчанию.',
 }
 
 /** Portuguese dictionary. */
 export const pt: Record<ImageGenerationKey, string> = {
-  panel: 'Galeria',
-  title: 'Galeria',
+  panel: 'Minha galeria',
+  title: 'Minha galeria',
   count: '{count} imagens',
   newImage: 'Desenhar uma imagem',
   newPrompt: 'Desenhe uma imagem: ',
@@ -213,6 +262,13 @@ export const pt: Record<ImageGenerationKey, string> = {
   generating: 'A gerar imagem…',
   generated: '{count} imagens geradas com {model}',
   failed: 'Falha ao gerar a imagem',
+  defaultModel: 'Modelo padrão',
+  modelsLoading: 'Carregando modelos…',
+  modelsRetry: 'Não foi possível carregar os modelos. Tentar novamente',
+  modelUnavailable: 'Não está mais disponível',
+  familyOpenai: 'GPT',
+  familyGemini: 'Gemini',
+  defaultModelFailed: 'Não foi possível salvar o modelo padrão.',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {

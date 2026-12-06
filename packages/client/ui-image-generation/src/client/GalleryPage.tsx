@@ -1,5 +1,5 @@
-/** The image gallery page: every locally stored generated image, newest first. */
-import { useMemo, useState } from 'react'
+/** The image gallery page: every locally stored generated image, newest first, and the default model choice. */
+import { useMemo, useRef, useState } from 'react'
 import {
   Button, IconCopyOutlineRegular, IconDownloadOutlineRegular, IconPlusOutlineRegular, IconRightUpOutlineRegular,
   IconTrashOutlineRegular, ImageLightbox, Modal, Toast, Tooltip,
@@ -7,13 +7,16 @@ import {
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { GalleryImage } from '@deepseek-ai/dsh-image-generation/types'
+import { DefaultModelMenu } from './DefaultModelMenu.tsx'
+import type { DefaultModelSnapshot } from './default-model.ts'
 import type { GallerySnapshot } from './gallery-source.ts'
 import type { NS } from './locales.ts'
+import { useMasonry } from './masonry.ts'
 import css from './GalleryPage.module.css'
 
-/** Gallery listing and the actions the page offers on it. */
+/** Gallery listing, the default model setting, and the actions the page offers on them. */
 export interface GalleryInjected {
-  readonly hooks: { readonly gallery: HostObservable<GallerySnapshot> }
+  readonly hooks: { readonly gallery: HostObservable<GallerySnapshot>; readonly defaultModel: HostObservable<DefaultModelSnapshot> }
   /** URL of one stored image. */
   readonly fileUrl: (id: string) => string
   /** Delete one image; resolves whether the Host deleted it. */
@@ -24,6 +27,10 @@ export interface GalleryInjected {
   readonly openSession: ((sessionId: string) => void) | undefined
   /** Start a conversation with a drawing request in its composer. */
   readonly startDrawing: () => void
+  /** Load the image model list once; a failed load is retried. */
+  readonly loadModels: () => void
+  /** Write the default model; resolves whether the Host accepted it. */
+  readonly selectModel: (id: string) => Promise<boolean>
 }
 
 /** Registration shares of the gallery page. */
@@ -34,13 +41,18 @@ const EXTENSIONS: Readonly<Record<GalleryImage['mediaType'], string>> = {
 }
 
 /**
- * Render the gallery: a skeleton until the first listing, an empty state, or a grid of image cards with their prompt,
- * model, time, and actions. Selecting an image opens it in a lightbox.
- * @param props - gallery listing, image actions, and copy.
+ * Render the gallery: a skeleton until the first listing, an empty state, or a masonry of image cards at their own
+ * aspect ratios with their prompt, model, time, and actions. Selecting an image opens it in a lightbox; the header
+ * chooses the default model.
+ * @param props - gallery listing, default model setting, actions, and copy.
  * @returns the page.
  */
-export function GalleryPage({ useGallery, fileUrl, remove, copy, openSession, startDrawing, t }: GalleryPageProps) {
+export function GalleryPage(props: GalleryPageProps) {
+  const { useGallery, useDefaultModel, fileUrl, remove, copy, openSession, startDrawing, loadModels, selectModel, t } = props
   const { images, connected } = useGallery(snapshot => snapshot)
+  const defaultModel = useDefaultModel(snapshot => snapshot)
+  const gridRef = useRef<HTMLUListElement>(null)
+  useMasonry(gridRef, images)
   const [viewing, setViewing] = useState<GalleryImage | null>(null)
   const [deleting, setDeleting] = useState<GalleryImage | null>(null)
   const [busy, setBusy] = useState(false)
@@ -65,6 +77,8 @@ export function GalleryPage({ useGallery, fileUrl, remove, copy, openSession, st
           <h1>{t('title')}</h1>
           <div className={css.headerActions}>
             {images !== null && images.length > 0 && <span className={css.count}>{t('count', { count: images.length })}</span>}
+            <DefaultModelMenu state={defaultModel} loadModels={loadModels} t={t}
+              select={(id) => { void selectModel(id).then((saved) => { if (!saved) setToast(t('defaultModelFailed')) }) }} />
             <Button variant="primary" size="sm" icon={<IconPlusOutlineRegular size={16} />} onClick={startDrawing}>{t('newImage')}</Button>
           </div>
         </div>
@@ -80,10 +94,11 @@ export function GalleryPage({ useGallery, fileUrl, remove, copy, openSession, st
             <p>{t('emptyBody')}</p>
             <Button variant="outline" size="sm" onClick={startDrawing}>{t('newImage')}</Button>
           </div>}
-          {images !== null && images.length > 0 && <ul className={css.grid}>
+          {images !== null && images.length > 0 && <ul ref={gridRef} className={css.masonry}>
             {images.map(image => (
               <li key={image.id} className={css.card}>
-                <button type="button" className={css.thumb} onClick={() => { setViewing(image) }} aria-label={t('preview')}>
+                <button type="button" className={css.thumb} onClick={() => { setViewing(image) }} aria-label={t('preview')}
+                  style={image.width !== undefined && image.height !== undefined ? { aspectRatio: `${String(image.width)} / ${String(image.height)}` } : undefined}>
                   <img src={fileUrl(image.id)} alt={image.prompt} loading="lazy" decoding="async" />
                 </button>
                 <div className={css.caption}>

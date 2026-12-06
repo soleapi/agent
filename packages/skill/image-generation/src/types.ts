@@ -5,6 +5,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** No gallery image has the requested id. */
     'image-generation/not-found': { readonly id: string }
+    /** The image model list could not be read from SoleAPI. */
+    'image-generation/catalog-unavailable': { readonly reason: string }
   }
 }
 

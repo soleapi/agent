@@ -69,6 +69,9 @@ export type GatewayFetch = (path: string, init: { readonly method: 'POST'; reado
 
 /**
  * Pixel `size` of a GPT request: absent for the automatic choice; a resolution without an aspect ratio is square.
+ * @param aspectRatio - requested aspect ratio, or undefined for the model's choice.
+ * @param resolution - requested resolution, or undefined for 1K.
+ * @returns the `size` field, or undefined when neither is requested.
  * @throws ImageGenerationError for an aspect ratio GPT image models do not accept.
  */
 export function openaiSize(aspectRatio: AspectRatio | undefined, resolution: Resolution | undefined): string | undefined {

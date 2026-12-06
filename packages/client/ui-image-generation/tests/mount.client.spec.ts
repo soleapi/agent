@@ -1,4 +1,4 @@
-/** The gallery page, sidebar entry, and tool card follow Client plugin disposal. */
+/** The gallery page, sidebar entry, and tool card follow Client plugin disposal, and the page reaches the default model setting. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -20,6 +20,8 @@ vi.mock('../src/client/gallery-source.ts', async original => ({
 }))
 vi.stubGlobal('document', { baseURI: 'https://host.example/app/' })
 
+const MODELS = [{ id: 'gpt-image-2', name: 'GPT Image 2', family: 'openai', edits: true }]
+
 async function fixture(removeResult: () => Promise<{ ok: boolean }>) {
   const ctx = new Context()
   // A Service root lets `ctx.remote.imageGeneration` resolve the provided `remote.imageGeneration` namespace.
@@ -28,7 +30,15 @@ async function fixture(removeResult: () => Promise<{ ok: boolean }>) {
   }
   new Remote()
   const remove = vi.fn(removeResult)
-  ctx.provide('remote.imageGeneration', { delete: remove })
+  type Listing = { ok: true; value: typeof MODELS } | { ok: false; error: { message: string } }
+  const models = vi.fn(async (): Promise<Listing> => ({ ok: true, value: MODELS }))
+  ctx.provide('remote.imageGeneration', { delete: remove, models })
+  const settings = createSnapshotStore({ status: 'ready', value: { defaultModel: 'gpt-image-2' }, base: undefined, user: undefined, writable: true, revision: 7 })
+  const mutate = vi.fn(async () => true)
+  const forms = vi.fn(() => ({
+    getSnapshot: () => settings.getSnapshot(), subscribe: (listener: () => void) => settings.subscribe(listener), mutate,
+  }))
+  ctx.provide('configForms', { get: forms })
   ctx.provide('locale', new LocaleRuntime(ctx))
   await ctx.plugin(SlotRegistry)
   ctx.slots.register({ name: 'root', children: {
@@ -36,7 +46,7 @@ async function fixture(removeResult: () => Promise<{ ok: boolean }>) {
     'sidebar.panellist': { kind: 'list', scope: 'root' },
     'tool.call.toolview': { kind: 'keyed', scope: 'root' },
   } } as never, () => null)
-  return { ctx, remove }
+  return { ctx, remove, models, forms, mutate }
 }
 
 function pageActions(ctx: Context): GalleryInjected {
@@ -52,7 +62,7 @@ it('registers the page, the sidebar entry, and the tool card, and withdraws them
     expect(b.ctx.slots.entries('main').find(item => item.component === GalleryPage)).toMatchObject({ options: { key: GALLERY_PANEL }, locale: 'image-generation' })
     const entry = b.ctx.slots.entries('sidebar.panellist').find(item => item.component === GalleryIcon)
     expect(entry).toMatchObject({ options: { id: GALLERY_PANEL, order: 30 }, locale: 'image-generation' })
-    expect(resolveSlotLabel(entry?.options.label)).toBe('Gallery')
+    expect(resolveSlotLabel(entry?.options.label)).toBe('My gallery')
     const card = b.ctx.slots.entries('tool.call.toolview').find(item => item.component === ImageToolCard)
     expect(card).toMatchObject({ options: { key: 'generate_image' }, locale: 'image-generation' })
     expect(card!.inject!()).toMatchObject({ fileUrl: expect.any(Function) as unknown })
@@ -94,6 +104,35 @@ it('offers the conversation link and drawing entry only through the workspace na
     expect(openSession).toHaveBeenCalledWith('session-1')
     actions.startDrawing()
     expect(startSession).toHaveBeenCalledWith(undefined, { prompt: 'Draw an image: ', whenDraftExists: 'append' })
+  } finally {
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('reads the default model from the plugin settings namespace, loads the models through the Remote, and writes a choice', async () => {
+  const b = await fixture(async () => ({ ok: true }))
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply })
+    expect(b.forms).toHaveBeenCalledWith('image-generation')
+    const actions = pageActions(b.ctx)
+    expect(actions.hooks.defaultModel.getSnapshot()).toMatchObject({ current: 'gpt-image-2', editable: true })
+    actions.loadModels()
+    await vi.waitFor(() => { expect(actions.hooks.defaultModel.getSnapshot().catalog).toEqual({ status: 'ready', models: MODELS }) })
+    await expect(actions.selectModel('gemini-3.1-flash-image')).resolves.toBe(true)
+    expect(b.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['defaultModel'], value: 'gemini-3.1-flash-image' }], 7)
+  } finally {
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('reports an unreadable model list as a failed catalog', async () => {
+  const b = await fixture(async () => ({ ok: true }))
+  b.models.mockResolvedValueOnce({ ok: false, error: { message: 'catalog down' } })
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply })
+    const actions = pageActions(b.ctx)
+    actions.loadModels()
+    await vi.waitFor(() => { expect(actions.hooks.defaultModel.getSnapshot().catalog).toEqual({ status: 'failed' }) })
   } finally {
     await b.ctx.fiber.dispose()
   }

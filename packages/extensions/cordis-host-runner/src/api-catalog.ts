@@ -2435,6 +2435,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'id', description: 'gallery id.' }],
         returns: 'after the image left the gallery.',
       },
+      {
+        signature: '@Remote async models(): Promise<ImageModel[]>',
+        description: 'List the image models SoleAPI offers, for choosing the default model.',
+        parameters: [],
+        returns: 'image models in catalog order.',
+      },
     ],
   },
   {
@@ -8427,6 +8433,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ImageMediaType',
     declaration: 'export type ImageMediaType = \'image/png\' | \'image/jpeg\' | \'image/webp\' | \'image/gif\';',
+  },
+  {
+    name: 'ImageModel',
+    declaration: 'export interface ImageModel {\n    readonly id: string;\n    readonly name: string;\n    readonly family: ImageFamily;\n    readonly edits: boolean;\n}',
   },
   {
     name: 'ImAgentHost',

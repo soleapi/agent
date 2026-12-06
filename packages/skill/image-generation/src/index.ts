@@ -3,13 +3,14 @@
  * with a local gallery. The `generate_image` and `list_image_models` tools are added for an Agent after the bundled
  * `image-generation` skill loads; each generated image is stored in the gallery directory and, when the calling model
  * accepts images, attached to the tool result. The `imageGeneration` Remote namespace follows and deletes gallery
- * images, and `GET /api/image-generation/file?id=` serves their bytes to owner Peers.
+ * images and lists the image models, and `GET /api/image-generation/file?id=` serves image bytes to owner Peers. The
+ * default model is a live setting in this plugin's settings namespace, edited from the gallery page.
  * @module @deepseek-ai/dsh-image-generation
  */
 import { readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -18,6 +19,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
 import type {} from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-settings'
 import { BUNDLED_SKILL_RANK, type SkillCandidate, type SkillDefinition, type SkillProvider } from '@deepseek-ai/dsh-skill'
 import { defineTool, ToolContextUnavailableError, type ToolExecution } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
@@ -50,8 +52,8 @@ export interface ResolvedConfig {
   origin: string
   /** Absolute gallery directory. */
   root: string
-  /** Model id used when a call names none. */
-  defaultModel: string
+  /** Model id used when a call names none; read at each call, so an edit applies to the next call. */
+  defaultModel: Volatile<string>
   /** Skill names whose successful loading adds the image tools from the following step. */
   activationSkills: string[]
   /** Deadline of one generation request, including the response body. */
@@ -67,7 +69,7 @@ export interface ResolvedConfig {
 }
 
 /** Deployment settings as written in cordis.yml: every field with a default may be omitted. */
-export type Config = Pick<ResolvedConfig, 'origin' | 'root' | 'defaultModel'> & Partial<ResolvedConfig>
+export type Config = Pick<ResolvedConfig, 'origin' | 'root'> & { defaultModel: string } & Partial<Omit<ResolvedConfig, 'defaultModel'>>
 
 const SKILL_NAME = 'image-generation'
 const TOOL_NAMES: readonly string[] = ['generate_image', 'list_image_models']
@@ -158,7 +160,7 @@ export default class ImageGeneration extends TypertRemoteService {
   static Config: z<Config, ResolvedConfig> = z.object({
     origin: z.string().required(),
     root: z.string().required(),
-    defaultModel: z.string().min(1).required(),
+    defaultModel: z.string().min(1).required().volatile(),
     activationSkills: z.array(z.string().pattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).min(1).default([SKILL_NAME]),
     requestTimeoutMs: z.natural().min(1000).max(2_147_483_647).default(600_000),
     catalogTtlMs: z.natural().default(600_000),
@@ -186,6 +188,8 @@ export default class ImageGeneration extends TypertRemoteService {
     this.catalog = new ImageModelCatalog(() => this.readCatalog(), config.catalogTtlMs)
     ctx.effect(() => () => { this.lifetime.abort(new Error('Image generation disposed')) }, 'image-generation: lifetime')
     ctx.skills.registerProvider(() => skillProvider)
+    // The gallery page edits the default model, so the settings service generates no page of its own.
+    ctx.inject(['settings'], (scope) => { scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber)) })
     this.registerTools(ctx)
     ctx.inject(['connection'], (scope) => {
       scope.effect(() => scope.connection.fetch.register({
@@ -226,6 +230,19 @@ export default class ImageGeneration extends TypertRemoteService {
   @Remote
   async delete(id: string): Promise<void> {
     if (!await this.gallery.remove(id)) throw new RemoteError('image-generation/not-found', `No gallery image ${id}`, { id })
+  }
+
+  /**
+   * List the image models SoleAPI offers, for choosing the default model.
+   * @returns image models in catalog order.
+   */
+  @Remote
+  async models(): Promise<ImageModel[]> {
+    try { return [...await this.catalog.list()] }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new RemoteError('image-generation/catalog-unavailable', reason, { reason }, { cause: error })
+    }
   }
 
   private registerTools(ctx: Context): void {
@@ -286,7 +303,7 @@ export default class ImageGeneration extends TypertRemoteService {
         ].join('\n') }],
       },
       isConcurrencySafe: () => true,
-      execute: async () => ({ defaultModel: this.config.defaultModel, models: [...await this.modelsForTool()] }),
+      execute: async () => ({ defaultModel: this.config.defaultModel.get(), models: [...await this.modelsForTool()] }),
       presentCall: () => ({ card: 'generic', title: 'List image models', kind: 'read' }),
     })), 'image-generation.list_image_models')
     // Including after registration lets a name conflict fail this plugin at load.
@@ -317,7 +334,7 @@ export default class ImageGeneration extends TypertRemoteService {
     if (sources.length > this.config.maxReferenceImages) {
       throw new ImageGenerationError(`At most ${String(this.config.maxReferenceImages)} reference images are accepted`, 'IMAGE_INVALID_REQUEST')
     }
-    const modelId = args.model ?? this.config.defaultModel
+    const modelId = args.model ?? this.config.defaultModel.get()
     const models = await this.modelsForTool()
     const model = models.find(candidate => candidate.id === modelId)
     if (model === undefined) {

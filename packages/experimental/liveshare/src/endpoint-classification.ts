@@ -187,6 +187,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'connectors/watchServers': 'owner-only', // owner custom MCP servers in the Connectors tab
   'imageGeneration/delete': 'owner-only', // owner local image gallery
   'imageGeneration/follow': 'owner-only', // owner local image gallery
+  'imageGeneration/models': 'owner-only', // owner local image gallery
   'officeKit/generation': 'owner-only', // owner document export
   'officeKit/render': 'owner-only', // owner document export
   'speech/configure': 'owner-only', // owner voice input
