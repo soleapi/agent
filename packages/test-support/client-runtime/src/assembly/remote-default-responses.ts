@@ -65,6 +65,8 @@ export const remoteDefaultResponses: RemoteTable = {
     'connectorAccounts/watch': openStream([{ accounts: [] }]),
     // ui-image-generation `apply`: the empty gallery listing, then open.
     'imageGeneration/follow': openStream([[]]),
+    // ui-artifacts `apply`: the empty artifact library listing, then open.
+    'artifacts/follow': openStream([[]]),
     // client-hmr browser `apply`: open without a baseline, so the page keeps the boot graph the harness composed.
     'pluginEvents/follow': openStream(),
   },

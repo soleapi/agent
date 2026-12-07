@@ -1,0 +1,82 @@
+/** Shared fixtures of the artifact view specs: versions, boards, comments, and an in-memory data layer. */
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type {
+  ArtifactAuthor, ArtifactBoard, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot, ArtifactVersion,
+} from '@deepseek-ai/dsh-artifacts/types'
+import { vi } from 'vitest'
+import type { ArtifactData } from '../src/client/data.ts'
+import type { FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
+import { en } from '../src/client/locales.ts'
+
+export const t = makeTranslate(en)
+export const ID = 'art_k1_0123abcd' as ArtifactId
+
+/** Nonce every frame gets while the spec mocks `randomUUID` to return it. */
+export const NONCE = 'nonce-fixed'
+
+/**
+ * Post the runtime's request for the channel from a frame's window, as its document does while it parses.
+ * @param frame - the board frame.
+ * @param nonce - the nonce the request carries.
+ */
+export function hello(frame: HTMLElement, nonce = NONCE): void {
+  const source = (frame as HTMLIFrameElement).contentWindow
+  window.dispatchEvent(new MessageEvent('message', { data: { type: 'dsh-artifact-hello', nonce }, source }))
+}
+
+export function board(id: string, kind: ArtifactBoard['kind'], entry: string, x = 0): ArtifactBoard {
+  return { id, name: id.toUpperCase(), kind, entry, width: 400, height: 300, x, y: 0 }
+}
+
+const AUTHORS: Readonly<Record<'agent' | 'user' | 'restore', ArtifactAuthor>> = {
+  agent: { kind: 'agent', sessionId: 's', callId: 'c' }, user: { kind: 'user' }, restore: { kind: 'restore', from: 1 },
+}
+
+export function snapshot(version: number, boards: ArtifactBoard[], files: Record<string, string>, author: keyof typeof AUTHORS = 'agent', title = 'Todo'): ArtifactSnapshot {
+  return {
+    artifact: { id: ID, title, boards: boards.length, kinds: ['html'], head: version, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 },
+    version: { artifact: ID, version, title, boards, files: [], author: AUTHORS[author], createdAt: 1 },
+    files: Object.entries(files).map(([path, text]) => ({ path, text })),
+  }
+}
+
+export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: ArtifactComment[] = []) {
+  const handlers: FrameHandlers[] = []
+  const inspect = vi.fn(async (): Promise<FrameInspection | undefined> => ({ selector: 'body > h1', snippet: 'Todo', scrollX: 0, scrollY: 10 }))
+  const disconnect = vi.fn()
+  const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, h: FrameHandlers) => {
+    handlers.push(h)
+    return { disconnect, inspect }
+  })
+  const openLink = vi.fn()
+  let stored = [...comments]
+  const data: ArtifactData = {
+    comments: vi.fn(async () => stored),
+    addComment: vi.fn(async (_id: string, input: ArtifactCommentInput) => {
+      if (input.text === 'fail') throw new Error('too long')
+      const comment = { ...input, id: `c_${String(stored.length).padStart(8, '0')}`, resolved: false, createdAt: 1 }
+      stored = [...stored, comment]
+      return comment
+    }),
+    resolveComments: vi.fn(async (_id: string, ids: readonly string[], resolved: boolean) => {
+      if (ids.includes('c_broken00')) throw 'offline' as string | Error
+      stored = stored.map(comment => ids.includes(comment.id) ? { ...comment, resolved } : comment)
+      return stored
+    }),
+    reportProblems: vi.fn(),
+    publish: vi.fn(async (): Promise<ArtifactVersion> => { throw new Error('newer version exists') }),
+    restore: vi.fn(async () => versions[1]!.version),
+    ask: vi.fn(async (_id: string, prompt: string) => `answer: ${prompt}`),
+    download: vi.fn(),
+    snapshot: vi.fn(async (_id: string, version?: number) => {
+      const found = versions[version ?? Math.max(...Object.keys(versions).map(Number))]
+      if (found === undefined) throw new Error('missing')
+      return found
+    }),
+    versions: async () => Object.values(versions).map(v => ({ version: v.version.version, author: v.version.author, ...v.version.version === 2 ? { note: 'Rename' } : {}, createdAt: 1 })),
+    storage: async () => ({ k: 'v' }),
+    hub: { connect, retain: vi.fn(() => vi.fn()), seed: vi.fn(), storage: vi.fn(() => ({ k: 'v' })) } as Pick<ArtifactData['hub'], 'connect' | 'retain' | 'seed' | 'storage'> as ArtifactData['hub'],
+    openLink,
+  }
+  return { data, handlers, connect, openLink, inspect, disconnect }
+}

@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+/** The artifact tab type, its body and title, the tool cards, and the library page follow Client plugin disposal. */
+import { Context, Service } from '@deepseek-ai/cordis'
+import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { expect, it, vi } from 'vitest'
+import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from '../src/client/ArtifactTab.tsx'
+import { ArtifactToolCard, type ArtifactToolCardInjected } from '../src/client/ArtifactToolCard.tsx'
+import { apply, inject } from '../src/client/index.ts'
+import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
+import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
+import { LIBRARY_PANEL } from '../src/client/mount.ts'
+import { apply as hostApply } from '../src/index.ts'
+
+const disposeLibrary = vi.fn(async () => {})
+
+vi.mock('../src/client/library-source.ts', async original => ({
+  ...await original<object>(),
+  observeLibrary: () => ({ state: createSnapshotStore({ artifacts: [], connected: true }), dispose: disposeLibrary }),
+}))
+
+type Outcome = { ok: true; value: unknown } | { ok: false; error: { message: string } }
+
+async function fixture() {
+  const ctx = new Context()
+  // A Service root lets `ctx.remote.artifacts` resolve the provided `remote.artifacts` namespace.
+  class Remote extends Service {
+    constructor() { super(ctx, 'remote') }
+  }
+  new Remote()
+  const ok = (value: unknown) => vi.fn(async (..._args: unknown[]): Promise<Outcome> => ({ ok: true, value }))
+  const remote = {
+    snapshot: ok({ files: [] }), versions: ok([]), storage: ok({ k: 'v' }), writeStorage: ok(1), pin: ok({}), delete: ok(undefined),
+    comments: ok([]), addComment: ok({ id: 'c_1' }), resolveComments: ok([]), reportProblems: ok(undefined), publish: ok({ version: 2 }),
+    restore: ok({ version: 3 }), ask: ok('answer'),
+  }
+  ctx.provide('remote.artifacts', remote)
+  const unregister = vi.fn()
+  const register = vi.fn((_definition: { readonly canOpen: (address: string) => boolean; readonly title: () => string }) => unregister)
+  ctx.provide('sidebarRightTabs', { register } as never)
+  const openResource = vi.fn()
+  ctx.provide('sidebarRight', { openResource } as never)
+  ctx.provide('locale', new LocaleRuntime(ctx))
+  await ctx.plugin(SlotRegistry)
+  ctx.slots.register({ name: 'root', children: {
+    'main': { kind: 'keyed', scope: 'root' },
+    'sidebar.panellist': { kind: 'list', scope: 'root' },
+    'tool.call.toolview': { kind: 'keyed', scope: 'root' },
+    'sidebar.right.pane.tab': { kind: 'keyed', scope: 'root' },
+    'sidebar.right.pane.tab.title': { kind: 'keyed', scope: 'root' },
+  } } as never, () => null)
+  return { ctx, remote, register, unregister, openResource }
+}
+
+function entry(ctx: Context, slot: string, component: object) {
+  return ctx.slots.entries(slot as 'main').find(item => item.component === component)
+}
+
+it('registers every contribution and withdraws them on disposal', async () => {
+  hostApply()
+  const b = await fixture()
+  try {
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber
+    expect(entry(b.ctx, 'main', LibraryPage)).toMatchObject({ options: { key: LIBRARY_PANEL }, locale: 'artifacts' })
+    const icon = entry(b.ctx, 'sidebar.panellist', LibraryIcon)
+    expect(icon).toMatchObject({ options: { id: LIBRARY_PANEL, order: 35 }, locale: 'artifacts' })
+    expect(resolveSlotLabel(icon?.options.label)).toBe('Artifacts')
+    expect(b.ctx.slots.entries('tool.call.toolview').filter(item => item.component === ArtifactToolCard).map(item => item.options.key).sort())
+      .toEqual(['artifact_create', 'artifact_edit'])
+    expect(entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)).toBeDefined()
+    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)).toBeDefined()
+    expect(b.register).toHaveBeenCalledWith(expect.objectContaining({ kind: 'artifact', patterns: ['dsh-resource://artifact/**'], keepMounted: true }))
+    const definition = b.register.mock.calls[0]![0]
+    expect(definition.canOpen('dsh-resource://artifact/art_k1_0123abcd')).toBe(true)
+    expect(definition.canOpen('dsh-resource://artifact/nope')).toBe(false)
+    expect(definition.title()).toBe('Artifact')
+    await fiber.dispose()
+    expect(entry(b.ctx, 'main', LibraryPage)).toBeUndefined()
+    expect(entry(b.ctx, 'sidebar.panellist', LibraryIcon)).toBeUndefined()
+    expect(entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)).toBeUndefined()
+    expect(entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)).toBeUndefined()
+    expect(b.unregister).toHaveBeenCalled()
+    expect(disposeLibrary).toHaveBeenCalled()
+  } finally {
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('opens artifacts beside the conversation, unwraps Remote results, and reports action outcomes', async () => {
+  const b = await fixture()
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply })
+    const card: Partial<ArtifactToolCardInjected> | undefined = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)?.inject?.()
+    card!.open!('art_k1_0123abcd')
+    expect(b.openResource).toHaveBeenCalledWith('dsh-resource://artifact/art_k1_0123abcd')
+    const tabInjected: Partial<ArtifactTabInjected> | undefined = entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)?.inject?.()
+    const data = tabInjected!.data!
+    await expect(data.storage('a')).resolves.toEqual({ k: 'v' })
+    await expect(data.versions('a')).resolves.toEqual([])
+    await data.snapshot('a', 2)
+    expect(b.remote.snapshot).toHaveBeenCalledWith('a', 2)
+    b.remote.storage.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+    await expect(data.storage('a')).rejects.toThrow('gone')
+    data.openLink('https://example.com/')
+    data.openLink('javascript:alert(1)')
+    expect(opened.mock.calls).toEqual([['https://example.com/', '_blank', 'noopener,noreferrer']])
+    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object })
+    const channel = { port: undefined as MessagePort | undefined }
+    const target = { postMessage: (_message: object, _origin: string, transfer: MessagePort[]) => { channel.port = transfer[0] } }
+    const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn() })
+    channel.port!.postMessage({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
+    await vi.waitFor(() => { expect(b.remote.writeStorage).toHaveBeenCalledWith('a', [{ key: 'k', value: 'v' }]) })
+    link.disconnect()
+    channel.port!.close()
+    await expect(data.comments('a')).resolves.toEqual([])
+    const anchor = { x: 1, y: 2 }
+    await data.addComment('a', { version: 1, board: 'b', text: 'x', anchor })
+    expect(b.remote.addComment).toHaveBeenCalledWith('a', { version: 1, board: 'b', text: 'x', anchor })
+    await data.resolveComments('a', ['c_1'], true)
+    expect(b.remote.resolveComments).toHaveBeenCalledWith('a', ['c_1'], true)
+    await expect(data.publish('a', 1, { note: 'n' })).resolves.toEqual({ version: 2 })
+    await expect(data.restore('a', 1, 2)).resolves.toEqual({ version: 3 })
+    await expect(data.ask('a', 'hi')).resolves.toBe('answer')
+    data.reportProblems('a', 1, 'b', [{ level: 'error', message: 'm' }])
+    b.remote.reportProblems.mockRejectedValueOnce(new Error('carrier lost'))
+    data.reportProblems('a', 1, 'b', [])
+    await vi.waitFor(() => { expect(b.remote.reportProblems).toHaveBeenCalledTimes(2) })
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      const revoke = vi.fn()
+      URL.createObjectURL = vi.fn(() => 'blob:zip')
+      URL.revokeObjectURL = revoke
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        expect(this.download).toBe('a.zip')
+        expect(this.href).toBe('blob:zip')
+      })
+      data.download('a.zip', new Blob(['z']))
+      expect(click).toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(60_000)
+      expect(revoke).toHaveBeenCalledWith('blob:zip')
+      click.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+    const page: Partial<LibraryInjected> | undefined = entry(b.ctx, 'main', LibraryPage)?.inject?.()
+    expect(page!.openSession).toBeUndefined()
+    expect(page!.startChat).toBeUndefined()
+    await expect(page!.pin!('a', true)).resolves.toBe(true)
+    await expect(page!.remove!('a')).resolves.toBe(true)
+    b.remote.pin.mockRejectedValueOnce(new Error('carrier lost'))
+    b.remote.delete.mockRejectedValueOnce(new Error('carrier lost'))
+    await expect(page!.pin!('a', true)).resolves.toBe(false)
+    await expect(page!.remove!('a')).resolves.toBe(false)
+    const openSession = vi.fn()
+    const startSession = vi.fn()
+    b.ctx.provide('uiWorkspace', { openSession, startSession } as never)
+    const withNavigation: Partial<LibraryInjected> | undefined = entry(b.ctx, 'main', LibraryPage)?.inject?.()
+    withNavigation!.openSession!('session-1')
+    expect(openSession).toHaveBeenCalledWith('session-1')
+    withNavigation!.startChat!('Keep going')
+    expect(startSession).toHaveBeenCalledWith(undefined, { prompt: 'Keep going', whenDraftExists: 'append' })
+  } finally {
+    opened.mockRestore()
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('hands comment requests to the conversation composer of the tab\'s session while one is present', async () => {
+  const b = await fixture()
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply })
+    const tab = (): Partial<ArtifactTabInjected> => entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)?.inject?.() ?? {}
+    expect(tab().discuss).toBeUndefined()
+    const focus = vi.fn()
+    const requestDraftInitialization = vi.fn((_binding: object, _request: object) => 'applied')
+    const input = { requestDraftInitialization, for: vi.fn(() => ({ focus })) }
+    b.ctx.provide('conversation', { input } as never)
+    const { discuss } = tab()
+    discuss!('s1' as never, 'Fix it')
+    expect(requestDraftInitialization).not.toHaveBeenCalled()
+    const binding = { ctx: b.ctx }
+    const sessionBinding = vi.fn((_id: string) => binding)
+    b.ctx.provide('sessions', { binding: sessionBinding } as never)
+    discuss!('s1' as never, 'Fix it')
+    expect(sessionBinding).toHaveBeenCalledWith('s1')
+    expect(requestDraftInitialization).toHaveBeenCalledWith(binding, { prompt: 'Fix it', whenDraftExists: 'append' })
+    expect(input.for).toHaveBeenCalledWith(b.ctx)
+    expect(focus).toHaveBeenCalledTimes(1)
+    requestDraftInitialization.mockReturnValueOnce('deferred')
+    discuss!('s1' as never, 'Again')
+    expect(focus).toHaveBeenCalledTimes(1)
+  } finally {
+    await b.ctx.fiber.dispose()
+  }
+})

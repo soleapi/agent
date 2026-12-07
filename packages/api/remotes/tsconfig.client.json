@@ -12,6 +12,7 @@
   ],
   "references": [
     { "path": "../../team/agent-team" },
+    { "path": "../../skill/artifacts" },
     { "path": "../../skill/image-generation" },
     {
       "path": "../../../vendor/cordis"

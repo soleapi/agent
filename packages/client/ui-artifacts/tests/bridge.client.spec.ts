@@ -1,0 +1,252 @@
+/** The parent side of the frame channel validates frame messages, saves page storage, and echoes it to sibling frames. */
+import { afterEach, expect, it, vi } from 'vitest'
+import { FrameHub, safeLink, type FrameDiagnostic } from '../src/client/frame/bridge.ts'
+
+const open: MessagePort[] = []
+afterEach(() => { for (const port of open.splice(0)) port.close() })
+
+/** A stand-in frame window that keeps the port the hub hands over. */
+function frame() {
+  const received: unknown[] = []
+  let port: MessagePort | undefined
+  const postMessage = vi.fn((message: unknown, _origin: string, transfer?: Transferable[]) => {
+    const given = transfer?.[0] as MessagePort
+    port = given
+    open.push(given)
+    given.onmessage = (event) => { received.push(event.data) }
+    expect(message).toMatchObject({ type: 'dsh-artifact-port' })
+  })
+  const target: Pick<Window, 'postMessage'> = { postMessage: postMessage as Window['postMessage'] }
+  return { postMessage, target: target as Window, received, send: (data: unknown) => { port!.postMessage(data) } }
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+function handlers() {
+  const diagnostics: FrameDiagnostic[] = []
+  const links: string[] = []
+  const onDiagnostic = (diagnostic: FrameDiagnostic) => { diagnostics.push(diagnostic) }
+  const onOpenLink = (url: string) => { links.push(url) }
+  const onAsk = vi.fn(async (prompt: string) => {
+    if (prompt === 'refuse') throw new Error('declined')
+    if (prompt === 'odd') throw 'odd' as string | Error
+    return `answer to ${prompt}`
+  })
+  return { diagnostics, links, onAsk, handlers: { onDiagnostic, onOpenLink, onAsk } }
+}
+
+it('hands the nonce and a port to the frame, saves storage writes, and echoes them to the other frames of the artifact', async () => {
+  const writeStorage = vi.fn(async () => {})
+  const hub = new FrameHub({ writeStorage })
+  const a = frame(); const b = frame(); const other = frame()
+  const ha = handlers()
+  const linkA = hub.connect('art_1', a.target, 'n1', ha.handlers)
+  hub.connect('art_1', b.target, 'n2', handlers().handlers)
+  hub.connect('art_2', other.target, 'n3', handlers().handlers)
+  expect(a.postMessage).toHaveBeenCalledWith({ type: 'dsh-artifact-port', nonce: 'n1' }, '*', [expect.any(MessagePort)])
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }, { key: 'gone', value: null }] })
+  await settle()
+  expect(writeStorage).toHaveBeenCalledWith('art_1', [{ key: 'k', value: 'v' }, { key: 'gone', value: null }])
+  expect(b.received).toEqual([{ type: 'storage-changed', key: 'k', value: 'v' }, { type: 'storage-changed', key: 'gone', value: null }])
+  expect(a.received).toEqual([{ type: 'storage-saved', seq: 1 }])
+  expect(other.received).toEqual([])
+  linkA.disconnect()
+  a.send({ type: 'storage', seq: 2, writes: [{ key: 'late', value: '1' }] })
+  await settle()
+  expect(writeStorage).toHaveBeenCalledTimes(1)
+})
+
+it('reports malformed writes and refused saves, and does not echo a refused save', async () => {
+  const hub = new FrameHub({ writeStorage: async () => { throw new Error('quota') } })
+  const a = frame(); const b = frame()
+  const ha = handlers()
+  hub.connect('art_1', a.target, 'n', ha.handlers)
+  hub.connect('art_1', b.target, 'm', handlers().handlers)
+  for (const writes of [undefined, [], [{ key: 1, value: 'x' }], [{ key: 'k', value: 2 }], [null], [{ key: 'k' }], Array.from({ length: 1001 }, () => ({ key: 'k', value: 'v' }))]) {
+    a.send({ type: 'storage', seq: 1, ...writes === undefined ? {} : { writes } })
+  }
+  for (const seq of [undefined, 0, 1.5, '1']) a.send({ type: 'storage', ...seq === undefined ? {} : { seq }, writes: [{ key: 'k', value: 'v' }] })
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
+  await settle()
+  expect(ha.diagnostics.slice(0, 11).every(d => d.message === 'The page sent a malformed storage write.')).toBe(true)
+  expect(ha.diagnostics[11]).toEqual({ level: 'error', message: 'Page data was not saved: quota' })
+  expect(a.received).toEqual([{ type: 'storage-saved', seq: 1 }])
+  expect(b.received).toEqual([])
+})
+
+it('keeps well-formed diagnostics and safe links and drops everything else', async () => {
+  const hub = new FrameHub({ writeStorage: async () => {} })
+  const a = frame()
+  const ha = handlers()
+  hub.connect('art_1', a.target, 'n', ha.handlers)
+  for (const data of [
+    null, 'text', { kind: 'x' }, { type: 'ready' }, { type: 'unknown' },
+    { type: 'diagnostic', level: 'warning', message: 'w', source: 's', line: 3 },
+    { type: 'diagnostic', level: 'other', message: 'x'.repeat(3000), line: 1.5 },
+    { type: 'diagnostic', message: '' },
+    { type: 'diagnostic' },
+    { type: 'open-link', url: 'https://example.com/a' },
+    { type: 'open-link', url: 'javascript:alert(1)' },
+    { type: 'open-link', url: 'https://user:pw@example.com/' },
+    { type: 'open-link', url: 3 },
+  ]) a.send(data)
+  await settle()
+  expect(ha.diagnostics).toEqual([
+    { level: 'warning', message: 'w', source: 's', line: 3 },
+    { level: 'error', message: 'x'.repeat(2000) },
+  ])
+  expect(ha.links).toEqual(['https://example.com/a'])
+})
+
+it('reports a non-Error refusal and skips echoes when every frame left during the save', async () => {
+  let release!: () => void
+  const hub = new FrameHub({ writeStorage: () => new Promise<void>((resolve) => { release = resolve }) })
+  const a = frame()
+  const ha = handlers()
+  const link = hub.connect('art_1', a.target, 'n', ha.handlers)
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
+  await settle()
+  link.disconnect()
+  release()
+  await settle()
+  const refusing = new FrameHub({ writeStorage: async () => { throw 'quota' as string | Error } })
+  const b = frame()
+  const hb = handlers()
+  refusing.connect('art_1', b.target, 'n', hb.handlers)
+  b.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
+  await settle()
+  expect(hb.diagnostics).toEqual([{ level: 'error', message: 'Page data was not saved: quota' }])
+})
+
+it('accepts only absolute http and https links without credentials', () => {
+  expect(safeLink('http://example.com')).toBe('http://example.com/')
+  expect(safeLink('not a url')).toBeUndefined()
+  expect(safeLink('file:///etc/passwd')).toBeUndefined()
+  expect(safeLink('https://a@example.com')).toBeUndefined()
+})
+
+it('asks the frame about a point and settles unanswered, malformed, and closed inspections', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const link = hub.connect('art_1', a.target, 'n', handlers().handlers)
+    const answered = link.inspect(5, 6)
+    await vi.waitFor(() => { expect(a.received).toEqual([{ type: 'inspect', id: 1, x: 5, y: 6 }]) })
+    a.send({ type: 'inspected', id: 99, scrollX: 0, scrollY: 0 })
+    a.send({ type: 'inspected', scrollX: 0, scrollY: 0 })
+    a.send({ type: 'inspected', id: 1, selector: 'body > h1', snippet: 'Todo'.repeat(100), scrollX: 0, scrollY: 40 })
+    expect(await answered).toEqual({ selector: 'body > h1', snippet: 'Todo'.repeat(50), scrollX: 0, scrollY: 40 })
+    const malformed = link.inspect(1, 1)
+    await vi.waitFor(() => { expect(a.received).toHaveLength(2) })
+    a.send({ type: 'inspected', id: 2, selector: '', snippet: '', scrollX: Number.NaN, scrollY: 0 })
+    expect(await malformed).toBeUndefined()
+    const noScrollY = link.inspect(1, 1)
+    await vi.waitFor(() => { expect(a.received).toHaveLength(3) })
+    a.send({ type: 'inspected', id: 3, scrollX: 0, scrollY: 'top' })
+    expect(await noScrollY).toBeUndefined()
+    const bare = link.inspect(1, 1)
+    await vi.waitFor(() => { expect(a.received).toHaveLength(4) })
+    a.send({ type: 'inspected', id: 4, selector: '', scrollX: 1, scrollY: 2 })
+    expect(await bare).toEqual({ scrollX: 1, scrollY: 2 })
+    const late = link.inspect(1, 1)
+    vi.advanceTimersByTime(1000)
+    expect(await late).toBeUndefined()
+    const closed = link.inspect(1, 1)
+    link.disconnect()
+    expect(await closed).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('passes page requests to the owner and answers with the result or the refusal', async () => {
+  const hub = new FrameHub({ writeStorage: async () => {} })
+  const a = frame()
+  const ha = handlers()
+  const link = hub.connect('art_1', a.target, 'n', ha.handlers)
+  a.send({ type: 'ask', prompt: 'no id' })
+  a.send({ type: 'ask', id: 1, prompt: 'hi' })
+  a.send({ type: 'ask', id: 2, prompt: 'refuse' })
+  a.send({ type: 'ask', id: 3, prompt: 'odd' })
+  a.send({ type: 'ask', id: 4, prompt: 7 })
+  a.send({ type: 'ask', id: 5, prompt: 'x'.repeat(100_001) })
+  await settle()
+  expect(ha.onAsk.mock.calls.map(call => call[0])).toEqual(['hi', 'refuse', 'odd'])
+  expect(a.received).toEqual(expect.arrayContaining([
+    { type: 'ask-result', id: 1, ok: true, text: 'answer to hi' },
+    { type: 'ask-result', id: 2, ok: false, error: 'declined' },
+    { type: 'ask-result', id: 3, ok: false, error: 'odd' },
+    { type: 'ask-result', id: 4, ok: false, error: 'The request must be text of at most 100000 characters.' },
+    { type: 'ask-result', id: 5, ok: false, error: 'The request must be text of at most 100000 characters.' },
+  ]))
+  expect(a.received).toHaveLength(5)
+  let release!: (text: string) => void
+  ha.onAsk.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+  a.send({ type: 'ask', id: 6, prompt: 'slow' })
+  await settle()
+  link.disconnect()
+  release('too late')
+  await settle()
+  expect(a.received).toHaveLength(5)
+})
+
+it('saves one batch at a time per artifact, merges a frame\'s writes meanwhile, and echoes in save order', async () => {
+  const saves: { writes: unknown; release: () => void }[] = []
+  const writeStorage = vi.fn((_artifact: string, writes: unknown) => new Promise<void>((resolve) => {
+    saves.push({ writes, release: resolve })
+  }))
+  const hub = new FrameHub({ writeStorage })
+  const release = hub.retain('art_1')
+  hub.seed('art_1', { k: '0' })
+  const a = frame(); const b = frame()
+  hub.connect('art_1', a.target, 'n', handlers().handlers)
+  hub.connect('art_1', b.target, 'm', handlers().handlers)
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: '1' }] })
+  await settle()
+  b.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: '2' }] })
+  b.send({ type: 'storage', seq: 2, writes: [{ key: 'x', value: 'y' }, { key: 'k', value: '3' }] })
+  await settle()
+  hub.seed('art_1', { stale: 'read' })
+  expect(saves).toHaveLength(1)
+  saves[0]!.release()
+  await settle()
+  expect(saves.map(save => save.writes)).toEqual([[{ key: 'k', value: '1' }], [{ key: 'x', value: 'y' }, { key: 'k', value: '3' }]])
+  expect(b.received).toEqual([{ type: 'storage-changed', key: 'k', value: '1' }])
+  saves[1]!.release()
+  await settle()
+  expect(a.received).toEqual([
+    { type: 'storage-saved', seq: 1 }, { type: 'storage-changed', key: 'x', value: 'y' }, { type: 'storage-changed', key: 'k', value: '3' },
+  ])
+  expect(b.received.at(-1)).toEqual({ type: 'storage-saved', seq: 2 })
+  expect(hub.storage('art_1')).toEqual({ k: '3', x: 'y' })
+  hub.seed('art_1', { k: 'host' })
+  expect(hub.storage('art_1')).toEqual({ k: 'host' })
+  release()
+  release()
+  expect(hub.storage('art_1')).toEqual({})
+})
+
+it('keeps storage while a save runs after every view released it, and forgets seeds no view keeps', async () => {
+  let finish!: () => void
+  const hub = new FrameHub({ writeStorage: () => new Promise<void>((resolve) => { finish = resolve }) })
+  hub.seed('art_1', { k: 'v' })
+  expect(hub.storage('art_1')).toEqual({})
+  const release = hub.retain('art_1')
+  const second = hub.retain('art_1')
+  const a = frame()
+  hub.connect('art_1', a.target, 'n', handlers().handlers)
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'w' }] })
+  await settle()
+  release()
+  second()
+  expect(hub.storage('art_1')).toEqual({})
+  finish()
+  await settle()
+  expect(hub.storage('art_1')).toEqual({})
+  const again = hub.retain('art_1')
+  hub.seed('art_1', { k: 'v' })
+  hub.retain('art_2')()
+  expect(hub.storage('art_1')).toEqual({ k: 'v' })
+  again()
+})

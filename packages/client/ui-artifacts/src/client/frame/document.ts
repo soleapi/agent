@@ -1,0 +1,210 @@
+/**
+ * Builds the self-contained document one board renders in its sandboxed frame. The frame has an opaque origin, so
+ * relative references cannot load: scripts and stylesheets the entry names are inlined, a module's relative imports
+ * become `data:` module URLs, relative SVG images become `data:` URLs, and every other file stays reachable through
+ * the runtime's `fetch`. The content security
+ * policy and the runtime precede any artifact content in the head, so the policy governs every artifact script and no
+ * artifact script runs before the storage replacements are installed.
+ */
+import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import { artifactFrameRuntime, type FrameRuntimeInit } from './runtime.ts'
+
+/**
+ * Policy of every artifact frame: inline and same-document code may run, nothing may reach the network, and the
+ * document cannot submit forms, embed frames, or change its base URL.
+ */
+export const FRAME_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
+  "style-src 'unsafe-inline' blob: data:",
+  'img-src data: blob:',
+  'font-src data: blob:',
+  'media-src data: blob:',
+  "connect-src 'none'",
+  'worker-src blob:',
+  "form-action 'none'",
+  "base-uri 'none'",
+  "frame-src 'none'",
+].join('; ')
+
+/** What the frame renders and the values its runtime starts from. */
+export interface FrameDocumentInput {
+  readonly kind: Exclude<BoardKind, 'markdown'>
+  readonly entry: string
+  /** Text of the version's files by relative path. */
+  readonly files: ReadonlyMap<string, string>
+  readonly storage: Readonly<Record<string, string>>
+  readonly nonce: string
+}
+
+/** A board's files without the frame runtime, for a standalone download. */
+export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files'>
+
+/** The built document and the references it could not resolve. */
+export interface FrameDocument {
+  readonly html: string
+  /** Relative script, stylesheet, or image references the version has no file for. */
+  readonly missing: readonly string[]
+}
+
+/**
+ * Build one board's frame document.
+ * @param input - board kind and entry, the version's files, page storage, and the port nonce.
+ * @returns the HTML and the unresolved references.
+ */
+export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
+  const { doc, missing } = assemble(input)
+  const init: FrameRuntimeInit = { nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry }
+  const policy = doc.createElement('meta')
+  policy.setAttribute('http-equiv', 'Content-Security-Policy')
+  policy.setAttribute('content', FRAME_CSP)
+  const referrer = doc.createElement('meta')
+  referrer.setAttribute('name', 'referrer')
+  referrer.setAttribute('content', 'no-referrer')
+  const runtime = doc.createElement('script')
+  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
+  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
+  doc.head.prepend(policy, referrer, runtime)
+  return finish(doc, missing)
+}
+
+/**
+ * Build one board as a single HTML file that opens on its own, without the sandbox policy or the runtime, so its
+ * storage is the browser's own.
+ * @param input - board kind and entry, and the version's files.
+ * @returns the HTML and the unresolved references.
+ */
+export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDocument {
+  const { doc, missing } = assemble(input)
+  return finish(doc, missing)
+}
+
+function assemble(input: StandaloneDocumentInput): { doc: Document; missing: string[] } {
+  const text = input.files.get(input.entry)
+  if (text === undefined) throw new Error(`artifacts: the version has no entry file ${input.entry}`)
+  const parser = new DOMParser()
+  const doc = input.kind === 'svg'
+    ? parser.parseFromString('<!doctype html><html><head></head><body></body></html>', 'text/html')
+    : parser.parseFromString(text, 'text/html')
+  const missing: string[] = []
+  if (input.kind === 'svg') {
+    doc.body.setAttribute('style', 'margin:0;min-height:100vh;display:grid;place-items:center;background:transparent')
+    doc.body.innerHTML = text
+  } else {
+    inlineReferences(doc, input, missing)
+  }
+  for (const base of doc.querySelectorAll('base')) base.remove()
+  // A refresh navigates the frame, and the frame policy cannot stop a navigation from reaching its address.
+  for (const meta of doc.querySelectorAll<HTMLMetaElement>('meta[http-equiv]')) {
+    if (meta.httpEquiv.trim().toLowerCase() === 'refresh') meta.remove()
+  }
+  return { doc, missing }
+}
+
+function finish(doc: Document, missing: readonly string[]): FrameDocument {
+  if (doc.head.querySelector('meta[charset]') === null) {
+    const charset = doc.createElement('meta')
+    charset.setAttribute('charset', 'utf-8')
+    doc.head.prepend(charset)
+  }
+  return { html: `<!doctype html>${doc.documentElement.outerHTML}`, missing: [...new Set(missing)] }
+}
+
+/** Static `import`/`export ... from` and dynamic `import()` specifiers written as string literals. */
+const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/gu
+
+/** Resolve a relative reference against a file path; undefined for absolute URLs, bare specifiers, and fragments. */
+function resolvePath(reference: string, from: string): string | undefined {
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(reference)) return undefined
+  const url = new URL(reference, new URL(from, 'https://artifact.invalid/'))
+  return decodeURIComponent(url.pathname.slice(1))
+}
+
+/**
+ * Rewrites module sources so each relative import names a `data:` module holding the imported file, itself rewritten.
+ * A file is encoded once per document; an import cycle cannot be expressed this way and is reported as missing.
+ */
+class ModuleGraph {
+  private readonly urls = new Map<string, string>()
+  private readonly active = new Set<string>()
+
+  constructor(private readonly files: ReadonlyMap<string, string>, private readonly missing: string[]) {}
+
+  /**
+   * Rewrite one module's relative imports.
+   * @param source - module text.
+   * @param from - path the specifiers are relative to.
+   * @returns the rewritten text.
+   */
+  rewrite(source: string, from: string): string {
+    return source.replace(SPECIFIER, (whole, lead: string, quote: string, specifier: string) => {
+      if (!/^\.{0,2}\//u.test(specifier)) return whole
+      const path = resolvePath(specifier, from)
+      const url = path === undefined ? undefined : this.url(path)
+      return url === undefined ? whole : `${lead}${quote}${url}${quote}`
+    })
+  }
+
+  private url(path: string): string | undefined {
+    const known = this.urls.get(path)
+    if (known !== undefined) return known
+    const source = this.files.get(path)
+    if (source === undefined || this.active.has(path)) {
+      this.missing.push(source === undefined ? path : `${path} (circular import)`)
+      return undefined
+    }
+    this.active.add(path)
+    // encodeURIComponent keeps quotes, which would end the string literal the URL is written into.
+    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(this.rewrite(source, path)).replace(/'/gu, '%27')}`
+    this.active.delete(path)
+    this.urls.set(path, url)
+    return url
+  }
+}
+
+function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing: string[]): void {
+  const resolve = (reference: string): string | undefined => resolvePath(reference, input.entry)
+  const modules = new ModuleGraph(input.files, missing)
+  for (const script of doc.querySelectorAll('script')) {
+    const module = script.type.trim().toLowerCase() === 'module'
+    const reference = script.getAttribute('src')
+    let path = input.entry
+    let source = script.text
+    if (reference !== null) {
+      const resolved = resolve(reference)
+      if (resolved === undefined) continue
+      const file = input.files.get(resolved)
+      if (file === undefined) { missing.push(resolved); continue }
+      path = resolved
+      source = file
+      script.removeAttribute('src')
+    } else if (!module) {
+      continue
+    }
+    script.text = (module ? modules.rewrite(source, path) : source).replace(/<\/script/giu, '<\\/script')
+  }
+  for (const link of doc.querySelectorAll('link[rel~="stylesheet" i]')) {
+    const reference = link.getAttribute('href')
+    const path = reference === null ? undefined : resolve(reference)
+    if (path === undefined) continue
+    const source = input.files.get(path)
+    if (source === undefined) { missing.push(path); continue }
+    const style = doc.createElement('style')
+    style.textContent = source.replace(/<\/style/giu, '<\\/style')
+    link.replaceWith(style)
+  }
+  for (const element of doc.querySelectorAll('img, source, image')) {
+    const attribute = element.localName === 'image' ? 'href' : 'src'
+    const reference = element.getAttribute(attribute)
+    const path = reference === null ? undefined : resolve(reference)
+    if (path === undefined) continue
+    const source = input.files.get(path)
+    if (source === undefined) { missing.push(path); continue }
+    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`)
+  }
+}
+
+/** JSON that cannot close the script element or start an HTML comment inside it. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</gu, '\\u003c').replace(/\u2028/gu, '\\u2028').replace(/\u2029/gu, '\\u2029')
+}

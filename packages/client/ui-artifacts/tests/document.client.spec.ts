@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+/** Frame documents inline their relative scripts, styles, and SVG images behind the policy and the runtime. */
+import { expect, it } from 'vitest'
+import { buildFrameDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
+
+const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1' }
+
+function parse(html: string): Document {
+  return new DOMParser().parseFromString(html, 'text/html')
+}
+
+it('puts the policy and the runtime first and inlines relative references', () => {
+  const files = new Map([
+    ['pages/index.html', '<html><head><base href="https://evil.example/"><link rel="stylesheet" href="../app.css"><link rel="stylesheet" href="https://cdn.example/x.css"><link rel="stylesheet" href="none.css"><link rel="stylesheet"><script>inline()</script></head><body><img src="logo.svg"><img src="photo.png"><img src="data:image/png;base64,AA"><img src="note.txt"><img alt="no source"><svg><image href="logo.svg"></image></svg><script src="app.js"></script><script src="gone.js"></script><script src="https://cdn.example/x.js"></script></body></html>'],
+    ['app.css', 'h1{color:red}</style>'],
+    ['pages/app.js', 'const s = "</script>"'],
+    ['pages/logo.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+    ['pages/note.txt', 'text'],
+  ])
+  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'pages/index.html', files })
+  expect(built.missing).toEqual(['pages/gone.js', 'pages/none.css', 'pages/photo.png'])
+  const doc = parse(built.html)
+  const head = [...doc.head.children]
+  expect(head[0]?.getAttribute('charset')).toBe('utf-8')
+  expect(head[1]?.getAttribute('content')).toBe(FRAME_CSP)
+  expect(head[2]?.getAttribute('content')).toBe('no-referrer')
+  expect(head[3]?.textContent).toContain('nonce-1')
+  const embedded = /JSON\.parse\(("(?:[^"\\]|\\.)*")\)/u.exec(head[3]!.textContent)![1]!
+  expect(Object.keys((JSON.parse(JSON.parse(embedded) as string) as { storage: object }).storage)).toEqual(['k', '__proto__'])
+  expect(head[3]?.textContent).not.toContain('</script><b>')
+  expect(doc.querySelector('base')).toBeNull()
+  expect(doc.querySelectorAll('style')[0]?.textContent).toBe('h1{color:red}<\\/style>')
+  expect(doc.querySelector('link[href="https://cdn.example/x.css"]')).not.toBeNull()
+  const scripts = [...doc.querySelectorAll('body script')]
+  expect(scripts[0]?.textContent).toBe('const s = "<\\/script>"')
+  expect(scripts[0]?.hasAttribute('src')).toBe(false)
+  expect(scripts[1]?.getAttribute('src')).toBe('gone.js')
+  const images = [...doc.querySelectorAll('img')]
+  expect(images[0]?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;charset=utf-8,%3Csvg/u)
+  expect(images[2]?.getAttribute('src')).toBe('data:image/png;base64,AA')
+  expect(images[3]?.getAttribute('src')).toBe('note.txt')
+  expect(doc.querySelector('image')?.getAttribute('href')).toMatch(/^data:image\/svg\+xml/u)
+})
+
+it('keeps an existing charset and wraps an SVG board in a centered page', () => {
+  const html = buildFrameDocument({ ...base, kind: 'html', entry: 'a.html', files: new Map([['a.html', '<meta charset="utf-8"><p>x</p>']]) }).html
+  expect(parse(html).querySelectorAll('meta[charset]')).toHaveLength(1)
+  const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'c.svg', files: new Map([['c.svg', '<svg id="chart"></svg>']]) }).html)
+  expect(svg.body.getAttribute('style')).toContain('place-items:center')
+  expect(svg.querySelector('svg#chart')).not.toBeNull()
+})
+
+it('refuses a board whose entry file is missing', () => {
+  expect(() => buildFrameDocument({ ...base, kind: 'html', entry: 'x.html', files: new Map() })).toThrow('no entry file x.html')
+})
+
+/** Text of a `data:` module URL. */
+function moduleText(url: string): string {
+  return decodeURIComponent(url.replace(/^data:text\/javascript;charset=utf-8,/u, ''))
+}
+
+it('rewrites relative module imports into data: modules, once per file, and reports missing and circular imports', () => {
+  const files = new Map([
+    ['index.html', '<script type="module" src="./main.js"></script><script type=" Module ">import { x } from \'./lib/x.js\'; import(\'./lib/y.js\')</script><script>import(\'./not-rewritten.js\')</script>'],
+    ['main.js', 'import { x } from \'./lib/x.js\'\nimport "./side.js"\nimport React from \'react\'\nimport cdn from \'//cdn.example/x.js\'\nexport * from \'./lib/y.js\'\nimport { gone } from \'./gone.js\'\nimport { a } from \'./cycle-a.js\''],
+    ['lib/x.js', 'import { y } from "../lib/y.js"; export const x = \'it\\\'s \' + y'],
+    ['lib/y.js', 'export const y = 1'],
+    ['side.js', ''],
+    ['cycle-a.js', 'import { b } from \'./cycle-b.js\'; export const a = b'],
+    ['cycle-b.js', 'import { a } from \'./cycle-a.js\'; export const b = a'],
+  ])
+  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files })
+  expect(built.missing).toEqual(['gone.js', 'cycle-a.js (circular import)'])
+  const scripts = [...parse(built.html).querySelectorAll('script')].slice(1)
+  const main = scripts[0]!.textContent
+  expect(scripts[0]!.hasAttribute('src')).toBe(false)
+  expect(main).toContain('from \'react\'')
+  expect(main).toContain('from \'//cdn.example/x.js\'')
+  expect(main).toContain('from \'./gone.js\'')
+  const urls = [...main.matchAll(/(?:from|import)\s*['"](data:[^'"]+)['"]/gu)].map(match => match[1]!)
+  expect(urls.every(url => !url.includes("'"))).toBe(true)
+  expect(moduleText(urls[0]!)).toContain('from "data:text/javascript')
+  expect(moduleText(moduleText(urls[0]!).match(/"(data:[^"]+)"/u)![1]!)).toBe('export const y = 1')
+  expect(scripts[1]!.textContent).toMatch(/^import \{ x \} from 'data:text\/javascript;charset=utf-8,[^']+'; import\('data:/u)
+  expect(scripts[1]!.textContent.indexOf(urls[0]!)).toBeGreaterThan(0)
+  expect(scripts[2]!.textContent).toBe('import(\'./not-rewritten.js\')')
+  const cycle = moduleText(urls.at(-1)!)
+  expect(cycle).toMatch(/^import \{ b \} from 'data:/u)
+  expect(moduleText(cycle.match(/'(data:[^']+)'/u)![1]!)).toContain('from \'./cycle-a.js\'')
+})
+
+it('builds a standalone page without the policy or the runtime', () => {
+  const files = new Map([['index.html', '<html><head><title>T</title></head><body><script src="app.js"></script></body></html>'], ['app.js', 'go()']])
+  const built = buildStandaloneDocument({ kind: 'html', entry: 'index.html', files })
+  expect(built.missing).toEqual([])
+  expect(built.html).not.toContain('Content-Security-Policy')
+  expect(built.html).not.toContain('dsh-artifact-port')
+  expect(parse(built.html).querySelector('script')?.textContent).toBe('go()')
+})
+
+
+it('removes refresh directives, which would navigate the frame', () => {
+  const files = new Map([['index.html', '<head><meta http-equiv=" Refresh " content="0;url=https://evil.example/"><meta http-equiv="content-type" content="text/html"></head><svg></svg>'], ['a.svg', '<svg><meta http-equiv="refresh" content="0"/></svg>']])
+  const page = parse(buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files }).html)
+  expect([...page.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('http-equiv'))).toEqual(['Content-Security-Policy', 'content-type'])
+  const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'a.svg', files }).html)
+  expect([...svg.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('http-equiv'))).toEqual(['Content-Security-Policy'])
+})

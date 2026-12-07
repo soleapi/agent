@@ -1,0 +1,145 @@
+/** Registration of the artifact panel, the artifact tool cards, and the Artifacts library page with its sidebar entry. */
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-artifacts/remote'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { ARTIFACT_PATTERN, artifactAddress, parseArtifactAddress } from './address.ts'
+import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
+import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
+import type { ArtifactData } from './data.ts'
+import { FrameHub, safeLink } from './frame/bridge.ts'
+import { LibraryIcon } from './LibraryIcon.tsx'
+import { LibraryPage, type LibraryInjected } from './LibraryPage.tsx'
+import { observeLibrary } from './library-source.ts'
+import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
+
+/** Required Client services. */
+export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
+
+/** Main panel and sidebar entry id of the library. */
+export const LIBRARY_PANEL = 'artifacts' as MainPanelId
+
+/** Sidebar position: after the image gallery (30). */
+const PANEL_ORDER = 35
+
+/** Sidebar tab type id, also the key of its body and title. */
+const TAB_ID = '@deepseek-ai/dsh-client-ui-artifacts'
+
+/** Remote call outcome as the generated client returns it. */
+type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: { readonly message: string } }
+
+async function unwrap<T>(call: Promise<Outcome<T>>): Promise<T> {
+  const result = await call
+  if (!result.ok) throw new Error(result.error.message)
+  return result.value
+}
+
+/**
+ * Register the panel tab, the tool cards, the library page and its sidebar entry, and their dictionaries, and follow
+ * the Host library.
+ * @param ctx - Client Context with the declared `inject` services available.
+ */
+export function registerArtifactsUi(ctx: Context): void {
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'artifacts: dictionaries')
+  const t = ctx.locale.bind(NS)
+  const library = observeLibrary(ctx)
+  ctx.effect(() => library.dispose, 'artifacts: library stream')
+  const remote = ctx.remote.artifacts
+  const data: ArtifactData = {
+    snapshot: (id, version) => unwrap(remote.snapshot(id, version)),
+    versions: id => unwrap(remote.versions(id)),
+    storage: id => unwrap(remote.storage(id)),
+    comments: id => unwrap(remote.comments(id)),
+    addComment: (id, input) => unwrap(remote.addComment(id, input)),
+    resolveComments: (id, commentIds, resolved) => unwrap(remote.resolveComments(id, [...commentIds], resolved)),
+    reportProblems: (id, version, board, problems) => {
+      remote.reportProblems(id, version, board, [...problems]).catch((_error: unknown) => {
+        // Reports are advisory: a lost report leaves the agent reading the previous one or none.
+      })
+    },
+    publish: (id, baseVersion, change) => unwrap(remote.publish(id, baseVersion, change)),
+    restore: (id, version, baseVersion) => unwrap(remote.restore(id, version, baseVersion)),
+    ask: (id, prompt) => unwrap(remote.ask(id, prompt)),
+    download: (name, content) => {
+      const url = URL.createObjectURL(content)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = name
+      anchor.click()
+      // The browser reads the URL after the click returns.
+      setTimeout(() => { URL.revokeObjectURL(url) }, 60_000)
+    },
+    hub: new FrameHub({ writeStorage: async (id, writes) => { await unwrap(remote.writeStorage(id, [...writes])) } }),
+    openLink: (url) => {
+      const safe = safeLink(url)
+      if (safe !== undefined) window.open(safe, '_blank', 'noopener,noreferrer')
+    },
+  }
+  const hooks = { library: library.state }
+
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id: TAB_ID, kind: 'artifact', patterns: [ARTIFACT_PATTERN], priority: 'builtin', keepMounted: true,
+    canOpen: address => parseArtifactAddress(address) !== undefined,
+    title: () => t('tabTitle'),
+  }), 'artifacts: sidebar type')
+  const discuss = (sessionId: SessionId, prompt: string): void => {
+    const binding = ctx.get('sessions')?.binding(sessionId)
+    const conversation = ctx.get('conversation')
+    if (binding === undefined || conversation === undefined) return
+    if (conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'append' }) === 'applied') {
+      conversation.input.for(binding.ctx).focus()
+    }
+  }
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS,
+    // The composer hand-off appears only while the conversation input is present.
+    inject: (): ArtifactTabInjected => ({ hooks, data, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
+  }, ArtifactTab))
+  ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks }),
+  }, ArtifactTabTitle))
+
+  const card: ArtifactToolCardInjected = { open: (id) => { ctx.sidebarRight.openResource(artifactAddress(id)) } }
+  for (const tool of ['artifact_create', 'artifact_edit']) {
+    ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+      name: 'tool.call.toolview', key: tool, locale: NS, inject: () => card,
+    }, ArtifactToolCard))
+  }
+
+  const page: LibraryInjected = {
+    hooks, data,
+    pin: async (id, pinned) => {
+      try { return (await remote.pin(id, pinned)).ok }
+      catch (_error) {
+        // A failed call leaves the outcome unknown; the listing stays authoritative.
+        return false
+      }
+    },
+    remove: async (id) => {
+      try { return (await remote.delete(id)).ok }
+      catch (_error) {
+        // A failed call leaves the outcome unknown; the page reports a failed deletion and the listing stays authoritative.
+        return false
+      }
+    },
+    openSession: (sessionId) => { ctx.get('uiWorkspace')?.openSession(sessionId as SessionId) },
+    startChat: (prompt) => { ctx.get('uiWorkspace')?.startSession(undefined, { prompt, whenDraftExists: 'append' }) },
+  }
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main', key: LIBRARY_PANEL, locale: NS,
+    // Conversation links appear only while the workspace navigation is present.
+    inject: () => ctx.get('uiWorkspace') === undefined ? { ...page, openSession: undefined, startChat: undefined } : page,
+  }, LibraryPage))
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist', id: LIBRARY_PANEL, order: PANEL_ORDER, locale: NS, label: () => t('panel'),
+  }, LibraryIcon))
+}

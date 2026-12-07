@@ -1,0 +1,158 @@
+/** The Artifacts library page: every artifact on this computer, filterable by kind and workspace, and one open artifact. */
+import { useMemo, useState } from 'react'
+import type { ArtifactRecord, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import { Button, Input, Modal, SegmentedControl, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
+import { ArtifactView } from './ArtifactView.tsx'
+import type { ArtifactData } from './data.ts'
+import type { LibrarySnapshot } from './library-source.ts'
+import type { NS } from './locales.ts'
+import css from './LibraryPage.module.css'
+
+/** Library mirror and the actions the page offers. */
+export interface LibraryInjected {
+  readonly hooks: { readonly library: HostObservable<LibrarySnapshot> }
+  readonly data: ArtifactData
+  /** Pin or unpin one artifact; resolves whether the Host accepted it. */
+  readonly pin: (id: string, pinned: boolean) => Promise<boolean>
+  /** Move one artifact to the trash; resolves whether the Host deleted it. */
+  readonly remove: (id: string) => Promise<boolean>
+  /** Show the conversation that created an artifact, when the workspace navigation is present. */
+  readonly openSession: ((sessionId: string) => void) | undefined
+  /** Start a conversation with a prompt in its composer, when the workspace navigation is present. */
+  readonly startChat: ((prompt: string) => void) | undefined
+}
+
+/** Registration shares of the library page. */
+export type LibraryPageProps = PropsRuntime<'main'> & PropsLocale<typeof NS> & InjectFace<LibraryInjected>
+
+type KindFilter = 'all' | BoardKind
+
+/**
+ * Order the library: pinned first, then newest change first.
+ * @param artifacts - the Host listing.
+ * @returns the ordered list.
+ */
+export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactRecord[] {
+  return [...artifacts].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+}
+
+/**
+ * Render the library: a filter bar, the artifact cards, and an empty or no-match state; selecting a card shows the
+ * artifact in place with its actions.
+ * @param props - library mirror, actions, and copy.
+ * @returns the page.
+ */
+export function LibraryPage(props: LibraryPageProps) {
+  const { useLibrary, data, pin, remove, openSession, startChat, t } = props
+  const { artifacts, connected } = useLibrary(snapshot => snapshot)
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState<KindFilter>('all')
+  const [workspace, setWorkspace] = useState('')
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<ArtifactRecord | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const time = useMemo(() => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }), [])
+
+  const ordered = useMemo(() => libraryOrder(artifacts ?? []), [artifacts])
+  const workspaces = useMemo(() => [...new Set(ordered.flatMap(artifact => artifact.workspace ?? []))].sort(), [ordered])
+  const index = useMemo(() => new TextSearchIndex(ordered, artifact => ({ fuzzy: [artifact.title], substring: [artifact.id] })), [ordered])
+  const shown = useMemo(() => index.search(query).filter(artifact => (kind === 'all' || artifact.kinds.includes(kind))
+    && (workspace === '' || artifact.workspace === workspace)), [index, query, kind, workspace])
+  const open = openId === null ? undefined : ordered.find(artifact => artifact.id === openId)
+
+  const openedSession = open?.sessionId
+  const confirmRemove = (target: ArtifactRecord): void => {
+    setDeleting(null)
+    void remove(target.id).then((ok) => {
+      if (!ok) setToast(t('deleteFailed'))
+      else if (openId === target.id) setOpenId(null)
+    })
+  }
+
+  const actions = (artifact: ArtifactRecord) => (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => { void pin(artifact.id, !artifact.pinned) }}>{artifact.pinned ? t('unpin') : t('pin')}</Button>
+      <Button size="sm" variant="ghost" onClick={() => { setDeleting(artifact) }}>{t('delete')}</Button>
+    </>
+  )
+
+  return (
+    <div className={css.page}>
+      {open === undefined ? (
+        <>
+          <header className={css.header}>
+            <h1 className={css.heading}>{t('panel')}</h1>
+            <div className={css.search}>
+              <Input type="search" value={query} placeholder={t('search')} aria-label={t('search')} onChange={(event) => { setQuery(event.target.value) }} />
+            </div>
+            <SegmentedControl<KindFilter> id="artifacts-kind" value={kind} onChange={setKind} label={t('kindLabel')} options={[
+              { value: 'all', label: t('filterAll') }, { value: 'html', label: t('kindHtml') },
+              { value: 'svg', label: t('kindSvg') }, { value: 'markdown', label: t('kindMarkdown') },
+            ]} />
+            {workspaces.length > 1 && (
+              <select className={css.select} aria-label={t('workspaceLabel')} value={workspace} onChange={(event) => { setWorkspace(event.target.value) }}>
+                <option value="">{t('workspaceAll')}</option>
+                {workspaces.map(path => <option key={path} value={path}>{path}</option>)}
+              </select>
+            )}
+          </header>
+          {!connected && artifacts !== null && <p className={css.notice} role="status">{t('disconnected')}</p>}
+          {artifacts === null ? <p className={css.empty} role="status">{t('loading')}</p>
+            : ordered.length === 0 ? (
+              <div className={css.empty}><p className={css.emptyTitle}>{t('libraryEmpty')}</p><p>{t('libraryEmptyHint')}</p></div>
+            ) : shown.length === 0 ? <p className={css.empty}>{t('libraryNoMatch')}</p> : (
+              <ul className={css.grid}>
+                {shown.map(artifact => (
+                  <li key={artifact.id} className={css.card}>
+                    <button type="button" className={css.cardMain} onClick={() => { setOpenId(artifact.id) }}>
+                      <span className={css.thumb} data-kind={artifact.kinds[0]} aria-hidden="true">{artifact.kinds.map(k => k.toUpperCase()).join(' · ')}</span>
+                      <span className={css.title}>{artifact.pinned && <span className={css.pinned} aria-label={t('pin')}>● </span>}{artifact.title}</span>
+                      <span className={css.detail}>
+                        {t('versionShort', { version: artifact.head })}
+                        {artifact.boards > 1 ? ` · ${t('boards', { count: artifact.boards })}` : ''}
+                        {` · ${time.format(artifact.updatedAt)}`}
+                      </span>
+                      {artifact.workspace !== undefined && <span className={css.path}>{artifact.workspace}</span>}
+                    </button>
+                    <div className={css.cardActions}>{actions(artifact)}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
+        </>
+      ) : (
+        <div className={css.detailPage}>
+          <header className={css.header}>
+            <Button size="sm" variant="ghost" onClick={() => { setOpenId(null) }}>←</Button>
+            <h1 className={css.heading}>{open.title}</h1>
+            <span className={css.spacer} />
+            {openSession !== undefined && openedSession !== undefined && (
+              <Button size="sm" variant="ghost" onClick={() => { openSession(openedSession) }}>{t('openConversation')}</Button>
+            )}
+            {startChat !== undefined && (
+              <Button size="sm" variant="ghost" onClick={() => { startChat(t('continuePrompt', { title: open.title, id: open.id })) }}>{t('continueChat')}</Button>
+            )}
+            {actions(open)}
+          </header>
+          <div className={css.viewer}>
+            <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} data={data} t={t}
+              discuss={startChat} />
+          </div>
+        </div>
+      )}
+      {deleting !== null && (
+        <Modal open title={t('deleteTitle', { title: deleting.title })} description={t('deleteBody')} closeLabel={t('close')}
+          onClose={() => { setDeleting(null) }} footer={(
+            <div className={css.confirmActions}>
+              <Button variant="outline" onClick={() => { setDeleting(null) }}>{t('cancel')}</Button>
+              <Button variant="outline" className={css.danger} onClick={() => { confirmRemove(deleting) }}>{t('delete')}</Button>
+            </div>
+          )} />
+      )}
+      {toast !== null && <Toast text={toast} onDone={() => { setToast(null) }} />}
+    </div>
+  )
+}

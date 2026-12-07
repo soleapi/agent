@@ -428,6 +428,102 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'artifacts',
+    summary: 'Artifact tools, the store, and the `artifacts` Remote namespace.',
+    description: 'Artifact tools, the store, and the `artifacts` Remote namespace.',
+    methods: [
+      {
+        signature: 'readonly store: ArtifactStore',
+        description: 'Store the tools and Remote methods read and write.',
+        parameters: [],
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *follow(signal: AbortSignal): AsyncIterable<ArtifactRecord[]>',
+        description: 'Follow the library: the current listing, then a new listing after each change.',
+        parameters: [{ name: 'signal', description: 'Client observation lifetime.' }],
+        returns: 'complete listings of live artifacts, most recently updated first.',
+      },
+      {
+        signature: '@Remote async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>',
+        description: 'Read one version with every file\'s text.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version number; the newest when omitted.' }],
+        returns: 'the record, the version, and its files.',
+      },
+      {
+        signature: '@Remote async versions(id: string): Promise<ArtifactVersionSummary[]>',
+        description: 'List one artifact\'s versions.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'version summaries, newest first.',
+      },
+      {
+        signature: '@Remote async pin(id: string, pinned: boolean): Promise<ArtifactRecord>',
+        description: 'Pin or unpin an artifact in the library.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'pinned', description: 'new state.' }],
+        returns: 'the updated record.',
+      },
+      {
+        signature: '@Remote async delete(id: string): Promise<void>',
+        description: 'Move one artifact to the trash.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'after the artifact left the library.',
+      },
+      {
+        signature: '@Remote async storage(id: string): Promise<Record<string, string>>',
+        description: 'Read the storage the artifact\'s pages keep.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'key to value.',
+      },
+      {
+        signature: '@Remote async writeStorage(id: string, writes: ArtifactStorageWrite[]): Promise<number>',
+        description: 'Apply page storage writes in order.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'writes', description: 'key changes; a null value deletes the key.' }],
+        returns: 'the stored bytes after the writes.',
+      },
+      {
+        signature: '@Remote async publish(id: string, baseVersion: number, change: ArtifactUserChange): Promise<ArtifactVersion>',
+        description: 'Publish a version the user changed directly, authored by the user.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'baseVersion', description: 'the version the change was made from; it must still be the newest.' }, { name: 'change', description: 'file, board, title, and note changes; the store validates paths, sizes, and boards.' }],
+        returns: 'the published version.',
+      },
+      {
+        signature: '@Remote async restore(id: string, version: number, baseVersion: number): Promise<ArtifactVersion>',
+        description: 'Publish an earlier version\'s title, boards, and files again as the newest version.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version to restore.' }, { name: 'baseVersion', description: 'the newest version the user saw; it must still be the newest.' }],
+        returns: 'the published version, authored as a restore of `version`.',
+      },
+      {
+        signature: '@Remote async comments(id: string): Promise<ArtifactComment[]>',
+        description: 'Read an artifact\'s comments.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'every comment, oldest first.',
+      },
+      {
+        signature: '@Remote async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>',
+        description: 'Leave a comment on one board.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'input', description: 'the version, board, text, and anchor.' }],
+        returns: 'the stored comment.',
+      },
+      {
+        signature: '@Remote async resolveComments(id: string, commentIds: string[], resolved: boolean): Promise<ArtifactComment[]>',
+        description: 'Mark comments resolved or open again.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'commentIds', description: 'comments to change.' }, { name: 'resolved', description: 'new state.' }],
+        returns: 'every comment after the change.',
+      },
+      {
+        signature: '@Remote async reportProblems(id: string, version: number, board: string, problems: ArtifactProblem[]): Promise<void>',
+        description: 'Replace the problems one board reported while the user viewed a version. Reports for a version older than the newest reported one are ignored; `artifact_check` reads the result.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version the board rendered.' }, { name: 'board', description: 'board id.' }, { name: 'problems', description: 'the board\'s problems since it loaded; page-written, so long lists and texts are cut.' }],
+        returns: 'after the report is kept.',
+      },
+      {
+        signature: '@Remote async ask(id: string, prompt: string, signal: AbortSignal): Promise<string>',
+        description: 'Send a prompt a page wrote to the configured model, after the user allowed the page to ask.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'prompt', description: 'page-written prompt.' }, { name: 'signal', description: 'cancels the request when the Client stops waiting.' }],
+        returns: 'the answer text.',
+      },
+    ],
+  },
+  {
     key: 'attachments',
     summary: 'Immutable binary attachment service.',
     description: 'Immutable binary attachment service. Implementations validate bytes before publishing a reference.',
@@ -6791,6 +6887,70 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ArchiveSessionOptions {\n    readonly stopActivity?: boolean;\n}',
   },
   {
+    name: 'ArtifactAuthor',
+    declaration: 'export type ArtifactAuthor = {\n    readonly kind: \'agent\';\n    readonly sessionId: string;\n    readonly callId: string;\n} | {\n    readonly kind: \'user\';\n} | {\n    readonly kind: \'restore\';\n    readonly from: number;\n};',
+  },
+  {
+    name: 'ArtifactBoard',
+    declaration: 'export interface ArtifactBoard {\n    readonly id: string;\n    readonly name: string;\n    readonly kind: BoardKind;\n    readonly entry: string;\n    readonly width: number;\n    readonly height: number;\n    readonly x: number;\n    readonly y: number;\n}',
+  },
+  {
+    name: 'ArtifactComment',
+    declaration: 'export interface ArtifactComment extends ArtifactCommentInput {\n    readonly id: string;\n    readonly resolved: boolean;\n    readonly createdAt: number;\n}',
+  },
+  {
+    name: 'ArtifactCommentInput',
+    declaration: 'export interface ArtifactCommentInput {\n    readonly version: number;\n    readonly board: string;\n    readonly text: string;\n    readonly anchor: CommentAnchor;\n}',
+  },
+  {
+    name: 'ArtifactFileContent',
+    declaration: 'export interface ArtifactFileContent {\n    readonly path: string;\n    readonly text: string;\n}',
+  },
+  {
+    name: 'ArtifactFileEntry',
+    declaration: 'export interface ArtifactFileEntry {\n    readonly path: string;\n    readonly hash: BlobHash;\n    readonly bytes: number;\n}',
+  },
+  {
+    name: 'ArtifactId',
+    declaration: 'export type ArtifactId = Branded<\'ArtifactId\'>;',
+  },
+  {
+    name: 'ArtifactOrigin',
+    declaration: 'export interface ArtifactOrigin {\n    readonly sessionId?: string;\n    readonly workspace?: string;\n}',
+  },
+  {
+    name: 'ArtifactProblem',
+    declaration: 'export interface ArtifactProblem {\n    readonly level: \'error\' | \'warning\';\n    readonly message: string;\n    readonly line?: number;\n}',
+  },
+  {
+    name: 'ArtifactRecord',
+    declaration: 'export interface ArtifactRecord {\n    readonly id: ArtifactId;\n    readonly title: string;\n    readonly boards: number;\n    readonly kinds: readonly BoardKind[];\n    readonly head: number;\n    readonly sessionId?: string;\n    readonly workspace?: string;\n    readonly pinned: boolean;\n    readonly openComments: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'ArtifactSnapshot',
+    declaration: 'export interface ArtifactSnapshot {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: readonly ArtifactFileContent[];\n}',
+  },
+  {
+    name: 'ArtifactStorageWrite',
+    declaration: 'export interface ArtifactStorageWrite {\n    readonly key: string;\n    readonly value: string | null;\n}',
+  },
+  {
+    name: 'ArtifactStore',
+    declaration: 'export class ArtifactStore {\n    constructor(private readonly root: string, private readonly limits: StoreLimits);\n    async create(input: VersionInput, origin: ArtifactOrigin): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async publish(id: string, baseVersion: number, change: (base: VersionBase) => VersionInput | Promise<VersionInput>): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async get(id: string): Promise<ArtifactRecord | undefined>;\n    async list(): Promise<ArtifactRecord[]>;\n    async version(id: string, version?: number): Promise<ArtifactVersion>;\n    async versions(id: string): Promise<ArtifactVersionSummary[]>;\n    async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>;\n    async setPinned(id: string, pinned: boolean): Promise<ArtifactRecord>;\n    async comments(id: string): Promise<ArtifactComment[]>;\n    async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>;\n    async resolveComments(id: string, commentIds: readonly string[], resolved: boolean): Promise<ArtifactComment[]>;\n    async remove(id: string): Promise<boolean>;\n    async readStorage(id: string): Promise<Record<string, string>>;\n    async writeStorage(id: string, writes: readonly ArtifactStorageWrite[]): Promise<number>;\n    onChange(listener: (id: ArtifactId) => void): () => void;\n    async appendAsk(id: string, record: object): Promise<void>;\n}',
+  },
+  {
+    name: 'ArtifactUserChange',
+    declaration: 'export interface ArtifactUserChange {\n    readonly files?: readonly {\n        readonly path: string;\n        readonly content: string | null;\n    }[];\n    readonly boards?: readonly ArtifactBoard[];\n    readonly title?: string;\n    readonly note?: string;\n}',
+  },
+  {
+    name: 'ArtifactVersion',
+    declaration: 'export interface ArtifactVersion {\n    readonly artifact: ArtifactId;\n    readonly version: number;\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: readonly ArtifactFileEntry[];\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n    readonly createdAt: number;\n}',
+  },
+  {
+    name: 'ArtifactVersionSummary',
+    declaration: 'export interface ArtifactVersionSummary {\n    readonly version: number;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n    readonly createdAt: number;\n}',
+  },
+  {
     name: 'AskOptions',
     declaration: 'export interface AskOptions {\n    options?: readonly string[];\n    header?: string;\n    multiSelect?: true;\n}',
   },
@@ -6957,6 +7117,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'BindingOrigin',
     declaration: 'export type BindingOrigin = \'created\' | \'referenced\' | \'discovered\' | \'tracked\';',
+  },
+  {
+    name: 'BlobHash',
+    declaration: 'export type BlobHash = Branded<\'ArtifactBlobHash\'>;',
+  },
+  {
+    name: 'BoardKind',
+    declaration: 'export type BoardKind = \'html\' | \'svg\' | \'markdown\';',
   },
   {
     name: 'BoxProps',
@@ -7213,6 +7381,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CommandSubmitAttachment',
     declaration: 'export type CommandSubmitAttachment = ({\n    readonly type: \'image\';\n} & EncodedImageAttachment) | {\n    readonly type: \'file\';\n    readonly receiptId: string;\n};',
+  },
+  {
+    name: 'CommentAnchor',
+    declaration: 'export interface CommentAnchor {\n    readonly x: number;\n    readonly y: number;\n    readonly selector?: string;\n    readonly snippet?: string;\n}',
   },
   {
     name: 'CompactionAgentContext',
@@ -11319,6 +11491,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface StoredImageAttachment {\n    ref: ImageAttachmentRef;\n    data: Uint8Array;\n}',
   },
   {
+    name: 'StoreLimits',
+    declaration: 'export interface StoreLimits {\n    readonly maxFiles: number;\n    readonly maxFileBytes: number;\n    readonly maxVersionBytes: number;\n    readonly maxBoards: number;\n    readonly storageQuotaBytes: number;\n}',
+  },
+  {
     name: 'StreamableHttpConfig',
     declaration: 'export interface StreamableHttpConfig {\n    oauth?: McpOAuthConfig;\n    transport: \'streamable-http\';\n    serverName: string;\n    url: string;\n    headers: Record<string, string>;\n    toolCallTimeoutMs: number;\n    startupTimeoutMs?: number;\n    closeTimeoutMs: number;\n    expandTemplates: boolean;\n    failOnStartupError: boolean;\n    maxInstructionBytes?: number;\n    reconnect?: ReconnectConfig;\n    toolLoading: \'eager\' | \'on-demand\';\n    catalogDescriptionMaxLength: number;\n}',
   },
@@ -12137,6 +12313,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'VerifiedWebhookDelivery',
     declaration: 'export interface VerifiedWebhookDelivery<K extends string = string> {\n    readonly kind: K;\n    readonly source: WebhookSourceId;\n    readonly deliveryId: WebhookDeliveryId;\n    readonly event: WebhookEventOf<K>;\n    readonly receivedAt: number;\n}',
+  },
+  {
+    name: 'VersionBase',
+    declaration: 'export interface VersionBase {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: ReadonlyMap<string, string>;\n}',
+  },
+  {
+    name: 'VersionInput',
+    declaration: 'export interface VersionInput {\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: ReadonlyMap<string, string>;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n}',
   },
   {
     name: 'ViewerPluginAccess',

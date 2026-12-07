@@ -1,0 +1,331 @@
+/**
+ * Parent side of the artifact frame channel. Each frame gets its own `MessageChannel`; the parent listens only on its
+ * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
+ * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
+ * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them.
+ */
+import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
+import type { ParentMessage, PortHandover } from './runtime.ts'
+
+/** Largest batch of storage writes one message may carry. */
+const MAX_WRITES = 1000
+/** Longest diagnostic text kept from a frame. */
+const MAX_TEXT = 2000
+/** Longest model request a frame may send; the Host applies its own, usually lower, limit. */
+const MAX_PROMPT = 100_000
+/** Longest selector and snippet kept from an inspection. */
+const MAX_SELECTOR = 500
+const MAX_SNIPPET = 200
+/** How long an inspection waits for the frame before giving up. */
+const INSPECT_TIMEOUT_MS = 1000
+
+/** What a frame reports about the element at a point. */
+export interface FrameInspection {
+  readonly selector?: string
+  readonly snippet?: string
+  /** The page's scroll offset, which turns the point into a page position. */
+  readonly scrollX: number
+  readonly scrollY: number
+}
+
+/** Owner's handle on one connected frame. */
+export interface FrameLink {
+  /** Close the channel. */
+  readonly disconnect: () => void
+  /**
+   * Ask the frame about the element at a viewport point.
+   * @param x - distance from the frame's left edge in its CSS pixels.
+   * @param y - distance from the frame's top edge in its CSS pixels.
+   * @returns the element description, or undefined when the frame does not answer in time.
+   */
+  readonly inspect: (x: number, y: number) => Promise<FrameInspection | undefined>
+}
+
+/** One problem a frame reported. */
+export interface FrameDiagnostic {
+  readonly level: 'error' | 'warning'
+  readonly message: string
+  readonly source?: string
+  readonly line?: number
+}
+
+/** What a connected frame may cause outside itself. */
+export interface FrameHandlers {
+  readonly onDiagnostic: (diagnostic: FrameDiagnostic) => void
+  /** An `http:` or `https:` URL the page asked to open; the owner confirms with the user before opening it. */
+  readonly onOpenLink: (url: string) => void
+  /** A model request the page made; the owner asks the user before sending it and rejects when refused. */
+  readonly onAsk: (prompt: string) => Promise<string>
+}
+
+/** Host access the hub forwards storage writes to. */
+export interface FrameStorageHost {
+  /** Persist writes in order; rejects when the Host refuses them, for example past the quota. */
+  readonly writeStorage: (artifact: string, writes: readonly ArtifactStorageWrite[]) => Promise<void>
+}
+
+interface Connection {
+  readonly port: MessagePort
+  readonly handlers: FrameHandlers
+  readonly inspections: Map<number, (inspection: FrameInspection | undefined) => void>
+}
+
+/** Storage writes of one frame waiting to be saved, newest value per key. */
+interface StorageBatch {
+  readonly from: Connection
+  readonly writes: Map<string, string | null>
+  /** Newest storage message number of the frame merged into this batch. */
+  seq: number
+}
+
+/** One artifact's page storage as this Client last saved or read it, and its writes waiting for the Host. */
+interface StorageLane {
+  readonly values: Map<string, string>
+  readonly queue: StorageBatch[]
+  saving: boolean
+  views: number
+}
+
+/**
+ * Channels of every open artifact frame of one Client, and the page storage of each artifact a view shows. Writes
+ * are saved one batch at a time per artifact, merging a frame's consecutive writes while a save runs. Each saved
+ * write is echoed to the other frames in save order, and the writer learns which of its messages were saved, so a
+ * frame skips an echo for a key whose own newer write is still unsaved.
+ */
+export class FrameHub {
+  private readonly frames = new Map<string, Set<Connection>>()
+  private readonly lanes = new Map<string, StorageLane>()
+
+  /** @param host - where page storage writes go. */
+  constructor(private readonly host: FrameStorageHost) {}
+
+  /**
+   * Keep an artifact's page storage while a view shows it.
+   * @param artifact - artifact id.
+   * @returns the release; the storage is dropped once every view released it and no save is running.
+   */
+  retain(artifact: string): () => void {
+    const lane = this.lane(artifact)
+    lane.views += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      lane.views -= 1
+      this.drop(artifact, lane)
+    }
+  }
+
+  /**
+   * Replace an artifact's page storage with values just read from the Host, unless this Client has writes the read
+   * may not include yet.
+   * @param artifact - artifact id.
+   * @param values - the Host's page storage.
+   */
+  seed(artifact: string, values: Readonly<Record<string, string>>): void {
+    const lane = this.lane(artifact)
+    if (lane.saving || lane.queue.length > 0) return
+    lane.values.clear()
+    for (const [key, value] of Object.entries(values)) lane.values.set(key, value)
+    this.drop(artifact, lane)
+  }
+
+  /**
+   * Page storage a new frame of the artifact starts from.
+   * @param artifact - artifact id.
+   * @returns the newest values this Client knows, empty when no view keeps the artifact.
+   */
+  storage(artifact: string): Readonly<Record<string, string>> {
+    return Object.fromEntries(this.lanes.get(artifact)?.values ?? [])
+  }
+
+  /**
+   * Hand a new channel to a frame whose document proved it holds the nonce, and route its messages.
+   * @param artifact - artifact the frame renders.
+   * @param target - the frame's window.
+   * @param nonce - the nonce embedded in the frame's document.
+   * @param handlers - diagnostics, link requests, and model requests of this frame.
+   * @returns the frame's link, whose disconnector closes the channel.
+   */
+  connect(artifact: string, target: Window, nonce: string, handlers: FrameHandlers): FrameLink {
+    const channel = new MessageChannel()
+    const connection: Connection = { port: channel.port1, handlers, inspections: new Map() }
+    const peers = this.frames.get(artifact) ?? new Set<Connection>()
+    this.frames.set(artifact, peers)
+    peers.add(connection)
+    channel.port1.onmessage = (event) => { this.receive(artifact, connection, event.data) }
+    const handover: PortHandover = { type: 'dsh-artifact-port', nonce }
+    // An opaque-origin frame has no origin to target; the nonce and the transferred port bind the channel to it.
+    target.postMessage(handover, '*', [channel.port2])
+    let nextInspection = 0
+    return {
+      disconnect: () => {
+        channel.port1.onmessage = null
+        channel.port1.close()
+        peers.delete(connection)
+        if (peers.size === 0) this.frames.delete(artifact)
+        for (const settle of connection.inspections.values()) settle(undefined)
+        connection.inspections.clear()
+      },
+      inspect: (x, y) => new Promise((resolve) => {
+        nextInspection += 1
+        const id = nextInspection
+        const timer = setTimeout(() => { connection.inspections.delete(id); resolve(undefined) }, INSPECT_TIMEOUT_MS)
+        connection.inspections.set(id, (inspection) => { clearTimeout(timer); resolve(inspection) })
+        const message: ParentMessage = { type: 'inspect', id, x, y }
+        channel.port1.postMessage(message)
+      }),
+    }
+  }
+
+  private receive(artifact: string, from: Connection, data: unknown): void {
+    if (typeof data !== 'object' || data === null || !('type' in data)) return
+    switch (data.type) {
+      case 'storage': {
+        const writes = 'writes' in data ? parseWrites(data.writes) : undefined
+        const seq = 'seq' in data && typeof data.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq > 0 ? data.seq : undefined
+        if (writes === undefined || seq === undefined) {
+          from.handlers.onDiagnostic({ level: 'error', message: 'The page sent a malformed storage write.' })
+          return
+        }
+        this.enqueue(artifact, from, seq, writes)
+        return
+      }
+      case 'diagnostic': {
+        const level = 'level' in data && data.level === 'warning' ? 'warning' : 'error'
+        const message = 'message' in data && typeof data.message === 'string' ? data.message.slice(0, MAX_TEXT) : ''
+        if (message === '') return
+        const source = 'source' in data && typeof data.source === 'string' ? data.source.slice(0, MAX_TEXT) : undefined
+        const line = 'line' in data && typeof data.line === 'number' && Number.isInteger(data.line) ? data.line : undefined
+        from.handlers.onDiagnostic({ level, message, ...source === undefined ? {} : { source }, ...line === undefined ? {} : { line } })
+        return
+      }
+      case 'open-link': {
+        const url = 'url' in data && typeof data.url === 'string' ? safeLink(data.url) : undefined
+        if (url !== undefined) from.handlers.onOpenLink(url)
+        return
+      }
+      case 'inspected': {
+        const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
+        const settle = id === undefined ? undefined : from.inspections.get(id)
+        if (id === undefined || settle === undefined) return
+        from.inspections.delete(id)
+        settle(parseInspection(data))
+        return
+      }
+      case 'ask': {
+        const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
+        const prompt = 'prompt' in data && typeof data.prompt === 'string' ? data.prompt : undefined
+        if (id === undefined) return
+        if (prompt === undefined || prompt.length > MAX_PROMPT) {
+          this.reply(from, { type: 'ask-result', id, ok: false, error: 'The request must be text of at most 100000 characters.' })
+          return
+        }
+        from.handlers.onAsk(prompt).then(
+          (text) => { this.reply(from, { type: 'ask-result', id, ok: true, text }) },
+          (error: unknown) => { this.reply(from, { type: 'ask-result', id, ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      default:
+        // `ready` and unknown types carry nothing the parent acts on.
+        return
+    }
+  }
+
+  /** Answer a frame unless its channel closed meanwhile. */
+  private reply(to: Connection, message: ParentMessage): void {
+    if (to.port.onmessage !== null) to.port.postMessage(message)
+  }
+
+  private lane(artifact: string): StorageLane {
+    const existing = this.lanes.get(artifact)
+    if (existing !== undefined) return existing
+    const lane: StorageLane = { values: new Map(), queue: [], saving: false, views: 0 }
+    this.lanes.set(artifact, lane)
+    return lane
+  }
+
+  private drop(artifact: string, lane: StorageLane): void {
+    if (lane.views === 0 && !lane.saving && lane.queue.length === 0 && this.lanes.get(artifact) === lane) this.lanes.delete(artifact)
+  }
+
+  private enqueue(artifact: string, from: Connection, seq: number, writes: readonly ArtifactStorageWrite[]): void {
+    const lane = this.lane(artifact)
+    const last = lane.queue.at(-1)
+    const batch = last?.from === from ? last : { from, writes: new Map<string, string | null>(), seq }
+    if (batch !== last) lane.queue.push(batch)
+    batch.seq = Math.max(batch.seq, seq)
+    for (const write of writes) {
+      // Re-inserting keeps the Host applying keys in the order the page last wrote them.
+      batch.writes.delete(write.key)
+      batch.writes.set(write.key, write.value)
+    }
+    if (!lane.saving) void this.save(artifact, lane)
+  }
+
+  private async save(artifact: string, lane: StorageLane): Promise<void> {
+    lane.saving = true
+    for (let batch = lane.queue.shift(); batch !== undefined; batch = lane.queue.shift()) {
+      const writes = [...batch.writes].map(([key, value]) => ({ key, value }))
+      const done: ParentMessage = { type: 'storage-saved', seq: batch.seq }
+      try { await this.host.writeStorage(artifact, writes) }
+      catch (error) {
+        batch.from.handlers.onDiagnostic({ level: 'error', message: `Page data was not saved: ${error instanceof Error ? error.message : String(error)}` })
+        this.reply(batch.from, done)
+        continue
+      }
+      this.reply(batch.from, done)
+      for (const { key, value } of writes) {
+        if (value === null) lane.values.delete(key)
+        else lane.values.set(key, value)
+      }
+      for (const peer of this.frames.get(artifact) ?? []) {
+        if (peer === batch.from) continue
+        for (const { key, value } of writes) {
+          const message: ParentMessage = { type: 'storage-changed', key, value }
+          peer.port.postMessage(message)
+        }
+      }
+    }
+    lane.saving = false
+    this.drop(artifact, lane)
+  }
+}
+
+function parseInspection(data: object): FrameInspection | undefined {
+  const scrollX = 'scrollX' in data && typeof data.scrollX === 'number' && Number.isFinite(data.scrollX) ? data.scrollX : undefined
+  const scrollY = 'scrollY' in data && typeof data.scrollY === 'number' && Number.isFinite(data.scrollY) ? data.scrollY : undefined
+  if (scrollX === undefined || scrollY === undefined) return undefined
+  const selector = 'selector' in data && typeof data.selector === 'string' && data.selector !== '' ? data.selector.slice(0, MAX_SELECTOR) : undefined
+  const snippet = 'snippet' in data && typeof data.snippet === 'string' && data.snippet !== '' ? data.snippet.slice(0, MAX_SNIPPET) : undefined
+  return { scrollX, scrollY, ...selector === undefined ? {} : { selector }, ...snippet === undefined ? {} : { snippet } }
+}
+
+function parseWrites(value: unknown): ArtifactStorageWrite[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_WRITES) return undefined
+  const writes: ArtifactStorageWrite[] = []
+  for (const item of value as readonly unknown[]) {
+    if (typeof item !== 'object' || item === null || !('key' in item) || !('value' in item)) return undefined
+    const { key, value: stored } = item
+    if (typeof key !== 'string' || (stored !== null && typeof stored !== 'string')) return undefined
+    writes.push({ key, value: stored })
+  }
+  return writes
+}
+
+/**
+ * Accept only absolute `http:` and `https:` links without credentials.
+ * @param url - URL a page asked to open.
+ * @returns the normalized URL, or undefined when it is refused.
+ */
+export function safeLink(url: string): string | undefined {
+  let parsed: URL
+  try { parsed = new URL(url) }
+  catch (_invalid) {
+    // A malformed URL is refused like any other unsafe link.
+    return undefined
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username !== '' || parsed.password !== '') return undefined
+  return parsed.href
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Vues des artifacts",
+    "description": "Affiche les artifacts à côté de la conversation et sur un canevas de tableaux, avec commentaires, versions et la bibliothèque Artifacts dans la barre latérale."
+  }
+}

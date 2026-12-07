@@ -1,0 +1,37 @@
+---
+name: artifacts
+description: Make a web page, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document that the user views beside the conversation, keeps in a versioned local library, and asks you to revise. Load first to enable the artifact_* tools whenever the user asks for something to look at or use rather than text in the reply.
+---
+
+# Artifacts
+
+`artifact_create`, `artifact_edit`, `artifact_read`, `artifact_list`, `artifact_check`, and `artifact_comments` become available on the next step; if one is missing later, load `artifacts` again.
+
+## When to make one
+
+Make an artifact when the user will look at or use the result: a page, tool, game, dashboard, chart, mock-up, diagram, or a long document to keep. Answer in the reply instead for short explanations, code the user will paste into their own project, and anything under about 20 lines.
+
+## Boards
+
+- One board is shown as a single page beside the conversation. Omit `boards` and include an `index.html`, an `.svg`, or an `.md` file.
+- Several boards are shown side by side on a canvas. Use them for variants the user compares: a phone and a desktop layout, light and dark themes, or alternative designs. Give each board an `id`, a `name`, its `kind`, its `entry` file, and a `width` and `height` that match the device (390x844 for a phone, 1280x800 for a desktop).
+- Boards can share files. Put shared CSS or JavaScript in its own file and load it from each board's HTML by relative path.
+- The user can move boards and edit files. Their changes become new versions, so always start from the newest one.
+
+## Writing pages
+
+- Write complete, working files. Every file is UTF-8 text; images are inline SVG or `data:` URIs.
+- Pages run in an offline sandbox: requests to other sites, including CDNs, are blocked. Write plain HTML, CSS, and JavaScript without external libraries, fonts, or images.
+- Split larger pages into ES modules: `<script type="module" src="app.js">` and `import ... from './lib/x.js'` work between the artifact's own files. `fetch` of a relative path reads the artifact's own files, such as a JSON data file.
+- To remember data between visits, use `localStorage`; DSH keeps it on this computer for this artifact. `sessionStorage` lasts only while the page is open. IndexedDB and cookies do not work.
+- `alert`, `confirm`, `prompt`, downloads, and popups are blocked. Build dialogs into the page. Ordinary links to `http` and `https` sites open in the user's browser after they confirm.
+- A page that needs the model, such as a writing helper or a quiz generator, can call `await window.dsh.ask(prompt)`, which resolves with the answer text or rejects with the reason. The user approves each page's requests, and the feature may be turned off, so handle a rejection in the page.
+- Pages must read well at the board's width, in both light and dark color schemes.
+
+## Changing an artifact
+
+- Call `artifact_edit` with the `base_version` from the last result. If it reports a version conflict, call `artifact_read` and redo the change on the newest version: the user may have changed it.
+- Prefer `edits` with an `old_text` copied exactly from the file. Use `write` to replace a file only when most of it changes.
+- After creating or changing an artifact, say in one or two sentences what it shows or what changed. Do not paste its code into the reply.
+- Call `artifact_check` after the user has viewed a version, or when they say it does not work, to read the script errors, missing files, and blocked requests its pages reported.
+- When the user mentions comments, call `artifact_comments` to read the open ones with the element each points at. Make the changes, then call it again with `resolve` set to the ids you addressed.

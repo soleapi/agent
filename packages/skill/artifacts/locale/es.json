@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Artefactos",
+    "description": "Páginas, maquetas, gráficos SVG y documentos que el agente crea para verlos junto a la conversación, guardados por versiones en una biblioteca local.",
+    "detail": "docs/DETAIL.md"
+  }
+}

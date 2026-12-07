@@ -1,0 +1,360 @@
+/**
+ * Full view of one artifact: its boards in sandboxed frames or on a canvas, comments on them, its code with editing
+ * and comparison, versions, downloads, and the problems and requests its pages raise.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// The bare specifier resolves to the Node build, which requires Node built-ins the Client module table lacks.
+import { strToU8, zipSync } from 'fflate/browser'
+import type {
+  ArtifactBoard, ArtifactComment, ArtifactFileContent, ArtifactSnapshot, ArtifactVersionSummary, CommentAnchor,
+} from '@deepseek-ai/dsh-artifacts/types'
+import { Button, MarkdownText, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { ArtifactFrame } from './ArtifactFrame.tsx'
+import { BoardCanvas } from './BoardCanvas.tsx'
+import { CodePanel } from './CodePanel.tsx'
+import { BoardSurface, CommentList } from './Comments.tsx'
+import type { ArtifactData } from './data.ts'
+import type { FrameDiagnostic, FrameLink } from './frame/bridge.ts'
+import { buildStandaloneDocument } from './frame/document.ts'
+import type { NS } from './locales.ts'
+import css from './ArtifactView.module.css'
+
+/** Wait after the last problem change before reporting a board's problems to the Host. */
+const REPORT_DELAY_MS = 1000
+
+/** Inputs of the view. */
+export interface ArtifactViewProps extends PropsLocale<typeof NS> {
+  readonly id: string
+  /** Newest version number the library reports, so a view that follows the newest version reloads when it changes. */
+  readonly head: number | undefined
+  /** Open comment count the library reports, so the comment list reloads when the agent resolves comments. */
+  readonly openComments?: number | undefined
+  readonly data: ArtifactData
+  /** Put a request to the agent in a conversation's composer; absent where no conversation can take it. */
+  readonly discuss?: ((prompt: string) => void) | undefined
+  /** Move the view to a floating window; absent where the view cannot move. */
+  readonly popOut?: (() => void) | undefined
+}
+
+type Loaded =
+  | { readonly state: 'loading' }
+  | { readonly state: 'missing' }
+  | {
+    readonly state: 'ready'
+    readonly snapshot: ArtifactSnapshot
+    readonly files: readonly [ArtifactFileContent, ...ArtifactFileContent[]]
+    readonly texts: ReadonlyMap<string, string>
+    readonly generation: number
+  }
+
+/** A page's model request waiting for the user's answer. */
+interface PendingAsk {
+  readonly prompt: string
+  readonly resolve: (text: string) => void
+  readonly reject: (error: Error) => void
+}
+
+/**
+ * Load the selected version (the newest unless the user picked another), its files, comments, and page storage, then
+ * show the boards: one board fills the view, several share a canvas. The header switches between preview and code,
+ * enters comment mode, picks or restores a version, reloads the frames, downloads the version, and pops the view out;
+ * the footer summarizes the problems the pages reported, which also go to the Host for the agent to read.
+ * @param props - artifact id, library counters, data access, conversation and window actions, and copy.
+ * @returns the view.
+ */
+export function ArtifactView({ id, head, openComments, data, discuss, popOut, t }: ArtifactViewProps) {
+  const [picked, setPicked] = useState<number | undefined>(undefined)
+  const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
+  const [history, setHistory] = useState<readonly ArtifactVersionSummary[]>([])
+  const [comments, setComments] = useState<readonly ArtifactComment[]>([])
+  const [mode, setMode] = useState<'preview' | 'code'>('preview')
+  const [reloads, setReloads] = useState(0)
+  const [problems, setProblems] = useState<ReadonlyMap<string, readonly FrameDiagnostic[]>>(new Map())
+  const [showProblems, setShowProblems] = useState(false)
+  const [link, setLink] = useState<string | null>(null)
+  const [asks, setAsks] = useState<readonly PendingAsk[]>([])
+  const [commenting, setCommenting] = useState(false)
+  const [showComments, setShowComments] = useState(false)
+  const [focused, setFocused] = useState<string | undefined>(undefined)
+  const [draft, setDraft] = useState<{ readonly board: ArtifactBoard; readonly anchor: CommentAnchor; readonly text: string } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const links = useRef(new Map<string, FrameLink>())
+  // "Allow for this view" covers the version the user saw when allowing it; a newer version asks again.
+  const allowedVersion = useRef<number | undefined>(undefined)
+  const shownVersion = useRef<number | undefined>(undefined)
+  const pendingAsks = useRef<readonly PendingAsk[]>([])
+  pendingAsks.current = asks
+  const lastLoad = useRef<{ readonly id: string; readonly version: number; readonly reloads: number } | undefined>(undefined)
+  const target = picked ?? head
+
+  useEffect(() => data.hub.retain(id), [data.hub, id])
+  useEffect(() => {
+    // The newest version may already be shown, as when the library first reports a head the view loaded without.
+    const last = lastLoad.current
+    if (last?.id === id && last.version === target && last.reloads === reloads) return
+    const stale = new AbortController()
+    void (async () => {
+      try {
+        const [snapshot, storage, versions] = await Promise.all([data.snapshot(id, target), data.storage(id), data.versions(id)])
+        const [first, ...rest] = snapshot.files
+        if (first === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no files`)
+        if (stale.signal.aborted) return
+        data.hub.seed(id, storage)
+        setHistory(versions)
+        setProblems(new Map())
+        const texts = new Map(snapshot.files.map(file => [file.path, file.text]))
+        lastLoad.current = { id, version: snapshot.version.version, reloads }
+        shownVersion.current = snapshot.version.version
+        setLoaded({ state: 'ready', snapshot, files: [first, ...rest], texts, generation: reloads })
+      } catch (_error) {
+        // A deleted artifact or an unreadable version renders the missing state; the library stays authoritative.
+        if (stale.signal.aborted) return
+        lastLoad.current = undefined
+        setLoaded({ state: 'missing' })
+      }
+    })()
+    return () => { stale.abort() }
+  }, [data, id, target, reloads])
+
+  const frames = loaded.state === 'ready' ? `${String(loaded.snapshot.version.version)}:${String(loaded.generation)}` : undefined
+  useEffect(() => () => {
+    // Requests from frames that are being replaced cannot be answered to them.
+    for (const request of pendingAsks.current) request.reject(new Error('The page was reloaded.'))
+    pendingAsks.current = []
+    setAsks([])
+  }, [id, frames])
+
+  useEffect(() => {
+    const stale = new AbortController()
+    data.comments(id).then(
+      (list) => { if (!stale.signal.aborted) setComments(list) },
+      // Comments are secondary to the view; an unreadable list leaves the last one shown.
+      (_error: unknown) => {},
+    )
+    return () => { stale.abort() }
+  }, [data, id, openComments])
+
+  const shown = loaded.state === 'ready' ? loaded.snapshot.version.version : undefined
+  useEffect(() => {
+    if (shown === undefined || problems.size === 0) return
+    const timer = setTimeout(() => {
+      for (const [board, list] of problems) {
+        const reported = list.map(({ level, message, line }) => line === undefined ? { level, message } : { level, message, line })
+        data.reportProblems(id, shown, board, reported)
+      }
+    }, REPORT_DELAY_MS)
+    return () => { clearTimeout(timer) }
+  }, [data, id, problems, shown])
+
+  const onDiagnostics = useCallback((board: string, list: readonly FrameDiagnostic[]) => {
+    setProblems(current => new Map(current).set(board, list))
+  }, [])
+  const onOpenLink = useCallback((url: string) => { setLink(url) }, [])
+  const onLink = useCallback((board: string, frame: FrameLink | undefined) => {
+    if (frame === undefined) links.current.delete(board)
+    else links.current.set(board, frame)
+  }, [])
+  const onAsk = useCallback(async (prompt: string): Promise<string> => {
+    if (allowedVersion.current !== undefined && allowedVersion.current === shownVersion.current) return await data.ask(id, prompt)
+    return await new Promise<string>((resolve, reject) => { setAsks(queue => [...queue, { prompt, resolve, reject }]) })
+  }, [data, id])
+
+  const all = useMemo(() => [...problems.values()].flat(), [problems])
+  const errors = all.filter(problem => problem.level === 'error').length
+
+  if (loaded.state === 'loading') return <div className={css.status} role="status">{t('loading')}</div>
+  if (loaded.state === 'missing') return <div className={css.status} role="status">{t('missing')}</div>
+  const { snapshot, files, texts, generation } = loaded
+  const { version, boards, author, title } = snapshot.version
+  const latest = version === head
+  const open = comments.filter(comment => !comment.resolved)
+
+  const attempt = (work: Promise<unknown>, failure: (reason: string) => string): void => {
+    work.then(
+      () => { setNotice(null) },
+      (error: unknown) => { setNotice(failure(error instanceof Error ? error.message : String(error))) },
+    )
+  }
+  const pick = (board: ArtifactBoard, x: number, y: number): void => {
+    const frame = board.kind === 'markdown' ? undefined : links.current.get(board.id)
+    void (async () => {
+      const inspection = await frame?.inspect(x, y)
+      const anchor: CommentAnchor = inspection === undefined ? { x, y } : {
+        x: x + inspection.scrollX, y: y + inspection.scrollY,
+        ...inspection.selector === undefined ? {} : { selector: inspection.selector },
+        ...inspection.snippet === undefined ? {} : { snippet: inspection.snippet },
+      }
+      setDraft({ board, anchor, text: '' })
+    })()
+  }
+  const resolve = (comment: ArtifactComment, resolved: boolean): void => {
+    attempt(data.resolveComments(id, [comment.id], resolved).then(setComments), reason => t('commentFailed', { reason }))
+  }
+  const answerAsk = (allow: 'once' | 'always' | false): void => {
+    const answered = allow === 'always' ? asks : asks.slice(0, 1)
+    setAsks(allow === 'always' ? [] : asks.slice(1))
+    if (allow === 'always') allowedVersion.current = version
+    for (const request of answered) {
+      if (allow === false) request.reject(new Error('The user declined the request.'))
+      else data.ask(id, request.prompt).then(request.resolve, request.reject)
+    }
+  }
+  const download = (): void => {
+    const entries: Record<string, Uint8Array> = Object.fromEntries(files.map(file => [file.path, strToU8(file.text)]))
+    for (const board of boards) {
+      if (board.kind === 'markdown') continue
+      entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ kind: board.kind, entry: board.entry, files: texts }).html)
+    }
+    const name = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-v${String(version)}.zip`
+    data.download(name, new Blob([zipSync(entries)], { type: 'application/zip' }))
+  }
+  const move = latest && boards.length > 1
+    ? (board: ArtifactBoard, x: number, y: number): void => {
+      attempt(data.publish(id, version, {
+        boards: boards.map(entry => entry.id === board.id ? { ...entry, x, y } : entry), note: t('movedNote', { board: board.name }),
+      }), reason => t('saveFailed', { reason }))
+    }
+    : undefined
+
+  const renderBoard = (board: ArtifactBoard, inert: boolean) => (
+    <BoardSurface key={board.id} board={board} commenting={commenting} onPick={pick} t={t}
+      pins={open.flatMap((comment, index) => comment.board === board.id ? [{ comment, number: index + 1 }] : [])}
+      onPin={(comment) => { setShowComments(true); setFocused(comment.id) }}>
+      {board.kind === 'markdown'
+        // The Host refuses a version whose board entry is missing; an empty document stands in for an inconsistent response.
+        ? <MarkdownBoard text={texts.get(board.entry) ?? ''} t={t} />
+        : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
+          hub={data.hub} onDiagnostics={onDiagnostics} onOpenLink={onOpenLink} onAsk={onAsk} onLink={onLink}
+          inert={inert || commenting} t={t} />}
+    </BoardSurface>
+  )
+  // Editing opens only on the newest version, which the view follows; an open edit holds the view on its version so a
+  // version the agent publishes meanwhile does not discard it, and closing the edit follows the newest version again.
+  const onEditing = (active: boolean): void => {
+    setEditing(active)
+    setPicked(active ? version : undefined)
+  }
+  const authorLabel = author.kind === 'user' ? t('byUser') : author.kind === 'restore' ? t('byRestore', { version: author.from }) : t('byAgent')
+  const [ask] = asks
+
+  return (
+    <div className={css.view}>
+      <header className={css.toolbar}>
+        <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setCommenting(false) }} className={css.modes} items={[
+          { value: 'preview', label: t('preview'), id: `${id}-preview`, panelId: `${id}-body` },
+          { value: 'code', label: t('code'), id: `${id}-code`, panelId: `${id}-body` },
+        ]} />
+        {mode === 'preview' && (
+          <Button size="sm" variant="toolbar" aria-pressed={commenting} onClick={() => { setCommenting(value => !value); setDraft(null) }}>
+            {t('commentMode')}
+          </Button>
+        )}
+        <Button size="sm" variant="toolbar" aria-expanded={showComments} onClick={() => { setShowComments(value => !value) }}>
+          {t('commentsButton', { count: open.length })}
+        </Button>
+        <select className={css.versions} aria-label={t('versionLabel')} value={version} disabled={editing}
+          onChange={(event) => { const value = Number(event.target.value); setPicked(value === head ? undefined : value) }}>
+          {[...history].reverse().map(entry => (
+            <option key={entry.version} value={entry.version}>
+              {entry.version === head ? t('versionLatest', { version: entry.version }) : t('versionOption', { version: entry.version })}
+              {entry.note === undefined ? '' : ` · ${entry.note}`}
+            </option>
+          ))}
+        </select>
+        {!latest && !editing && head !== undefined && (
+          <Button size="sm" variant="toolbar" onClick={() => {
+            attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason }))
+          }}>{t('restore')}</Button>
+        )}
+        <Button size="sm" variant="toolbar" onClick={() => { setReloads(count => count + 1) }}>{t('reload')}</Button>
+        <Button size="sm" variant="toolbar" onClick={download}>{t('download')}</Button>
+        {popOut !== undefined && <Button size="sm" variant="toolbar" onClick={popOut}>{t('popOut')}</Button>}
+      </header>
+      {notice !== null && (
+        <div className={css.linkAsk} role="alert">
+          <span className={css.linkText}>{notice}</span>
+          <Button size="sm" variant="ghost" onClick={() => { setNotice(null) }}>{t('dismiss')}</Button>
+        </div>
+      )}
+      {link !== null && (
+        <div className={css.linkAsk} role="alertdialog" aria-label={t('openLink')}>
+          <span className={css.linkText}>{t('openLinkAsk', { url: link })}</span>
+          <Button size="sm" variant="primary" onClick={() => { data.openLink(link); setLink(null) }}>{t('openLink')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setLink(null) }}>{t('dismiss')}</Button>
+        </div>
+      )}
+      {ask !== undefined && (
+        <div className={css.linkAsk} role="alertdialog" aria-label={t('askTitle')}>
+          <span className={css.askText}>{t('askBody', { prompt: ask.prompt })}</span>
+          <Button size="sm" variant="primary" onClick={() => { answerAsk('once') }}>{t('askAllow')}</Button>
+          <Button size="sm" variant="toolbar" onClick={() => { answerAsk('always') }}>{t('askAlways')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { answerAsk(false) }}>{t('askDeny')}</Button>
+        </div>
+      )}
+      <div className={css.main}>
+        <div id={`${id}-body`} role="tabpanel" className={css.body} data-commenting={commenting || undefined}>
+          {mode === 'code'
+            ? (
+              <CodePanel key={version} version={version} files={files} history={history} t={t} onEditing={onEditing}
+                load={async other => new Map((await data.snapshot(id, other)).files.map(file => [file.path, file.text]))}
+                save={latest ? async (path, text) => { await data.publish(id, version, { files: [{ path, content: text }], note: t('editedNote', { path }) }) } : undefined} />
+            )
+            : boards.length === 1
+              ? <div className={css.single}>{boards.map(board => renderBoard(board, false))}</div>
+              : <BoardCanvas boards={boards} renderBoard={renderBoard} onMove={move} t={t} />}
+        </div>
+        {showComments && (
+          <CommentList comments={comments} boards={boards} focused={focused} onResolve={resolve} t={t}
+            onSend={discuss === undefined ? undefined : () => { discuss(t('discussComments', { count: open.length, title, id })) }} />
+        )}
+      </div>
+      {draft !== null && (
+        <form className={css.draft} aria-label={t('commentTitle')} onSubmit={(event) => {
+          event.preventDefault()
+          const { board, anchor, text } = draft
+          attempt(data.addComment(id, { version, board: board.id, text, anchor }).then((comment) => {
+            setComments(list => [...list, comment])
+            setDraft(null)
+            setShowComments(true)
+            setFocused(comment.id)
+          }), reason => t('commentFailed', { reason }))
+        }}>
+          <span className={css.draftTarget}>
+            {draft.anchor.selector === undefined ? t('commentOn', { board: draft.board.name }) : t('commentOnElement', { board: draft.board.name, element: draft.anchor.snippet ?? draft.anchor.selector })}
+          </span>
+          <textarea className={css.draftText} aria-label={t('commentTitle')} value={draft.text} rows={2} autoFocus
+            onChange={(event) => { setDraft({ ...draft, text: event.target.value }) }} />
+          <Button size="sm" variant="primary" type="submit" disabled={draft.text.trim() === ''}>{t('commentPost')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setDraft(null) }}>{t('cancel')}</Button>
+        </form>
+      )}
+      <footer className={css.footer}>
+        <button type="button" className={css.health} data-errors={errors > 0 || undefined} aria-expanded={showProblems}
+          onClick={() => { setShowProblems(value => !value) }} disabled={all.length === 0}>
+          {all.length === 0 ? t('healthy') : t('problems', { errors, warnings: all.length - errors })}
+        </button>
+        <span className={css.meta}>{t('versionShort', { version })} · {authorLabel}</span>
+      </footer>
+      {showProblems && all.length > 0 && (
+        <ul className={css.problems} aria-label={t('problemsTitle')}>
+          {all.map((problem, index) => (
+            <li key={index} data-level={problem.level}>{problem.message}{problem.line === undefined ? '' : ` (${String(problem.line)})`}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function MarkdownBoard({ text, t }: { readonly text: string } & PropsLocale<typeof NS>) {
+  return (
+    <div className={css.markdown}>
+      <MarkdownText text={text} labels={{
+        code: { copyLabel: t('copy'), copiedLabel: t('copied'), toolbarLabels: { codeLabel: t('codeBlock'), wrapLabel: t('wrap'), unwrapLabel: t('unwrap') } },
+        footnotes: t('footnotes'),
+      }} />
+    </div>
+  )
+}

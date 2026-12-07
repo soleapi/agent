@@ -1,0 +1,33 @@
+/** Client-side access to artifact versions, comments, page storage, and user changes, shared by the panel and the library page. */
+import type {
+  ArtifactComment, ArtifactCommentInput, ArtifactProblem, ArtifactSnapshot, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary,
+} from '@deepseek-ai/dsh-artifacts/types'
+import type { FrameHub } from './frame/bridge.ts'
+
+/** What an artifact view reads from and writes to the Host, and the frame channels it shares. */
+export interface ArtifactData {
+  /** One version with its files; the newest when `version` is omitted. Rejects when it cannot be read. */
+  readonly snapshot: (id: string, version?: number) => Promise<ArtifactSnapshot>
+  /** Version history, oldest first. */
+  readonly versions: (id: string) => Promise<readonly ArtifactVersionSummary[]>
+  /** Current page storage. */
+  readonly storage: (id: string) => Promise<Readonly<Record<string, string>>>
+  /** Every comment, oldest first. */
+  readonly comments: (id: string) => Promise<readonly ArtifactComment[]>
+  readonly addComment: (id: string, input: ArtifactCommentInput) => Promise<ArtifactComment>
+  /** Mark comments resolved or open; resolves with every comment after the change. */
+  readonly resolveComments: (id: string, commentIds: readonly string[], resolved: boolean) => Promise<readonly ArtifactComment[]>
+  /** Replace one board's reported problems for one version; failures are dropped because reports are advisory. */
+  readonly reportProblems: (id: string, version: number, board: string, problems: readonly ArtifactProblem[]) => void
+  /** Publish a version the user changed; rejects with the Host's reason, such as a newer version existing. */
+  readonly publish: (id: string, baseVersion: number, change: ArtifactUserChange) => Promise<ArtifactVersion>
+  /** Publish an earlier version again as the newest. */
+  readonly restore: (id: string, version: number, baseVersion: number) => Promise<ArtifactVersion>
+  /** Send a page's model request after the user allowed it; rejects with the Host's reason. */
+  readonly ask: (id: string, prompt: string) => Promise<string>
+  /** Offer a file to the user as a download. */
+  readonly download: (name: string, content: Blob) => void
+  readonly hub: FrameHub
+  /** Open an `http:` or `https:` URL in the system browser after the user confirmed it. */
+  readonly openLink: (url: string) => void
+}

@@ -185,6 +185,20 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'connectors/saveServer': 'owner-only', // owner custom MCP servers in the Connectors tab
   'connectors/setServerEnabled': 'owner-only', // owner custom MCP servers in the Connectors tab
   'connectors/watchServers': 'owner-only', // owner custom MCP servers in the Connectors tab
+  'artifacts/addComment': 'owner-only', // owner local artifact library
+  'artifacts/ask': 'owner-only', // owner local artifact library
+  'artifacts/comments': 'owner-only', // owner local artifact library
+  'artifacts/delete': 'owner-only', // owner local artifact library
+  'artifacts/follow': 'owner-only', // owner local artifact library
+  'artifacts/pin': 'owner-only', // owner local artifact library
+  'artifacts/publish': 'owner-only', // owner local artifact library
+  'artifacts/reportProblems': 'owner-only', // owner local artifact library
+  'artifacts/resolveComments': 'owner-only', // owner local artifact library
+  'artifacts/restore': 'owner-only', // owner local artifact library
+  'artifacts/snapshot': 'owner-only', // owner local artifact library
+  'artifacts/storage': 'owner-only', // owner local artifact library
+  'artifacts/versions': 'owner-only', // owner local artifact library
+  'artifacts/writeStorage': 'owner-only', // owner local artifact library
   'imageGeneration/delete': 'owner-only', // owner local image gallery
   'imageGeneration/follow': 'owner-only', // owner local image gallery
   'imageGeneration/models': 'owner-only', // owner local image gallery
