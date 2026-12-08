@@ -101,8 +101,8 @@ it('shows the board prepared from its newest files and reports a library failure
   const { data } = fakeData({})
   const onDiagnostics = vi.fn()
   const props = {
-    artifact: ID, board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, hub: data.hub, onDiagnostics,
-    onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), inert: false, t,
+    artifact: ID, board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, hub: data.hub,
+    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn() }, inert: false, t,
   }
   const view = render(<ArtifactFrame {...props} files={new Map(Object.entries(reactBoard))} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)
@@ -116,4 +116,13 @@ it('shows the board prepared from its newest files and reports a library failure
   view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<p>after</p>']])} />)
   await new Promise(resolve => setTimeout(resolve, 50))
   expect(onDiagnostics).toHaveBeenLastCalledWith('main', [])
+})
+
+it('shows nothing in a read-only frame while its libraries load, then a frame that reports no problems', async () => {
+  const { data } = fakeData({})
+  const { container } = render(<ArtifactFrame artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
+    files={new Map(Object.entries(reactBoard))} hub={data.hub} inert t={t} access={{ mode: 'read-only', onLoaded: vi.fn(), onStopped: vi.fn() }} />)
+  expect(container.innerHTML).toBe('')
+  await waitFor(() => { expect(container.querySelector('iframe[data-read-only]')).toBeTruthy() })
+  expect(data.reportProblems).not.toHaveBeenCalled()
 })

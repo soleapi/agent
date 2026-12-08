@@ -305,7 +305,7 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, discuss,
         // The Host refuses a version whose board entry is missing; an empty document stands in for an inconsistent response.
         ? <MarkdownBoard text={texts.get(board.entry) ?? ''} t={t} />
         : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
-          hub={data.hub} onDiagnostics={onDiagnostics} onOpenLink={onOpenLink} onAsk={onAsk} onLink={onLink}
+          hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink }}
           inert={inert || commenting} t={t} />}
     </BoardSurface>
   )

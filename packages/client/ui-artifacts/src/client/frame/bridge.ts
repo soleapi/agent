@@ -2,7 +2,8 @@
  * Parent side of the artifact frame channel. Each frame gets its own `MessageChannel`; the parent listens only on its
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
- * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them.
+ * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them. A
+ * read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
 import type { ParentMessage, PortHandover } from './runtime.ts'
@@ -58,6 +59,21 @@ export interface FrameHandlers {
   readonly onAsk: (prompt: string) => Promise<string>
 }
 
+/**
+ * What a connected frame may cause outside itself:
+ *
+ * - `interactive`: a frame the user works with; its storage writes are saved and echoed, and its problems, link
+ *   requests, and model requests reach the owner's handlers.
+ * - `read-only`: a preview; its storage writes are acknowledged but neither saved nor echoed, its model requests are
+ *   refused, and its link requests and problems are dropped. It still receives other frames' saved writes.
+ */
+export type FrameAccess =
+  | { readonly mode: 'interactive'; readonly handlers: FrameHandlers }
+  | { readonly mode: 'read-only' }
+
+/** Refusal a read-only frame receives for each model request. */
+export const READ_ONLY_ASK_ERROR = 'This preview cannot send model requests. Open the artifact to use them.'
+
 /** Host access the hub forwards storage writes to. */
 export interface FrameStorageHost {
   /** Persist writes in order; rejects when the Host refuses them, for example past the quota. */
@@ -66,13 +82,14 @@ export interface FrameStorageHost {
 
 interface Connection {
   readonly port: MessagePort
-  readonly handlers: FrameHandlers
+  readonly access: FrameAccess
   readonly inspections: Map<number, (inspection: FrameInspection | undefined) => void>
 }
 
-/** Storage writes of one frame waiting to be saved, newest value per key. */
+/** Storage writes of one interactive frame waiting to be saved, newest value per key. */
 interface StorageBatch {
   readonly from: Connection
+  readonly handlers: FrameHandlers
   readonly writes: Map<string, string | null>
   /** Newest storage message number of the frame merged into this batch. */
   seq: number
@@ -144,12 +161,13 @@ export class FrameHub {
    * @param artifact - artifact the frame renders.
    * @param target - the frame's window.
    * @param nonce - the nonce embedded in the frame's document.
-   * @param handlers - diagnostics, link requests, and model requests of this frame.
+   * @param access - whether the frame is interactive, with the handlers of its problems, link requests, and model
+   *   requests, or read-only.
    * @returns the frame's link, whose disconnector closes the channel.
    */
-  connect(artifact: string, target: Window, nonce: string, handlers: FrameHandlers): FrameLink {
+  connect(artifact: string, target: Window, nonce: string, access: FrameAccess): FrameLink {
     const channel = new MessageChannel()
-    const connection: Connection = { port: channel.port1, handlers, inspections: new Map() }
+    const connection: Connection = { port: channel.port1, access, inspections: new Map() }
     const peers = this.frames.get(artifact) ?? new Set<Connection>()
     this.frames.set(artifact, peers)
     peers.add(connection)
@@ -180,29 +198,33 @@ export class FrameHub {
 
   private receive(artifact: string, from: Connection, data: unknown): void {
     if (typeof data !== 'object' || data === null || !('type' in data)) return
+    const handlers = from.access.mode === 'interactive' ? from.access.handlers : undefined
     switch (data.type) {
       case 'storage': {
         const writes = 'writes' in data ? parseWrites(data.writes) : undefined
         const seq = 'seq' in data && typeof data.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq > 0 ? data.seq : undefined
         if (writes === undefined || seq === undefined) {
-          from.handlers.onDiagnostic({ level: 'error', message: 'The page sent a malformed storage write.' })
+          handlers?.onDiagnostic({ level: 'error', message: 'The page sent a malformed storage write.' })
           return
         }
-        this.enqueue(artifact, from, seq, writes)
+        // A read-only frame keeps its writes in its own memory; the acknowledgement lets it accept later echoes.
+        if (handlers === undefined) this.reply(from, { type: 'storage-saved', seq })
+        else this.enqueue(artifact, from, handlers, seq, writes)
         return
       }
       case 'diagnostic': {
+        if (handlers === undefined) return
         const level = 'level' in data && data.level === 'warning' ? 'warning' : 'error'
         const message = 'message' in data && typeof data.message === 'string' ? data.message.slice(0, MAX_TEXT) : ''
         if (message === '') return
         const source = 'source' in data && typeof data.source === 'string' ? data.source.slice(0, MAX_TEXT) : undefined
         const line = 'line' in data && typeof data.line === 'number' && Number.isInteger(data.line) ? data.line : undefined
-        from.handlers.onDiagnostic({ level, message, ...source === undefined ? {} : { source }, ...line === undefined ? {} : { line } })
+        handlers.onDiagnostic({ level, message, ...source === undefined ? {} : { source }, ...line === undefined ? {} : { line } })
         return
       }
       case 'open-link': {
         const url = 'url' in data && typeof data.url === 'string' ? safeLink(data.url) : undefined
-        if (url !== undefined) from.handlers.onOpenLink(url)
+        if (url !== undefined) handlers?.onOpenLink(url)
         return
       }
       case 'inspected': {
@@ -217,11 +239,15 @@ export class FrameHub {
         const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
         const prompt = 'prompt' in data && typeof data.prompt === 'string' ? data.prompt : undefined
         if (id === undefined) return
+        if (handlers === undefined) {
+          this.reply(from, { type: 'ask-result', id, ok: false, error: READ_ONLY_ASK_ERROR })
+          return
+        }
         if (prompt === undefined || prompt.length > MAX_PROMPT) {
           this.reply(from, { type: 'ask-result', id, ok: false, error: 'The request must be text of at most 100000 characters.' })
           return
         }
-        from.handlers.onAsk(prompt).then(
+        handlers.onAsk(prompt).then(
           (text) => { this.reply(from, { type: 'ask-result', id, ok: true, text }) },
           (error: unknown) => { this.reply(from, { type: 'ask-result', id, ok: false, error: error instanceof Error ? error.message : String(error) }) },
         )
@@ -250,10 +276,10 @@ export class FrameHub {
     if (lane.views === 0 && !lane.saving && lane.queue.length === 0 && this.lanes.get(artifact) === lane) this.lanes.delete(artifact)
   }
 
-  private enqueue(artifact: string, from: Connection, seq: number, writes: readonly ArtifactStorageWrite[]): void {
+  private enqueue(artifact: string, from: Connection, handlers: FrameHandlers, seq: number, writes: readonly ArtifactStorageWrite[]): void {
     const lane = this.lane(artifact)
     const last = lane.queue.at(-1)
-    const batch = last?.from === from ? last : { from, writes: new Map<string, string | null>(), seq }
+    const batch = last?.from === from ? last : { from, handlers, writes: new Map<string, string | null>(), seq }
     if (batch !== last) lane.queue.push(batch)
     batch.seq = Math.max(batch.seq, seq)
     for (const write of writes) {
@@ -271,7 +297,7 @@ export class FrameHub {
       const done: ParentMessage = { type: 'storage-saved', seq: batch.seq }
       try { await this.host.writeStorage(artifact, writes) }
       catch (error) {
-        batch.from.handlers.onDiagnostic({ level: 'error', message: `Page data was not saved: ${error instanceof Error ? error.message : String(error)}` })
+        batch.handlers.onDiagnostic({ level: 'error', message: `Page data was not saved: ${error instanceof Error ? error.message : String(error)}` })
         this.reply(batch.from, done)
         continue
       }

@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+/** Library cards show their first board as an image, an excerpt, or a read-only page miniature that loads lazily and in bounded numbers. */
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ArtifactId, ArtifactRecord, ArtifactSnapshot } from '@deepseek-ai/dsh-artifacts/types'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
+import { LibraryPage, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
+import type { LibrarySnapshot } from '../src/client/library-source.ts'
+import { board, fakeData, hello, snapshot, t } from './view-fixture.client.ts'
+
+vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
+
+/** IntersectionObserver stand-in whose targets the spec moves in and out of view. */
+class Observer {
+  static readonly all = new Set<Observer>()
+  readonly targets = new Set<Element>()
+  constructor(private readonly callback: IntersectionObserverCallback, readonly options?: IntersectionObserverInit) {}
+  observe(target: Element): void { this.targets.add(target); Observer.all.add(this) }
+  disconnect(): void { this.targets.clear(); Observer.all.delete(this) }
+  static show(targets: readonly Element[], isIntersecting = true): void {
+    act(() => {
+      for (const observer of [...Observer.all]) {
+        const entries = targets.filter(target => observer.targets.has(target))
+          .map(target => ({ target, isIntersecting }) as IntersectionObserverEntry)
+        if (entries.length > 0) observer.callback(entries, observer as Pick<Observer, 'disconnect'> as IntersectionObserver)
+      }
+    })
+  }
+}
+
+beforeAll(() => {
+  URL.createObjectURL = vi.fn(() => 'blob:frame')
+  URL.revokeObjectURL = vi.fn()
+})
+beforeEach(() => {
+  Observer.all.clear()
+  vi.stubGlobal('IntersectionObserver', Observer)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+/** Wait until a query finds its element, then let the effects of that render run. */
+async function present<T>(query: () => T | null): Promise<T> {
+  const element = await vi.waitFor(() => {
+    const found = query()
+    if (found === null) throw new Error('not rendered yet')
+    return found
+  })
+  await act(async () => {})
+  return element
+}
+
+function record(id: string, kind: ArtifactRecord['kinds'][number], head = 1): ArtifactRecord {
+  return { id: id as ArtifactId, title: `Title ${id}`, boards: 1, kinds: [kind], head, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }
+}
+
+const PAGE = (version: number): ArtifactSnapshot => snapshot(version, [{ ...board('main', 'html', 'index.html'), width: 1280, height: 800 }],
+  { 'index.html': `<script>localStorage.setItem('k', 'v'); window.dsh.ask('hi')</script><h1>v${String(version)}</h1>` })
+
+/** Render the library over artifacts whose snapshots `versions` returns by id and version. */
+function show(artifacts: readonly ArtifactRecord[], versions: (id: string, version: number) => ArtifactSnapshot, loads?: number) {
+  const fake = fakeData({})
+  const snapshotOf = vi.fn(async (id: string, version?: number) => versions(id, version ?? 0))
+  const data = { ...fake.data, snapshot: snapshotOf }
+  const props = (list: readonly ArtifactRecord[]): LibraryPageProps => {
+    const state: LibrarySnapshot = { artifacts: list, connected: true }
+    return {
+      t, data, pin: vi.fn(), remove: vi.fn(), openSession: undefined, startChat: undefined,
+      useLibrary: <T,>(select: (value: LibrarySnapshot) => T) => select(state),
+      useThumbnailLoads: <T,>(select: (value: number | undefined) => T) => select(loads),
+    } as Partial<LibraryPageProps> as LibraryPageProps
+  }
+  const view = render(<LibraryPage {...props(artifacts)} />)
+  const card = (id: string) => screen.getByText(`Title ${id}`).closest('li')!
+  const thumb = (id: string) => card(id).querySelector<HTMLElement>('[aria-hidden="true"]')!
+  const update = (list: readonly ArtifactRecord[]): void => { view.rerender(<LibraryPage {...props(list)} />) }
+  return { ...fake, data, snapshotOf, card, thumb, update }
+}
+
+it('shows an SVG as an image, a Markdown document as an excerpt, and keeps the card a keyboard-reachable button', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+  const lib = show([record('art_svg', 'svg'), record('art_md', 'markdown')], id => id === 'art_svg'
+    ? snapshot(1, [board('art', 'svg', 'art.svg')], { 'art.svg': svg })
+    : snapshot(1, [board('doc', 'markdown', 'notes.md')], { 'notes.md': '# Release notes\n\n- Faster *search*\n- Dark mode' }))
+  expect(lib.thumb('art_svg').textContent).toBe('SVG')
+  expect(lib.snapshotOf).not.toHaveBeenCalled()
+  const observer = [...Observer.all][0]!
+  expect(observer.options).toEqual({ rootMargin: '200px', scrollMargin: '200px' })
+  Observer.show([lib.thumb('art_svg'), lib.thumb('art_md')])
+  const image = await present(() => lib.thumb('art_svg').querySelector('img'))
+  expect(image.getAttribute('src')).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`)
+  expect(image.getAttribute('alt')).toBe('')
+  await vi.waitFor(() => { expect(lib.thumb('art_md').textContent).toBe('Release notesFaster searchDark mode') })
+  for (const id of ['art_svg', 'art_md']) {
+    const thumb = lib.thumb(id)
+    expect(thumb.hasAttribute('inert')).toBe(true)
+    const button = within(lib.card(id)).getByRole('button', { name: new RegExp(`^Title ${id}`, 'u') })
+    expect(button.contains(thumb)).toBe(false)
+    button.focus()
+    expect(document.activeElement).toBe(button)
+  }
+  fireEvent.error(image)
+  expect(lib.thumb('art_svg').textContent).toBe('SVG')
+  expect(lib.thumb('art_svg').querySelector('img')).toBeNull()
+})
+
+it('renders a page as an inert, scaled, read-only miniature that reports nothing to the Host', async () => {
+  const lib = show([record('art_page', 'html')], (_id, version) => PAGE(version))
+  Observer.show([lib.thumb('art_page')])
+  const frame = await present(() => lib.thumb('art_page').querySelector('iframe'))
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
+  expect(frame.getAttribute('tabindex')).toBe('-1')
+  expect(frame.getAttribute('data-read-only')).toBe('true')
+  expect(frame.style.pointerEvents).toBe('none')
+  const box = frame.parentElement!
+  expect(box.style.width).toBe('1280px')
+  expect(box.style.height).toBe('800px')
+  expect(box.style.transform).toBe('translate(-50%, -50%) scale(0.15)')
+  expect(box.hasAttribute('data-loaded')).toBe(false)
+  expect(lib.thumb('art_page').textContent).toBe('HTML')
+  act(() => { hello(frame); fireEvent.load(frame) })
+  expect(lib.connect).toHaveBeenCalledWith('art_page', expect.anything(), 'nonce-fixed', { mode: 'read-only' })
+  expect(box.hasAttribute('data-loaded')).toBe(true)
+  expect(lib.data.reportProblems).not.toHaveBeenCalled()
+  expect(lib.snapshotOf.mock.calls).toEqual([['art_page', 1]])
+})
+
+it('mounts at most the configured number of page miniatures at once and frees a slot on load, stop, or leaving the view', async () => {
+  const ids = ['p1', 'p2', 'p3', 'p4', 'p5']
+  const lib = show(ids.map(id => record(id, 'html')), (_id, version) => PAGE(version), 2)
+  const frames = () => ids.filter(id => lib.thumb(id).querySelector('iframe') !== null)
+  Observer.show(ids.map(lib.thumb))
+  await vi.waitFor(() => { expect(frames()).toEqual(['p1', 'p2']) })
+  await act(async () => {})
+  act(() => { fireEvent.load(lib.thumb('p1').querySelector('iframe')!) })
+  expect(frames()).toEqual(['p1', 'p2', 'p3'])
+  // A second load means the page navigated itself: the frame goes, the placeholder stays, and the slot frees.
+  const p2 = lib.thumb('p2').querySelector('iframe')!
+  act(() => { hello(p2); fireEvent.load(p2); fireEvent.load(p2) })
+  expect(frames()).toEqual(['p1', 'p3', 'p4'])
+  expect(lib.thumb('p2').textContent).toBe('HTML')
+  expect(lib.disconnect).toHaveBeenCalledTimes(1)
+  Observer.show([lib.thumb('p3')], false)
+  expect(frames()).toEqual(['p1', 'p4', 'p5'])
+  Observer.show([lib.thumb('p1'), lib.thumb('p4'), lib.thumb('p5')], false)
+  Observer.show([lib.thumb('p3')])
+  expect(frames()).toEqual(['p3'])
+  expect(lib.snapshotOf).toHaveBeenCalledTimes(5)
+})
+
+it('reads a snapshot again only when the newest version changes and keeps the placeholder when it cannot', async () => {
+  const lib = show([record('art_page', 'html', 1), record('art_gone', 'svg')], (id, version) => {
+    if (id === 'art_gone') throw new Error('gone')
+    return PAGE(version)
+  })
+  Observer.show([lib.thumb('art_page'), lib.thumb('art_gone')])
+  await vi.waitFor(() => { expect(lib.thumb('art_page').querySelector('iframe')).not.toBeNull() })
+  await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenCalledTimes(2) })
+  expect(lib.thumb('art_gone').textContent).toBe('SVG')
+  lib.update([{ ...record('art_page', 'html', 1), title: 'Title art_page', updatedAt: 7 }, record('art_gone', 'svg')])
+  Observer.show([lib.thumb('art_page')], false)
+  Observer.show([lib.thumb('art_page')])
+  expect(lib.snapshotOf.mock.calls.filter(([id]) => id === 'art_page')).toEqual([['art_page', 1]])
+  lib.update([record('art_page', 'html', 2), record('art_gone', 'svg')])
+  await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenLastCalledWith('art_page', 2) })
+  expect(lib.snapshotOf.mock.calls.filter(([id]) => id === 'art_page')).toHaveLength(2)
+  Observer.show([lib.thumb('art_page')], false)
+  lib.update([record('art_page', 'html', 3), record('art_gone', 'svg')])
+  expect(lib.snapshotOf.mock.calls.filter(([id]) => id === 'art_page')).toHaveLength(2)
+  Observer.show([lib.thumb('art_page')])
+  await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenLastCalledWith('art_page', 3) })
+})
+
+it('renders nothing once a read-only frame stops and never reports its missing files', () => {
+  const { data } = fakeData({})
+  const onLoaded = vi.fn()
+  const onStopped = vi.fn()
+  const { container } = render(<ArtifactFrame artifact="art_page" board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
+    files={new Map([['index.html', '<script src="gone.js"></script>']])} hub={data.hub} inert t={t}
+    access={{ mode: 'read-only', onLoaded, onStopped }} />)
+  const frame = container.querySelector('iframe')!
+  act(() => { fireEvent.load(frame) })
+  expect(onLoaded).toHaveBeenCalledTimes(1)
+  act(() => { fireEvent.load(frame) })
+  expect(onStopped).toHaveBeenCalledTimes(1)
+  expect(container.innerHTML).toBe('')
+  expect(data.reportProblems).not.toHaveBeenCalled()
+})
+
+it('treats every thumbnail as visible where the browser has no IntersectionObserver', async () => {
+  vi.unstubAllGlobals()
+  const original = globalThis.IntersectionObserver
+  // jsdom provides none; the stub above was the only definition.
+  expect(original).toBeUndefined()
+  const lib = show([record('art_md', 'markdown')], () => snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'Just text' }))
+  await vi.waitFor(() => { expect(lib.thumb('art_md').textContent).toBe('Just text') })
+})
+
+it('keeps page cards on their placeholder without running a page while the limit is 0', async () => {
+  const lib = show([record('art_page', 'html')], (_id, version) => PAGE(version), 0)
+  Observer.show([lib.thumb('art_page')])
+  await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenCalledTimes(1) })
+  await act(async () => {})
+  expect(lib.thumb('art_page').querySelector('iframe')).toBeNull()
+  expect(lib.thumb('art_page').textContent).toBe('HTML')
+})

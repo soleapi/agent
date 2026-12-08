@@ -3,6 +3,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { expect, it, vi } from 'vitest'
@@ -12,7 +13,7 @@ import { apply, inject } from '../src/client/index.ts'
 import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
 import { LIBRARY_PANEL } from '../src/client/mount.ts'
-import { apply as hostApply } from '../src/index.ts'
+import { Config, apply as hostApply } from '../src/index.ts'
 
 const disposeLibrary = vi.fn(async () => {})
 
@@ -59,10 +60,10 @@ function entry(ctx: Context, slot: string, component: object) {
 }
 
 it('registers every contribution and withdraws them on disposal', async () => {
-  hostApply()
+  hostApply(new Context(), Config({}))
   const b = await fixture()
   try {
-    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2 }))
     await fiber
     expect(entry(b.ctx, 'main', LibraryPage)).toMatchObject({ options: { key: LIBRARY_PANEL }, locale: 'artifacts' })
     const icon = entry(b.ctx, 'sidebar.panellist', LibraryIcon)
@@ -93,7 +94,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
   const b = await fixture()
   const opened = vi.spyOn(window, 'open').mockReturnValue(null)
   try {
-    await b.ctx.plugin({ inject: [...inject], apply })
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2 }))
     const card: Partial<ArtifactToolCardInjected> | undefined = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)?.inject?.()
     card!.open!('art_k1_0123abcd')
     expect(b.openResource).toHaveBeenCalledWith('dsh-resource://artifact/art_k1_0123abcd')
@@ -111,7 +112,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object })
     const channel = { port: undefined as MessagePort | undefined }
     const target = { postMessage: (_message: object, _origin: string, transfer: MessagePort[]) => { channel.port = transfer[0] } }
-    const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn() })
+    const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { mode: 'interactive', handlers: { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn() } })
     channel.port!.postMessage({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
     await vi.waitFor(() => { expect(b.remote.writeStorage).toHaveBeenCalledWith('a', [{ key: 'k', value: 'v' }]) })
     link.disconnect()
@@ -151,6 +152,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
       vi.useRealTimers()
     }
     const page: Partial<LibraryInjected> | undefined = entry(b.ctx, 'main', LibraryPage)?.inject?.()
+    expect(page!.hooks!.thumbnailLoads.getSnapshot()).toBe(2)
     expect(page!.openSession).toBeUndefined()
     expect(page!.startChat).toBeUndefined()
     await expect(page!.pin!('a', true)).resolves.toBe(true)
@@ -176,7 +178,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
 it('hands comment requests to the conversation composer of the tab\'s session while one is present', async () => {
   const b = await fixture()
   try {
-    await b.ctx.plugin({ inject: [...inject], apply })
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2 }))
     const tab = (): Partial<ArtifactTabInjected> => entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)?.inject?.() ?? {}
     expect(tab().discuss).toBeUndefined()
     const focus = vi.fn()
