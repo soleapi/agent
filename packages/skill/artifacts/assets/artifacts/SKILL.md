@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Make a web page, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document that the user views beside the conversation, keeps in a versioned local library, and asks you to revise. Load first to enable the artifact_* tools whenever the user asks for something to look at or use rather than text in the reply.
+description: Make a web page, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document that the user views beside the conversation, keeps in a versioned local library, and asks you to revise. Load first to enable the artifact_* tools whenever the user asks for something to look at or use rather than text in the reply, before asking the user anything about its design.
 ---
 
 # Artifacts
@@ -13,7 +13,7 @@ Make an artifact when the user will look at or use the result: a page, tool, gam
 
 ## Design
 
-Before writing a new page, or restyling one, read `references/design.md` with the file-read tool and follow it; do this once per conversation. Edits that do not change the look skip it.
+Before writing a new page, or restyling one, read `references/design.md` with the file-read tool and follow it; do this once per conversation. Edits that do not change the look skip it. Do not ask the user to pick a visual style before the first version: choose one by those rules and let them react to the page.
 
 ## Boards
 
