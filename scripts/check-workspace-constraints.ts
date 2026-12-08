@@ -213,6 +213,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   ],
   // Owned Worker bundles import this public bootstrap before their business entry.
   '@deepseek-ai/dsh-app-boot': ['lib/worker/profile-resolution-bootstrap.js'],
+  // Frame libraries and the JSX compiler are lazily loaded Client chunks.
+  '@deepseek-ai/dsh-client-ui-artifacts': ['lib/client.*.js'],
   '@deepseek-ai/dsh-client-ui-primitives': ['lib/client.*.js'],
   '@deepseek-ai/dsh-client-ui-sidebar-documentpreview': ['lib/client.*.js'],
   '@deepseek-ai/dsh-client-ui-sidebar-terminal': ['lib/client.*.js'],

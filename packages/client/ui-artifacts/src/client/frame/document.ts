@@ -2,11 +2,13 @@
  * Builds the self-contained document one board renders in its sandboxed frame. The frame has an opaque origin, so
  * relative references cannot load: scripts and stylesheets the entry names are inlined, a module's relative imports
  * become `data:` module URLs, relative SVG images become `data:` URLs, and every other file stays reachable through
- * the runtime's `fetch`. The content security
+ * the runtime's `fetch`. Bundled libraries the board uses enter as an import map of `data:` module URLs and as inlined
+ * classic scripts, so they load without the network. The content security
  * policy and the runtime precede any artifact content in the head, so the policy governs every artifact script and no
  * artifact script runs before the storage replacements are installed.
  */
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import type { FrameLibraryBundle } from './libraries.ts'
 import { artifactFrameRuntime, type FrameRuntimeInit } from './runtime.ts'
 
 /**
@@ -31,14 +33,16 @@ export const FRAME_CSP = [
 export interface FrameDocumentInput {
   readonly kind: Exclude<BoardKind, 'markdown'>
   readonly entry: string
-  /** Text of the version's files by relative path. */
+  /** Text of the version's files by relative path, with JSX and TSX modules already compiled. */
   readonly files: ReadonlyMap<string, string>
+  /** Library code the board uses; absent or empty for a board that uses none. */
+  readonly libraries?: FrameLibraryBundle | undefined
   readonly storage: Readonly<Record<string, string>>
   readonly nonce: string
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
-export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files'>
+export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files' | 'libraries'>
 
 /** The built document and the references it could not resolve. */
 export interface FrameDocument {
@@ -92,6 +96,7 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
     doc.body.innerHTML = text
   } else {
     inlineReferences(doc, input, missing)
+    addImportMap(doc, input.libraries?.modules ?? {})
   }
   for (const base of doc.querySelectorAll('base')) base.remove()
   // A refresh navigates the frame, and the frame policy cannot stop a navigation from reaching its address.
@@ -102,19 +107,26 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
 }
 
 function finish(doc: Document, missing: readonly string[]): FrameDocument {
-  if (doc.head.querySelector('meta[charset]') === null) {
-    const charset = doc.createElement('meta')
+  // Browsers look for the encoding only in the first 1024 bytes, which inlined code would otherwise fill.
+  let charset = doc.head.querySelector('meta[charset]')
+  if (charset === null) {
+    charset = doc.createElement('meta')
     charset.setAttribute('charset', 'utf-8')
-    doc.head.prepend(charset)
   }
+  doc.head.prepend(charset)
   return { html: `<!doctype html>${doc.documentElement.outerHTML}`, missing: [...new Set(missing)] }
 }
 
 /** Static `import`/`export ... from` and dynamic `import()` specifiers written as string literals. */
 const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/gu
 
-/** Resolve a relative reference against a file path; undefined for absolute URLs, bare specifiers, and fragments. */
-function resolvePath(reference: string, from: string): string | undefined {
+/**
+ * Resolve a reference against a file path.
+ * @param reference - a reference written in the file, such as a `src` or an import specifier.
+ * @param from - path of the file that contains the reference.
+ * @returns the referenced path, or undefined for an absolute URL or a fragment.
+ */
+export function resolvePath(reference: string, from: string): string | undefined {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(reference)) return undefined
   const url = new URL(reference, new URL(from, 'https://artifact.invalid/'))
   return decodeURIComponent(url.pathname.slice(1))
@@ -170,6 +182,12 @@ function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing
     const reference = script.getAttribute('src')
     let path = input.entry
     let source = script.text
+    const library = module || reference === null ? undefined : libraryScript(input.libraries, reference.trim())
+    if (library !== undefined) {
+      script.removeAttribute('src')
+      script.text = library.replace(/<\/script/giu, '<\\/script')
+      continue
+    }
     if (reference !== null) {
       const resolved = resolve(reference)
       if (resolved === undefined) continue
@@ -202,6 +220,30 @@ function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing
     if (source === undefined) { missing.push(path); continue }
     if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`)
   }
+}
+
+/** Text of the bundled classic script a page names by `src`. */
+function libraryScript(libraries: FrameLibraryBundle | undefined, name: string): string | undefined {
+  return libraries !== undefined && Object.hasOwn(libraries.scripts, name) ? libraries.scripts[name] : undefined
+}
+
+/** Map each library specifier to a `data:` module ahead of every script, so bare imports resolve offline. */
+function addImportMap(doc: Document, modules: Readonly<Record<string, string>>): void {
+  const entries = Object.entries(modules)
+  if (entries.length === 0) return
+  const map = doc.createElement('script')
+  map.type = 'importmap'
+  map.textContent = scriptJson({ imports: Object.fromEntries(entries.map(([specifier, text]) => [specifier, moduleUrl(text)])) })
+  doc.head.prepend(map)
+}
+
+/** A `data:` URL of a module's UTF-8 text, base64 encoded, which keeps large library code smaller than percent encoding. */
+function moduleUrl(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  // Spreading a large array into one call exceeds the engine's argument limit.
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  return `data:text/javascript;base64,${btoa(binary)}`
 }
 
 /** JSON that cannot close the script element or start an HTML comment inside it. */

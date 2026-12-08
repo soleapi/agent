@@ -21,12 +21,60 @@ Make an artifact when the user will look at or use the result: a page, tool, gam
 ## Writing pages
 
 - Write complete, working files. Every file is UTF-8 text; images are inline SVG or `data:` URIs.
-- Pages run in an offline sandbox: requests to other sites, including CDNs, are blocked. Write plain HTML, CSS, and JavaScript without external libraries, fonts, or images.
+- Pages run in an offline sandbox: requests to other sites, including CDNs, are blocked. Never load a script, stylesheet, font, or image from a URL. Write plain HTML, CSS, and JavaScript, and use only the bundled libraries below.
 - Split larger pages into ES modules: `<script type="module" src="app.js">` and `import ... from './lib/x.js'` work between the artifact's own files. `fetch` of a relative path reads the artifact's own files, such as a JSON data file.
 - To remember data between visits, use `localStorage`; DSH keeps it on this computer for this artifact. `sessionStorage` lasts only while the page is open. IndexedDB and cookies do not work.
 - `alert`, `confirm`, `prompt`, downloads, and popups are blocked. Build dialogs into the page. Ordinary links to `http` and `https` sites open in the user's browser after they confirm.
 - A page that needs the model, such as a writing helper or a quiz generator, can call `await window.dsh.ask(prompt)`, which resolves with the answer text or rejects with the reason. The user approves each page's requests, and the feature may be turned off, so handle a rejection in the page.
 - Pages must read well at the board's width, in both light and dark color schemes.
+
+## Libraries
+
+These libraries are bundled with DSH and load without the network. Import them by name in module scripts and in the files those scripts import; no other package can be imported by name.
+
+- `react`, `react/jsx-runtime`, `react-dom`, and `react-dom/client`: react 19.3.1 and react-dom 19.3.1.
+- `d3`: d3 7.9.0, as in `import * as d3 from 'd3'`.
+- `chart.js/auto`: chart.js 4.6.2 with every chart type registered, as in `import Chart from 'chart.js/auto'`. `chart.js` gives the same named exports.
+- `three`: three 0.187.0, as in `import * as THREE from 'three'`. Its add-ons, such as `three/addons/controls/OrbitControls.js`, are not bundled.
+- Tailwind CSS: @tailwindcss/browser 4.3.5. Put `<script src="tailwindcss"></script>` in the page's `<head>`, and its utility classes style the page. Add theme values in `<style type="text/tailwindcss">`.
+
+Write React components in `.jsx` files, or `.tsx` files with TypeScript types, and load the entry with `<script type="module" src="App.jsx">`. DSH compiles them with React's automatic runtime, so JSX needs no `import React`; types are removed, not checked. Do not use `<script type="text/babel">`. A minimal React board:
+
+`index.html`:
+
+```html
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="tailwindcss"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="App.jsx"></script>
+</body>
+</html>
+```
+
+`App.jsx`:
+
+```jsx
+import { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+
+function App() {
+  const [count, setCount] = useState(0)
+  return (
+    <button className="m-4 rounded bg-blue-600 px-4 py-2 text-white" onClick={() => setCount(count + 1)}>
+      Clicked {count} times
+    </button>
+  )
+}
+
+createRoot(document.getElementById('root')).render(<App />)
+```
+
+`artifact_check` reports JSX syntax errors with their file, line, and column, and imports of packages that are not bundled.
 
 ## Changing an artifact
 

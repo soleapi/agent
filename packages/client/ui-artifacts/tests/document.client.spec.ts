@@ -106,3 +106,45 @@ it('removes refresh directives, which would navigate the frame', () => {
   const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'a.svg', files }).html)
   expect([...svg.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('http-equiv'))).toEqual(['Content-Security-Policy'])
 })
+
+/** Text of a base64 `data:` module URL. */
+function base64Module(url: string): string {
+  return new TextDecoder().decode(Uint8Array.from(atob(url.replace(/^data:text\/javascript;base64,/u, '')), character => character.charCodeAt(0)))
+}
+
+it('maps library specifiers to data: modules ahead of every script and inlines named library scripts', () => {
+  const large = `export const text = "${'é'.repeat(40_000)}"; // </script>`
+  const libraries = { modules: { react: 'export default 1', d3: large }, scripts: { tailwindcss: 'tw("</script>")' } }
+  const files = new Map([
+    ['index.html', '<head><script type="module">import React from \'react\'</script><meta charset="utf-8"><script src=" tailwindcss "></script><script type="module" src="tailwindcss"></script></head><body><script src="constructor"></script></body>'],
+  ])
+  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, libraries })
+  expect(built.missing).toEqual(['tailwindcss', 'constructor'])
+  const head = [...parse(built.html).head.children]
+  expect(head.map(element => element.localName)).toEqual(['meta', 'meta', 'meta', 'script', 'script', 'script', 'script', 'script'])
+  expect(head[0]?.getAttribute('charset')).toBe('utf-8')
+  expect(head[1]?.getAttribute('content')).toBe(FRAME_CSP)
+  expect(head[4]?.getAttribute('type')).toBe('importmap')
+  const map = JSON.parse(head[4]!.textContent) as { imports: Record<string, string> }
+  expect(Object.keys(map.imports)).toEqual(['react', 'd3'])
+  expect(base64Module(map.imports.react!)).toBe('export default 1')
+  expect(base64Module(map.imports.d3!)).toBe(large)
+  expect(head[4]!.textContent).not.toContain('</script')
+  expect(head[5]?.textContent).toBe('import React from \'react\'')
+  expect(head[6]?.textContent).toBe('tw("<\\/script>")')
+  expect(head[6]?.hasAttribute('src')).toBe(false)
+  expect(head[7]?.getAttribute('src')).toBe('tailwindcss')
+})
+
+it('adds no library code to a board that uses none, and inlines libraries into a standalone page', () => {
+  const files = new Map([['index.html', '<p>plain</p><script type="module">go()</script>']])
+  const without = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files })
+  const empty = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, libraries: { modules: {}, scripts: {} } })
+  expect(empty.html).toBe(without.html)
+  expect(without.html).not.toContain('importmap')
+  const standalone = buildStandaloneDocument({
+    kind: 'html', entry: 'index.html', files: new Map([['index.html', '<script type="module">import \'three\'</script>']]), libraries: { modules: { three: 'x' }, scripts: {} },
+  })
+  expect(standalone.html).not.toContain('Content-Security-Policy')
+  expect(parse(standalone.html).querySelector('script[type="importmap"]')?.textContent).toBe('{"imports":{"three":"data:text/javascript;base64,eA=="}}')
+})
