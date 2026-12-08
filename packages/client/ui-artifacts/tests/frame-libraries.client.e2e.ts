@@ -11,11 +11,13 @@ import { chromium, type Browser, type BrowserContext, type Frame } from 'playwri
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildFrameLibrary, type FrameLibraryName } from '../frame-libraries.ts'
 import { buildFrameDocument, buildStandaloneDocument, FRAME_CSP, type StandaloneDocumentInput } from '../src/client/frame/document.ts'
+import { moduleSpecifiers } from '../src/client/frame/imports.ts'
 import { compileJsx } from '../src/client/frame/jsx.ts'
 import { prepareFrameSources, type FrameSources } from '../src/client/frame/sources.ts'
 
 const built = new Map<FrameLibraryName, ReturnType<typeof buildFrameLibrary>>()
 const loaders = {
+  lexer: async () => moduleSpecifiers,
   compiler: async () => compileJsx,
   library: async (name: FrameLibraryName) => {
     const bundle = built.get(name) ?? buildFrameLibrary(name)

@@ -610,7 +610,7 @@ export default class Artifacts extends TypertRemoteService {
     })), 'artifacts.artifact_list')
     ctx.effect(() => tools.register(defineTool({
       name: 'artifact_check',
-      description: 'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, missing files, or requests the offline sandbox blocked.',
+      description: 'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, JSX syntax errors, imports of packages that are not bundled, missing files, or requests the offline sandbox blocked.',
       parameters: { id: { type: 'string', required: true } },
       output: TEXT_OUTPUT,
       isConcurrencySafe: () => true,

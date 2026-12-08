@@ -71,6 +71,9 @@ it.skipIf(!existsSync(lib('client.library-react.js')))('keeps library and compil
   }
   expect(entry).toContain('require.async(`./client.jsx.js`')
   expect(readFileSync(lib('client.jsx.js'), 'utf8')).toContain('sucrase@3.35.1')
+  expect(entry).toContain('require.async(`./client.imports.js`')
+  expect(entry).not.toContain('use asm')
+  expect(readFileSync(lib('client.imports.js'), 'utf8')).toContain('use asm')
 })
 
 it.skipIf(!existsSync(lib('client.library-react.js')))('delivers the built library texts and a working compiler through the Client chunks', async () => {
@@ -80,4 +83,6 @@ it.skipIf(!existsSync(lib('client.library-react.js')))('delivers the built libra
   const compileJsx = chunkExports('client.jsx.js').compileJsx as (path: string, text: string) => JsxResult
   expect(compileJsx('App.jsx', 'export default () => <p />')).toEqual({ ok: true, code: expect.stringContaining('from "react/jsx-runtime"') as string })
   expect(compileJsx('App.jsx', '\n<p>')).toMatchObject({ ok: false, line: 2 })
+  const moduleSpecifiers = chunkExports('client.imports.js').moduleSpecifiers as (text: string) => string[]
+  expect(moduleSpecifiers('// import \'a\'\nimport \'b\'; import(\'c\')')).toEqual(['b', 'c'])
 })

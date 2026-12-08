@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 /** The artifact view loads a version, renders its boards, follows the newest version, and surfaces page problems. */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createRoot } from 'react-dom/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { PaneId, SidebarRightTabActions, SidebarRightTabInfo, TabId } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabProps, type ArtifactTabTitleProps } from '../src/client/ArtifactTab.tsx'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, hello, ID, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, fakeData, hello, ID, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -24,7 +26,6 @@ it('shows one html board in a sandbox without navigation or storage access and r
   render(<ArtifactView id={ID} head={1} data={data} t={t} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
   expect(frame.getAttribute('src')).toBe('blob:frame')
   await waitFor(() => { expect(screen.getByRole('button', { name: '0 errors, 1 warnings' })).toBeTruthy() })
@@ -120,7 +121,6 @@ it('hands the channel only to the frame\'s own document holding the nonce, and s
   const { data, connect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
   render(<ArtifactView id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   act(() => {
     hello(frame, 'guessed')
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'dsh-artifact-hello', nonce: 'nonce-fixed' }, source: window }))
@@ -141,11 +141,48 @@ it('hands the channel only to the frame\'s own document holding the nonce, and s
   expect(connect).not.toHaveBeenCalled()
 })
 
+it('connects a frame whose document asks for its channel before React runs passive effects, and keeps its early problems', async () => {
+  const { data, connect, handlers } = fakeData({})
+  const container = document.body.appendChild(document.createElement('div'))
+  // Outside act, React runs passive effects in a later task, as in the browser; the frame's request arrives earlier.
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined }
+  const actEnvironment = environment.IS_REACT_ACT_ENVIRONMENT
+  environment.IS_REACT_ACT_ENVIRONMENT = false
+  const root = createRoot(container)
+  try {
+    const asked = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const frame = container.querySelector('iframe')
+        if (frame === null) return
+        observer.disconnect()
+        hello(frame)
+        handlers[0]?.onDiagnostic({ level: 'error', message: 'early' })
+        resolve()
+      })
+      observer.observe(container, { childList: true, subtree: true })
+    })
+    const effects = vi.fn()
+    root.render(
+      <ArtifactFrame artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }} files={new Map([['index.html', '<p>hi</p>']])}
+        hub={data.hub} inert={false} t={t} access={{ mode: 'interactive', onDiagnostics: effects, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn() }} />,
+    )
+    await asked
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(effects.mock.calls).toEqual([['main', [{ level: 'error', message: 'early' }]]])
+    // The effect that reports the document's own problems runs later and keeps the page's.
+    await vi.waitFor(() => { expect(effects).toHaveBeenCalledTimes(2) })
+    expect(effects).toHaveBeenLastCalledWith('main', [{ level: 'error', message: 'early' }])
+  } finally {
+    root.unmount()
+    container.remove()
+    environment.IS_REACT_ACT_ENVIRONMENT = actEnvironment
+  }
+})
+
 it('keeps the first channel when the document asks again, and closes it when the frame goes away', async () => {
   const { data, connect, disconnect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
   const view = render(<ArtifactView id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   act(() => { hello(frame); hello(frame); fireEvent.load(frame) })
   expect(connect).toHaveBeenCalledTimes(1)
   view.unmount()
@@ -156,7 +193,6 @@ it('hands the channel to a frame whose document asks after it loaded', async () 
   const { data, connect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
   render(<ArtifactView id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   act(() => { fireEvent.load(frame); hello(frame) })
   expect(connect).toHaveBeenCalledTimes(1)
   // A frame removed from the document has no window to hand the channel to.

@@ -1,6 +1,6 @@
 /** Thumbnail previews pick the first board, the cache reads again only for a new version, and slots bound loads. */
 import { expect, it, vi } from 'vitest'
-import { LoadSlots, markdownExcerpt, PreviewCache, thumbnailPreview, thumbnailScale } from '../src/client/thumbnail.ts'
+import { markdownExcerpt, PreviewCache, thumbnailPreview, thumbnailScale, ThumbnailSlots, viewDistance } from '../src/client/thumbnail.ts'
 import { board, snapshot } from './view-fixture.client.ts'
 
 it('previews the first board in reading order by its kind', () => {
@@ -65,10 +65,10 @@ it('reads a preview again only when the newest version changes, retries a failed
   expect(load.mock.calls.filter(([id]) => id === 'a')).toHaveLength(3)
 })
 
-it('runs at most the limit of holders, queues the rest in order, and follows a changed limit', () => {
-  const slots = new LoadSlots(2)
+it('grants slots in request order among equally near holders and frees them once', () => {
+  const slots = new ThumbnailSlots(2)
   const started: string[] = []
-  const take = (name: string) => slots.request(() => { started.push(name) })
+  const take = (name: string) => slots.request({ start: () => { started.push(name) }, stop: () => {}, distance: () => 0 })
   const a = take('a'); const b = take('b'); const c = take('c'); const d = take('d'); const e = take('e')
   expect(started).toEqual(['a', 'b'])
   // A withdrawn request never starts, and releasing twice frees one slot.
@@ -79,19 +79,54 @@ it('runs at most the limit of holders, queues the rest in order, and follows a c
   expect(started).toEqual(['a', 'b', 'd'])
   slots.setLimit(3)
   expect(started).toEqual(['a', 'b', 'd', 'e'])
-  slots.setLimit(1)
   b()
   d()
   take('f')
-  expect(started).toHaveLength(4)
-  e()
   expect(started).toEqual(['a', 'b', 'd', 'e', 'f'])
+  e()
+})
+
+it('gives a free slot to the nearest waiting holder and takes slots back from the farthest when the limit drops', () => {
+  const slots = new ThumbnailSlots(1)
+  const events: string[] = []
+  const distances = new Map<string, number>()
+  const take = (name: string, distance: number) => {
+    distances.set(name, distance)
+    return slots.request({ start: () => { events.push(`start ${name}`) }, stop: () => { events.push(`stop ${name}`) }, distance: () => distances.get(name)! })
+  }
+  const near = take('near', 0)
+  take('far', 900)
+  take('middle', 300)
+  take('also-middle', 300)
+  near()
+  expect(events).toEqual(['start near', 'start middle'])
+  slots.setLimit(3)
+  expect(events.slice(2)).toEqual(['start also-middle', 'start far'])
+  // The holder that moved farthest gives its slot back first; among equally far ones, the one granted last.
+  distances.set('middle', 2000)
+  slots.setLimit(2)
+  expect(events.slice(4)).toEqual(['stop middle'])
+  distances.set('also-middle', 900)
+  slots.setLimit(1)
+  expect(events.slice(5)).toEqual(['stop far'])
+  distances.set('middle', 0)
+  slots.setLimit(2)
+  expect(events.slice(6)).toEqual(['start middle'])
+})
+
+it('measures the gap between a box and the visible area', () => {
+  const view = { width: 800, height: 600 }
+  expect(viewDistance({ top: 10, right: 200, bottom: 110, left: 100 }, view)).toBe(0)
+  expect(viewDistance({ top: 700, right: 200, bottom: 800, left: 100 }, view)).toBe(100)
+  expect(viewDistance({ top: -400, right: 200, bottom: -300, left: 100 }, view)).toBe(300)
+  expect(viewDistance({ top: 900, right: 1300, bottom: 1000, left: 1200 }, view)).toBe(500)
+  expect(viewDistance({ top: 0, right: -30, bottom: 100, left: -130 }, view)).toBe(30)
 })
 
 it('grants no slot while the limit is 0', () => {
-  const slots = new LoadSlots(0)
+  const slots = new ThumbnailSlots(0)
   const started: string[] = []
-  slots.request(() => { started.push('a') })
+  slots.request({ start: () => { started.push('a') }, stop: () => {}, distance: () => 0 })
   expect(started).toEqual([])
   slots.setLimit(1)
   expect(started).toEqual(['a'])

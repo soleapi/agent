@@ -7,7 +7,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { observeLibrary } from '../src/client/library-source.ts'
 
 const ITEM: ArtifactRecord = {
-  id: 'art_k1_0123abcd' as ArtifactId, title: 'Todo', boards: 1, kinds: ['html'], head: 1, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1,
+  id: 'art_k1_0123abcd' as ArtifactId, title: 'Todo', boards: 1, kinds: ['html'], head: 1, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0,
 }
 
 function fixture(failure?: unknown) {

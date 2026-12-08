@@ -9,6 +9,7 @@ export type Config = ArtifactsUiConfig
 /** Library page limits synced to the browser. */
 export const Config = z.object({
   thumbnailLoads: z.natural().max(16).default(4).volatile(),
+  liveThumbnails: z.natural().max(32).default(8).volatile(),
 })
 
 /**

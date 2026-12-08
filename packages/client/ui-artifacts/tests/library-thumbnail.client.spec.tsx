@@ -53,30 +53,45 @@ async function present<T>(query: () => T | null): Promise<T> {
 }
 
 function record(id: string, kind: ArtifactRecord['kinds'][number], head = 1): ArtifactRecord {
-  return { id: id as ArtifactId, title: `Title ${id}`, boards: 1, kinds: [kind], head, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }
+  return { id: id as ArtifactId, title: `Title ${id}`, boards: 1, kinds: [kind], head, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 }
 }
 
 const PAGE = (version: number): ArtifactSnapshot => snapshot(version, [{ ...board('main', 'html', 'index.html'), width: 1280, height: 800 }],
   { 'index.html': `<script>localStorage.setItem('k', 'v'); window.dsh.ask('hi')</script><h1>v${String(version)}</h1>` })
 
 /** Render the library over artifacts whose snapshots `versions` returns by id and version. */
-function show(artifacts: readonly ArtifactRecord[], versions: (id: string, version: number) => ArtifactSnapshot, loads?: number) {
+/** Place each thumbnail the given distance below the window's top edge. */
+function place(thumb: (id: string) => HTMLElement, tops: Readonly<Record<string, number>>): void {
+  for (const [id, top] of Object.entries(tops)) {
+    thumb(id).getBoundingClientRect = () => ({ top, bottom: top + 120, left: 0, right: 236 }) as DOMRect
+  }
+}
+
+function show(
+  artifacts: readonly ArtifactRecord[], versions: (id: string, version: number) => ArtifactSnapshot, loads?: number, live?: number,
+) {
   const fake = fakeData({})
   const snapshotOf = vi.fn(async (id: string, version?: number) => versions(id, version ?? 0))
   const data = { ...fake.data, snapshot: snapshotOf }
+  let limits = { loads, live }
   const props = (list: readonly ArtifactRecord[]): LibraryPageProps => {
     const state: LibrarySnapshot = { artifacts: list, connected: true }
     return {
       t, data, pin: vi.fn(), remove: vi.fn(), openSession: undefined, startChat: undefined,
       useLibrary: <T,>(select: (value: LibrarySnapshot) => T) => select(state),
-      useThumbnailLoads: <T,>(select: (value: number | undefined) => T) => select(loads),
+      useThumbnailLoads: <T,>(select: (value: number | undefined) => T) => select(limits.loads),
+      useLiveThumbnails: <T,>(select: (value: number | undefined) => T) => select(limits.live),
     } as Partial<LibraryPageProps> as LibraryPageProps
   }
   const view = render(<LibraryPage {...props(artifacts)} />)
   const card = (id: string) => screen.getByText(`Title ${id}`).closest('li')!
   const thumb = (id: string) => card(id).querySelector<HTMLElement>('[aria-hidden="true"]')!
   const update = (list: readonly ArtifactRecord[]): void => { view.rerender(<LibraryPage {...props(list)} />) }
-  return { ...fake, data, snapshotOf, card, thumb, update }
+  const rerenderLimits = (nextLoads: number, nextLive: number): void => {
+    limits = { loads: nextLoads, live: nextLive }
+    view.rerender(<LibraryPage {...props(artifacts)} />)
+  }
+  return { ...fake, data, snapshotOf, card, thumb, update, rerenderLimits }
 }
 
 it('shows an SVG as an image, a Markdown document as an excerpt, and keeps the card a keyboard-reachable button', async () => {
@@ -148,6 +163,53 @@ it('mounts at most the configured number of page miniatures at once and frees a 
   Observer.show([lib.thumb('p3')])
   expect(frames()).toEqual(['p3'])
   expect(lib.snapshotOf).toHaveBeenCalledTimes(5)
+})
+
+it('keeps at most the configured number of loaded page miniatures and gives a freed slot to the nearest visible card', async () => {
+  const ids = ['p1', 'p2', 'p3', 'p4', 'p5']
+  const lib = show(ids.map(id => record(id, 'html')), (_id, version) => PAGE(version), 4, 2)
+  const frames = () => ids.filter(id => lib.thumb(id).querySelector('iframe') !== null)
+  // p5 sits just below the window, p3 and p4 farther below; the others are inside it.
+  place(lib.thumb, { p1: 0, p2: 0, p3: 2000, p4: 1500, p5: window.innerHeight + 10 })
+  Observer.show(ids.map(lib.thumb))
+  await vi.waitFor(() => { expect(frames()).toEqual(['p1', 'p2']) })
+  await act(async () => {})
+  for (const id of ['p1', 'p2']) act(() => { fireEvent.load(lib.thumb(id).querySelector('iframe')!) })
+  // Loading slots are free, but the live cap holds: the other cards keep their placeholder.
+  expect(frames()).toEqual(['p1', 'p2'])
+  expect(lib.thumb('p3').textContent).toBe('HTML')
+  Observer.show([lib.thumb('p1')], false)
+  expect(frames()).toEqual(['p2', 'p5'])
+  Observer.show([lib.thumb('p2')], false)
+  expect(frames()).toEqual(['p4', 'p5'])
+  // A card that comes back waits behind the live ones until a slot frees.
+  Observer.show([lib.thumb('p1')])
+  expect(frames()).toEqual(['p4', 'p5'])
+  Observer.show([lib.thumb('p4')], false)
+  expect(frames()).toEqual(['p1', 'p5'])
+})
+
+it('removes the farthest miniatures when the live limit drops and shows them again when it rises', async () => {
+  const ids = ['p1', 'p2', 'p3']
+  const lib = show(ids.map(id => record(id, 'html')), (_id, version) => PAGE(version), 1, 3)
+  const frames = () => ids.filter(id => lib.thumb(id).querySelector('iframe') !== null)
+  place(lib.thumb, { p1: 0, p2: 5000, p3: 0 })
+  Observer.show(ids.map(lib.thumb))
+  await vi.waitFor(() => { expect(frames()).toEqual(['p1']) })
+  await act(async () => {})
+  act(() => { fireEvent.load(lib.thumb('p1').querySelector('iframe')!) })
+  expect(frames()).toEqual(['p1', 'p3'])
+  act(() => { fireEvent.load(lib.thumb('p3').querySelector('iframe')!) })
+  expect(frames()).toEqual(['p1', 'p2', 'p3'])
+  lib.rerenderLimits(1, 1)
+  expect(frames()).toEqual(['p1'])
+  lib.rerenderLimits(1, 3)
+  expect(frames()).toEqual(['p1', 'p3'])
+  // A loading miniature whose loading slot is taken back waits for it again.
+  lib.rerenderLimits(0, 3)
+  expect(frames()).toEqual(['p1'])
+  lib.rerenderLimits(1, 3)
+  expect(frames()).toEqual(['p1', 'p3'])
 })
 
 it('reads a snapshot again only when the newest version changes and keeps the placeholder when it cannot', async () => {

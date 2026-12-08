@@ -77,6 +77,17 @@ describe('liveProgress', () => {
     expect(liveProgress('artifact_create', streaming('{"files":[{"path":"a.md"}]'))).toMatchObject({ title: undefined, current: { path: 'a.md', text: '' }, entry: undefined })
   })
 
+  it('previews the html entry a board of a creation names once that file is written', () => {
+    const files = '"files":[{"path":"index.html","content":"<p>home"},{"path":"login.html","content":"<p>login"},{"path":"logo.svg","content":"<svg/>"}]'
+    const entryOf = (text: string): string | undefined => liveProgress('artifact_create', streaming(text)).entry
+    expect(entryOf(`{${files},"boards":[{"id":"a","kind":"svg","entry":"logo.svg"},{"id":"b","kind":"html","entry":"login.html"}]}`)).toBe('login.html')
+    expect(entryOf(`{${files},"boards":[{"id":"b","entry":"login.html"`)).toBe('login.html')
+    expect(entryOf(`{${files},"boards":[{"id":"b","kind":"html","entry":"login.ht`)).toBe('index.html')
+    expect(entryOf(`{${files},"boards":[{"id":"b","entry":"logo.svg"},{"id":"c","kind":"html","entry":"later.html"}]}`)).toBe('index.html')
+    expect(entryOf(`{"boards":[{"id":"b","kind":"html","entry":"login.html"}],${files}}`)).toBe('login.html')
+    expect(entryOf('{"boards":[{"id":"b","kind":"html","entry":"login.html"}],"files":[{"path":"index.html","content":"<p>"}]}')).toBe('index.html')
+  })
+
   it('follows an edit: the files named in edits, write, and remove, and the newest text', () => {
     const args = streaming('{"id":"art_1","base_version":1,"edits":[{"path":"a.html","old_text":"x","new_text":"y"},{"old_text":"p","new_text":"line 1\\nline')
     expect(liveProgress('artifact_edit', args)).toEqual({

@@ -8,4 +8,9 @@ export interface ArtifactsUiConfig {
    * every page thumbnail on its text placeholder, so no page runs in the library.
    */
   thumbnailLoads: Volatile<number>
+  /**
+   * Most library thumbnails of pages that show their live miniature at once, loaded or loading; the cards nearest the
+   * view get the free slots and the rest keep their text placeholder. 0 keeps every page thumbnail on its placeholder.
+   */
+  liveThumbnails: Volatile<number>
 }

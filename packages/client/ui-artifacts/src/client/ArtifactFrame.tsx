@@ -1,5 +1,5 @@
 /** One html or svg board in its sandboxed, offline frame. */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -53,6 +53,7 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
 /** Channel state of the frame built for one document. */
 interface FrameConnection {
   loads: number
+  /** Problems the page reported through its channel. */
   problems: readonly FrameDiagnostic[]
   link?: FrameLink | undefined
   stopped: boolean
@@ -63,6 +64,9 @@ interface FrameConnection {
 interface FailedSources {
   readonly failed: string
 }
+
+/** A board's prepared files, or the reason they could not be prepared. */
+type PreparedSources = FrameSources | FailedSources
 
 /**
  * Describe a problem found while preparing a board's files.
@@ -85,25 +89,30 @@ function isHello(data: unknown, nonce: string): boolean {
 }
 
 /**
- * Prepare the board's files, which loads the JSX compiler and the libraries the board uses, then show the board's
- * frame. A board that needs neither renders its frame at once; a chunk that fails to load leaves the files as written
- * and reports the failure. A read-only frame shows nothing while its files are prepared.
+ * Prepare the board's files, which loads the import lexer for module scripts, the JSX compiler, and the libraries the
+ * board uses, then show the board's frame. A board without module scripts that names no library renders its frame at
+ * once; a chunk that fails to load leaves the files as written and reports the failure. A read-only frame shows nothing
+ * while its files are prepared.
  * @param props - board, version files, the frame hub, access, and copy.
  * @returns a loading notice, the frame, the navigation notice, or nothing.
  */
 export function ArtifactFrame(props: ArtifactFrameProps) {
   const { board, files, t } = props
-  const prepared = useMemo(() => prepareFrameSources({ kind: board.kind, entry: board.entry, files }), [board.kind, board.entry, files])
-  const [settled, setSettled] = useState<{ readonly from: Promise<FrameSources>; readonly sources: FrameSources | FailedSources }>()
+  const prepared = useMemo(() => {
+    const sources = prepareFrameSources({ kind: board.kind, entry: board.entry, files })
+    // A chunk can fail before the effect below runs, or for a render React discards; turning the failure into a value
+    // here keeps it from surfacing as an unhandled rejection.
+    if (!(sources instanceof Promise)) return sources
+    return sources.then(
+      (ready): PreparedSources => ready,
+      (error: unknown): FailedSources => ({ failed: error instanceof Error ? error.message : String(error) }),
+    )
+  }, [board.kind, board.entry, files])
+  const [settled, setSettled] = useState<{ readonly from: Promise<PreparedSources>; readonly sources: PreparedSources }>()
   useEffect(() => {
     if (!(prepared instanceof Promise)) return
     let current = true
-    prepared.then(
-      (sources) => { if (current) setSettled({ from: prepared, sources }) },
-      (error: unknown) => {
-        if (current) setSettled({ from: prepared, sources: { failed: error instanceof Error ? error.message : String(error) } })
-      },
-    )
+    void prepared.then((sources) => { if (current) setSettled({ from: prepared, sources }) })
     return () => { current = false }
   }, [prepared])
   const sources = prepared instanceof Promise ? settled?.from === prepared ? settled.sources : undefined : prepared
@@ -118,7 +127,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  * possibly to send data out, so the frame is removed and a notice replaces it until the artifact is reloaded. A
  * read-only frame reports its first load and its removal to its owner and renders nothing once removed.
  */
-function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSources | FailedSources }) {
+function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedSources }) {
   const { artifact, board, files, hub, access, inert, t, sources } = props
   const { mode } = access
   const [navigated, setNavigated] = useState(false)
@@ -136,15 +145,27 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
   latest.current = access
   // The mode stays fixed for the frame's life, so the newest access of an interactive frame is interactive.
   const owner = (): InteractiveFrameAccess => latest.current as InteractiveFrameAccess
+  // Problems found while preparing and building the document, ahead of those the page reports.
+  const found = useMemo(() => [
+    ...'failed' in sources
+      ? [{ level: 'error' as const, message: t('librariesFailed', { reason: sources.failed }) }]
+      : sources.problems.map(problem => sourceDiagnostic(problem, t)),
+    ...built.missing.length === 0 ? [] : [{ level: 'warning' as const, message: t('missingFiles', { paths: built.missing.join(', ') }) }],
+  ], [built, sources, t])
+  const sourceProblems = useRef(found)
+  sourceProblems.current = found
   const report = (problems: readonly FrameDiagnostic[]): void => {
-    if (latest.current.mode === 'interactive') latest.current.onDiagnostics(board.id, problems)
+    if (latest.current.mode === 'interactive') latest.current.onDiagnostics(board.id, [...sourceProblems.current, ...problems])
   }
   const announce = (link: FrameLink | undefined): void => {
     if (latest.current.mode === 'interactive') latest.current.onLink(board.id, link)
   }
   const connection = useRef<FrameConnection>({ loads: 0, problems: [], stopped: false })
 
-  useEffect(() => {
+  // The frame's document asks for its channel as soon as it parses, which can happen before React runs passive effects,
+  // and no later request follows. A layout effect runs in the commit that inserts the frame, before the browser can
+  // deliver any message from it, so the listener and the connection state exist before the first request and load.
+  useLayoutEffect(() => {
     const current: FrameConnection = { loads: 0, problems: [], stopped: false }
     connection.current = current
     const onMessage = (event: MessageEvent): void => {
@@ -177,14 +198,8 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
       }
     }
   }, [artifact, board.id, built, hub, mode])
-  useEffect(() => {
-    const found = 'failed' in sources
-      ? [{ level: 'error' as const, message: t('librariesFailed', { reason: sources.failed }) }]
-      : sources.problems.map(problem => sourceDiagnostic(problem, t))
-    const missing = built.missing.length === 0 ? [] : [{ level: 'warning' as const, message: t('missingFiles', { paths: built.missing.join(', ') }) }]
-    connection.current.problems = [...found, ...missing]
-    report(connection.current.problems)
-  }, [board.id, built, sources, t])
+  // The page can report problems before this effect runs; they stay after the document's own problems.
+  useEffect(() => { report(connection.current.problems) }, [board.id, found])
 
   if (navigated) return mode === 'read-only' ? null : <div className={css.frameStopped} role="alert">{t('navigated')}</div>
   const stop = (current: FrameConnection): void => {

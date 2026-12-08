@@ -121,7 +121,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   }
 
   const page: LibraryInjected = {
-    hooks: { ...hooks, thumbnailLoads: config.thumbnailLoads }, data,
+    hooks: { ...hooks, thumbnailLoads: config.thumbnailLoads, liveThumbnails: config.liveThumbnails }, data,
     pin: async (id, pinned) => {
       try { return (await remote.pin(id, pinned)).ok }
       catch (_error) {

@@ -63,7 +63,10 @@ export interface VersionInput {
   readonly files: ReadonlyMap<string, string>
   readonly author: ArtifactAuthor
   readonly note?: string
-  /** Board ids the author placed explicitly; publishing drops the user's positions of these boards. */
+  /**
+   * Board ids the author placed explicitly; publishing drops the user's positions of these boards and, when it dropped
+   * any, adds one to the record's `layoutRevision`.
+   */
   readonly placed?: readonly string[]
 }
 
@@ -111,6 +114,7 @@ const recordSchema = z.object({
   openComments: z.number().int().min(0),
   createdAt: z.number(),
   updatedAt: z.number(),
+  layoutRevision: z.number().int().min(0).default(0),
 })
 
 const versionSchema = z.object({
@@ -234,6 +238,7 @@ export class ArtifactStore {
       const version = await this.writeVersion(id, 1, input, createdAt)
       const artifact: ArtifactRecord = {
         id, title: version.title, ...summaryOf(version), head: 1, pinned: false, openComments: 0, createdAt, updatedAt: createdAt,
+        layoutRevision: 0,
         ...origin.sessionId === undefined ? {} : { sessionId: origin.sessionId },
         ...origin.workspace === undefined ? {} : { workspace: origin.workspace },
       }
@@ -262,12 +267,16 @@ export class ArtifactStore {
       const input = await change(base)
       const createdAt = Date.now()
       const version = await this.writeVersion(artifactId, base.artifact.head + 1, input, createdAt)
+      let layoutRevision = base.artifact.layoutRevision
       if (input.placed !== undefined && input.placed.length > 0) {
         const layout = await this.readLayout(artifactId)
-        if (input.placed.filter(board => layout.delete(board)).length > 0) await this.writeLayout(artifactId, layout)
+        if (input.placed.filter(board => layout.delete(board)).length > 0) {
+          await this.writeLayout(artifactId, layout)
+          layoutRevision += 1
+        }
       }
       const artifact: ArtifactRecord = {
-        ...base.artifact, title: version.title, ...summaryOf(version), head: version.version, updatedAt: createdAt,
+        ...base.artifact, title: version.title, ...summaryOf(version), head: version.version, updatedAt: createdAt, layoutRevision,
       }
       await this.writeRecord(artifact)
       this.changed(artifactId)
@@ -362,7 +371,8 @@ export class ArtifactStore {
   }
 
   /**
-   * Keep a board's canvas position for every version without publishing one, and mark the record updated.
+   * Keep a board's canvas position for every version without publishing one. The record's `layoutRevision` grows by
+   * one and its `updatedAt` stays, so the move does not reorder the library.
    * @param id - artifact id.
    * @param position - untrusted position from the Client, validated here; the board must be in the newest version.
    * @returns every board position after the change.
@@ -381,7 +391,8 @@ export class ArtifactStore {
       const layout = await this.readLayout(artifactId)
       layout.set(parsed.data.board, parsed.data)
       await this.writeLayout(artifactId, layout)
-      await this.writeRecord({ ...await this.require(artifactId), updatedAt: Date.now() })
+      const artifact = await this.require(artifactId)
+      await this.writeRecord({ ...artifact, layoutRevision: artifact.layoutRevision + 1 })
       this.changed(artifactId)
       return positionsOf(layout)
     })

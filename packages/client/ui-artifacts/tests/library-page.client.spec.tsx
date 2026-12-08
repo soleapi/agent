@@ -13,7 +13,7 @@ import { en } from '../src/client/locales.ts'
 afterEach(cleanup)
 
 function record(id: string, title: string, extra: Partial<ArtifactRecord> = {}): ArtifactRecord {
-  return { id, title, boards: 1, kinds: ['html'], head: 1, pinned: false, createdAt: 1, updatedAt: 1, ...extra } as ArtifactRecord
+  return { id, title, boards: 1, kinds: ['html'], head: 1, pinned: false, createdAt: 1, updatedAt: 1, layoutRevision: 0, ...extra } as ArtifactRecord
 }
 
 const ITEMS = [
@@ -35,7 +35,10 @@ function show(snapshot: LibrarySnapshot, overrides: Partial<LibraryPageProps> = 
   }
   const useLibrary = <T,>(select: (value: LibrarySnapshot) => T) => select(store.getSnapshot())
   const useThumbnailLoads = <T,>(select: (value: number | undefined) => T) => select(undefined)
-  const props = { t: makeTranslate(en), useLibrary, useThumbnailLoads, data, pin, remove, openSession: undefined, ...overrides }
+  const useLiveThumbnails = useThumbnailLoads
+  const props = {
+    t: makeTranslate(en), useLibrary, useThumbnailLoads, useLiveThumbnails, data, pin, remove, openSession: undefined, ...overrides,
+  }
   render(<LibraryPage {...props as Partial<LibraryPageProps> as LibraryPageProps} />)
   return { pin, remove }
 }

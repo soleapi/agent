@@ -31,7 +31,10 @@ export interface LiveProgress {
   readonly current: LiveFile | undefined
   /** Every file a creation has written so far, for its preview; empty for an edit. */
   readonly files: ReadonlyMap<string, string>
-  /** The page a creation would show by default: `index.html`, else its first HTML file. */
+  /**
+   * The page a creation's preview shows: the entry of the first html board the call names whose file it has written so
+   * far, else `index.html`, else its first HTML file.
+   */
   readonly entry: string | undefined
 }
 
@@ -184,10 +187,25 @@ function htmlEntry(paths: readonly string[]): string | undefined {
 }
 
 /**
+ * The entry of the first html board a creation names, once the call has written that file. A board whose kind has not
+ * streamed yet counts as html when its entry is an HTML file.
+ */
+function boardEntry(args: ToolArgs, files: ReadonlyMap<string, string>): string | undefined {
+  for (const item of items(args, 'boards')) {
+    const kind = field(item, 'kind')
+    const entry = field(item, 'entry')
+    if (entry === undefined || !files.has(entry)) continue
+    if (kind === 'html' || (kind === undefined && /\.html?$/iu.test(entry))) return entry
+  }
+  return undefined
+}
+
+/**
  * Read a running call's progress.
  * @param toolName - `artifact_create` or `artifact_edit`.
  * @param args - the call's arguments at their current length.
- * @returns the title, the files named so far, the file written last, and, for a creation, every file and the entry.
+ * @returns the title, the files named so far, the file written last, and, for a creation, every file and the page its
+ *   preview shows.
  */
 export function liveProgress(toolName: string, args: ToolArgs): LiveProgress {
   const title = args.text('title')
@@ -202,7 +220,7 @@ export function liveProgress(toolName: string, args: ToolArgs): LiveProgress {
       current = { path, text }
     }
     const paths = [...files.keys()]
-    return { title, paths, current, files, entry: htmlEntry(paths) }
+    return { title, paths, current, files, entry: boardEntry(args, files) ?? htmlEntry(paths) }
   }
   const paths = new Set<string>()
   let current: LiveFile | undefined

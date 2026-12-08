@@ -1,6 +1,7 @@
 /**
  * Data behind the library thumbnails: the preview of an artifact's first board, a cache that reads a snapshot again
- * only when the artifact's newest version changes, and the queue that limits how many live page miniatures load at once.
+ * only when the artifact's newest version changes, and the slots that limit how many live page miniatures are mounted
+ * and how many load at once.
  */
 import type { ArtifactBoard, ArtifactSnapshot } from '@deepseek-ai/dsh-artifacts/types'
 
@@ -130,57 +131,82 @@ export class PreviewCache {
   }
 }
 
+/** One request for a thumbnail slot. */
+export interface SlotHolder {
+  /** Called each time the holder gets a slot, possibly before `request` returns. */
+  readonly start: () => void
+  /** Called when a lowered limit takes the slot back; the holder waits for a slot again. */
+  readonly stop: () => void
+  /** The holder's current distance from the view in CSS pixels; a free slot goes to the nearest waiting holder. */
+  readonly distance: () => number
+}
+
+/** One request with its place in the pool. */
+interface SlotEntry {
+  readonly holder: SlotHolder
+}
+
 /**
- * First-come slots for loading live miniatures. At most `limit` holders run at once; later requests wait in order and
- * start as holders release their slots. A limit of 0 grants no slot, so every request waits.
+ * Bounded slots for live page miniatures, one pool for those mounted and one for those loading. At most `limit`
+ * holders hold a slot at any time, also right after the limit is lowered; a free slot goes to the waiting holder
+ * nearest the view, the earliest request among equally near ones. A limit of 0 grants no slot, so every request waits.
  */
-export class LoadSlots {
-  private running = 0
-  private readonly waiting: (() => void)[] = []
+export class ThumbnailSlots {
+  private readonly running = new Set<SlotEntry>()
+  private readonly waiting: SlotEntry[] = []
 
   /** @param limit - most holders at once. */
   constructor(private limit: number) {}
 
   /**
-   * Change the number of slots; a raised limit starts waiting requests at once, and a lowered one takes effect as
-   * running holders release their slots.
+   * Change the number of slots. A raised limit starts the nearest waiting holders at once; a lowered one takes the
+   * slots of the holders farthest from the view back at once, and they wait again.
    * @param limit - most holders at once.
    */
   setLimit(limit: number): void {
     this.limit = limit
+    while (this.running.size > limit) {
+      // Among equally far holders, the one granted last gives its slot back.
+      const taken = [...this.running].reduce((far, entry) => entry.holder.distance() >= far.holder.distance() ? entry : far)
+      this.running.delete(taken)
+      this.waiting.push(taken)
+      taken.holder.stop()
+    }
     this.pump()
   }
 
   /**
    * Ask for a slot.
-   * @param start - called once when the slot is granted, possibly before this method returns.
-   * @returns the release, which frees a granted slot or withdraws a waiting request; later calls do nothing.
+   * @param holder - called when the slot is granted and when a lowered limit takes it back, and measured for order.
+   * @returns the release, which frees a held slot or withdraws a waiting request; later calls do nothing.
    */
-  request(start: () => void): () => void {
-    let state: 'waiting' | 'running' | 'released' = 'waiting'
-    const grant = (): void => {
-      state = 'running'
-      this.running += 1
-      start()
-    }
-    this.waiting.push(grant)
+  request(holder: SlotHolder): () => void {
+    const entry: SlotEntry = { holder }
+    this.waiting.push(entry)
     this.pump()
     return () => {
-      if (state === 'running') {
-        this.running -= 1
-        this.pump()
-      } else if (state === 'waiting') {
-        this.waiting.splice(this.waiting.indexOf(grant), 1)
-      }
-      state = 'released'
+      if (this.running.delete(entry)) { this.pump(); return }
+      const index = this.waiting.indexOf(entry)
+      if (index >= 0) this.waiting.splice(index, 1)
     }
   }
 
   private pump(): void {
-    while (this.running < this.limit) {
-      const next = this.waiting.shift()
-      if (next === undefined) return
-      next()
+    while (this.running.size < this.limit && this.waiting.length > 0) {
+      const next = this.waiting.reduce((near, entry) => entry.holder.distance() < near.holder.distance() ? entry : near)
+      this.waiting.splice(this.waiting.indexOf(next), 1)
+      this.running.add(next)
+      next.holder.start()
     }
   }
+}
+
+/**
+ * Distance of a box from the window's visible area.
+ * @param box - the box's position relative to the visible area, as `getBoundingClientRect` reports it.
+ * @param view - the visible area's size.
+ * @returns 0 for a box that overlaps the visible area, otherwise the gap in CSS pixels.
+ */
+export function viewDistance(box: Pick<DOMRect, 'top' | 'right' | 'bottom' | 'left'>, view: { readonly width: number; readonly height: number }): number {
+  return Math.hypot(Math.max(0, box.left - view.width, -box.right), Math.max(0, box.top - view.height, -box.bottom))
 }

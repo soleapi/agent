@@ -2,9 +2,10 @@
 /** Preparing a board compiles the JSX it reaches and loads only the libraries its pages name. */
 import { expect, it, vi } from 'vitest'
 import type { StandaloneDocumentInput } from '../src/client/frame/document.ts'
+import { moduleSpecifiers } from '../src/client/frame/imports.ts'
 import { compileJsx } from '../src/client/frame/jsx.ts'
 import type { FrameLibraryBundle, FrameLibraryName } from '../src/client/frame/libraries.ts'
-import { moduleSpecifiers, prepareFrameSources, type SourceLoaders } from '../src/client/frame/sources.ts'
+import { prepareFrameSources, type SourceLoaders } from '../src/client/frame/sources.ts'
 
 const BUNDLES: Readonly<Record<FrameLibraryName, FrameLibraryBundle>> = {
   react: { modules: { 'dsh-frame-library/react': 'core', react: 'react', 'react/jsx-runtime': 'jsx', 'react-dom/client': 'client' }, scripts: {} },
@@ -14,8 +15,11 @@ const BUNDLES: Readonly<Record<FrameLibraryName, FrameLibraryBundle>> = {
   tailwind: { modules: {}, scripts: { tailwindcss: 'tw' } },
 }
 
-function loaders(): SourceLoaders & { compiler: ReturnType<typeof vi.fn>; library: ReturnType<typeof vi.fn> } {
+type Mocked = ReturnType<typeof vi.fn>
+
+function loaders(): SourceLoaders & { lexer: Mocked; compiler: Mocked; library: Mocked } {
   return {
+    lexer: vi.fn(async () => moduleSpecifiers),
     compiler: vi.fn(async () => compileJsx),
     library: vi.fn(async (name: FrameLibraryName) => BUNDLES[name]),
   }
@@ -25,7 +29,7 @@ function html(entry: string, files: Record<string, string> = {}): StandaloneDocu
   return { kind: 'html', entry: 'index.html', files: new Map(Object.entries({ 'index.html': entry, ...files })) }
 }
 
-it('finds static, side-effect, re-export, and dynamic imports, but not prose that mentions one', () => {
+it('finds static, side-effect, re-export, and dynamic imports, but not those inside comments, strings, or templates', () => {
   const text = [
     'import a from \'a\';import{b}from"b"',
     'import {',
@@ -34,22 +38,46 @@ it('finds static, side-effect, re-export, and dynamic imports, but not prose tha
     '  import \'d\'',
     'export * from \'./e.js\'',
     'const f = await import(\'f\')',
-    'const prose = "copied from \'wiki\'"',
-    'const g = "x"; import(\'a\')',
+    'const prose = "copied from \'wiki\'; import \'quoted\'"',
+    '// import gone from \'commented\'',
+    '/* import(\'blocked\') */',
+    'const g = `import(\'templated\')`; import(\'a\'); import(name); import.meta.url',
   ].join('\n')
-  expect(moduleSpecifiers(text)).toEqual(['a', 'b', 'c', './e.js', 'd', 'f'])
+  expect(moduleSpecifiers(text)).toEqual(['a', 'b', 'c', 'd', './e.js', 'f'])
+  expect(moduleSpecifiers('import \'x\'; const broken = `${')).toEqual([])
 })
 
-it('prepares a board that needs neither the compiler nor a library synchronously, without library code', () => {
+it('prepares a board without module scripts synchronously, without loading the lexer', () => {
   const load = loaders()
-  const input = html('<script type="module">import { x } from \'./x.js\'; import cdn from \'https://cdn.example/x.js\'</script><script src="app.js"></script><script src="https://cdn.example/react.js"></script><script type="module" src="https://cdn.example/m.js"></script><script>import(\'react\')</script>', {
-    'x.js': 'export const x = 1', 'app.js': 'go()',
-  })
+  const input = html('<script src="app.js"></script><script src="https://cdn.example/react.js"></script><script>import(\'react\')</script>', { 'app.js': 'import(\'d3\')' })
   const sources = prepareFrameSources(input, load)
-  expect(sources).not.toBeInstanceOf(Promise)
   expect(sources).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, problems: [] })
+  expect(load.lexer).not.toHaveBeenCalled()
   expect(load.compiler).not.toHaveBeenCalled()
   expect(load.library).not.toHaveBeenCalled()
+})
+
+it('reads module imports with the lexer, ignoring commented ones, and loads no library a board does not use', async () => {
+  const load = loaders()
+  const input = html('<script type="module">import { x } from \'./x.js\'; import cdn from \'https://cdn.example/x.js\'\n// import \'lodash\'</script><script type="module" src="https://cdn.example/m.js"></script>', {
+    'x.js': 'export const x = 1 /* import * as d3 from \'d3\' */; const label = "import(\'three\')"',
+  })
+  const pending = prepareFrameSources(input, load)
+  expect(pending).toBeInstanceOf(Promise)
+  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, problems: [] })
+  expect(load.lexer).toHaveBeenCalledTimes(1)
+  expect(load.compiler).not.toHaveBeenCalled()
+  expect(load.library).not.toHaveBeenCalled()
+})
+
+it('loads the library a dynamic import with a literal names', async () => {
+  const load = loaders()
+  const sources = await prepareFrameSources(html('<script type="module">document.onclick = async () => { const d3 = await import(\'d3\') }</script>'), load)
+  expect(sources.libraries.modules).toEqual({ d3: 'd3' })
+})
+
+it('prepares an svg board synchronously, since it has no html entry', () => {
+  const load = loaders()
   expect(prepareFrameSources({ kind: 'svg', entry: 'c.svg', files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]) }, load)).toEqual({
     files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]), libraries: { modules: {}, scripts: {} }, problems: [],
   })
@@ -72,6 +100,7 @@ it('compiles the JSX modules a board reaches and loads the compiler and each lib
   expect(sources.files.get('src/Unused.jsx')).toBe('this is not <JSX')
   expect(sources.libraries).toEqual({ modules: BUNDLES.react.modules, scripts: { tailwindcss: 'tw' } })
   expect(load.compiler).toHaveBeenCalledTimes(1)
+  expect(load.lexer).toHaveBeenCalledTimes(1)
   expect(load.library.mock.calls.map(([name]) => name as string).sort()).toEqual(['react', 'tailwind'])
 })
 
