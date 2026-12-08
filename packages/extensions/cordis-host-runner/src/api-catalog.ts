@@ -480,6 +480,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the stored bytes after the writes.',
       },
       {
+        signature: '@Remote boardDefaults(): Promise<ArtifactBoardDefaults>',
+        description: 'Read the size and spacing boards take when a call omits them, so the Client lays out a call\'s boards while the call is still being written as the published version will lay them out.',
+        parameters: [],
+        returns: 'the default board width and height and the gap between boards placed left to right, in CSS pixels.',
+      },
+      {
         signature: '@Remote async layout(id: string): Promise<ArtifactBoardLayout[]>',
         description: 'Read the board layout the user set on the canvas.',
         parameters: [{ name: 'id', description: 'artifact id.' }],
@@ -6905,6 +6911,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ArtifactBoard',
     declaration: 'export interface ArtifactBoard {\n    readonly id: string;\n    readonly name: string;\n    readonly kind: BoardKind;\n    readonly entry: string;\n    readonly width: number;\n    readonly height: number;\n    readonly x: number;\n    readonly y: number;\n}',
+  },
+  {
+    name: 'ArtifactBoardDefaults',
+    declaration: 'export interface ArtifactBoardDefaults {\n    readonly width: number;\n    readonly height: number;\n    readonly gap: number;\n}',
   },
   {
     name: 'ArtifactBoardLayout',

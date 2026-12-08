@@ -175,6 +175,11 @@ describe('artifacts plugin', () => {
     expect(results(adapter.requests.at(-1)).at(-1)).toBe(`${created!.id} "Login", version 1 of 1, phone.html lines 2-2 of 3:\nb\nMore lines follow; read again with offset 3.`)
   })
 
+  it('serves the board defaults the Client lays out a running call\'s boards with', async () => {
+    const { ctx } = await harness([], { defaultBoardWidth: 1024, defaultBoardHeight: 700, boardGap: 40 })
+    expect(await ctx.artifacts.boardDefaults()).toEqual({ width: 1024, height: 700, gap: 40 })
+  })
+
   it('reports conflicts, bad edits, and invalid input to the model without publishing', async () => {
     const { ctx, agent, adapter } = await harness([
       call('skill', { name: 'artifacts' }),

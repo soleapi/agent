@@ -86,6 +86,16 @@ export interface ArtifactBoardLayout {
   readonly height?: number
 }
 
+/** Size and spacing of boards whose call omits them, as the Host's Config sets them. */
+export interface ArtifactBoardDefaults {
+  /** Viewport width of a board without a width, in CSS pixels. */
+  readonly width: number
+  /** First-screen height of a board without a height, in CSS pixels. */
+  readonly height: number
+  /** Gap between boards placed left to right without coordinates, in CSS pixels. */
+  readonly gap: number
+}
+
 /**
  * Who produced a version. An Agent's version carries the number of the Session turn whose tool call published it, so
  * the Client shows consecutive versions of one turn as one change; versions stored before turns were recorded lack

@@ -24,7 +24,7 @@ import { PageAsk } from './ask.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import { ArtifactStore, BOARD_EXTENSIONS, placeBoard, type VersionInput } from './store.ts'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
   ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
 } from './types.ts'
 
@@ -361,6 +361,17 @@ export default class Artifacts extends TypertRemoteService {
         throw error
       }
     })
+  }
+
+  /**
+   * Read the size and spacing boards take when a call omits them, so the Client lays out a call's boards while the call
+   * is still being written as the published version will lay them out.
+   * @returns the default board width and height and the gap between boards placed left to right, in CSS pixels.
+   */
+  @Remote
+  boardDefaults(): Promise<ArtifactBoardDefaults> {
+    const { defaultBoardWidth: width, defaultBoardHeight: height, boardGap: gap } = this.config
+    return Promise.resolve({ width, height, gap })
   }
 
   /**

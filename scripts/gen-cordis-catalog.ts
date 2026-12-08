@@ -1187,6 +1187,7 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   SyncedConfig: 'packages/client/config/README.md',
   GalleryImage: 'local gallery listing entry is owned by packages/skill/image-generation/src/types.ts',
   ImageModel: 'image model catalog entry is owned by packages/skill/image-generation/src/types.ts',
+  ArtifactBoardDefaults: 'board size and gap defaults are owned by packages/skill/artifacts/src/types.ts',
   ArtifactBoardLayout: 'user-set board position and size are owned by packages/skill/artifacts/src/types.ts',
   ArtifactComment: 'artifact comment is owned by packages/skill/artifacts/src/types.ts',
   ArtifactCommentInput: 'new artifact comment fields are owned by packages/skill/artifacts/src/types.ts',
