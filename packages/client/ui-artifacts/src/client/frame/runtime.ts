@@ -17,8 +17,9 @@
  * and style attributes as they are parsed, inserted, or changed, including inside shadow roots, and the text pages hand
  * to `insertRule`, `replace`, `replaceSync`, `setProperty`, and `cssText`. A style element whose `type` is neither
  * empty nor `text/css`, such as Tailwind's `text/tailwindcss` source, is not applied by the browser and stays as written.
- * The rewritten lengths read custom properties the runtime defines on the root element; without a board viewport they
- * hold one native viewport unit, so the page follows its frame.
+ * The rewritten lengths read custom properties the runtime defines on the root element in a style sheet the document
+ * adopts, which `document.styleSheets` does not list; without a board viewport they hold one native viewport unit, so
+ * the page follows its frame.
  */
 
 import type { FrameViewport, rewriteViewportUnits } from './viewport.ts'
@@ -202,7 +203,26 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
     pin(visual, 'width', size => size.width)
     pin(visual, 'height', size => size.height)
   }
-  const units = win.document.createElement('style')
+  // The unit definitions live in a constructed sheet the document adopts, outside `document.styleSheets`, so the page's
+  // own sheets keep their indexes and rules. Captured before the CSSOM methods are wrapped, whose rewriting would turn
+  // `1vh` into a reference to the property being defined.
+  const page = win.document
+  const units = new win.CSSStyleSheet()
+  const replaceUnits = Reflect.get(win.CSSStyleSheet.prototype, 'replaceSync')
+  type AdoptedSheets = PropertyDescriptor & { readonly set: (this: Document, sheets: Iterable<CSSStyleSheet>) => void }
+  const adopted = Object.getOwnPropertyDescriptor(win.Document.prototype, 'adoptedStyleSheets') as AdoptedSheets
+  // A page that assigns the document's adopted sheets keeps the unit definitions among them.
+  Object.defineProperty(win.Document.prototype, 'adoptedStyleSheets', {
+    ...adopted,
+    set(this: Document, value: Iterable<CSSStyleSheet>) {
+      const sheets = this === page ? [...value] : undefined
+      adopted.set.call(this, sheets === undefined ? value : sheets.includes(units) ? sheets : [...sheets, units])
+    },
+  })
+  // A page may also remove the sheet from the adopted list in place.
+  const adoptUnits = (): void => {
+    if (!page.adoptedStyleSheets.includes(units)) page.adoptedStyleSheets = [...page.adoptedStyleSheets]
+  }
   // One unit of each axis: a hundredth of the board viewport, or the native unit, which follows the frame.
   const defineUnits = (): void => {
     const unit = (length: number): string => `${String(length / 100)}px`
@@ -212,16 +232,16 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         vw: unit(board.width), vh: unit(board.height),
         vmin: unit(Math.min(board.width, board.height)), vmax: unit(Math.max(board.width, board.height)),
       }
-    units.textContent = `:root{${Object.entries(values).map(([axis, value]) => `--dsh-${axis}:${value}`).join(';')}}`
+    Reflect.apply(replaceUnits, units, [`:root{${Object.entries(values).map(([axis, value]) => `--dsh-${axis}:${value}`).join(';')}}`])
+    adoptUnits()
   }
   defineUnits()
-  win.document.head.append(units)
   // The frame's size is read only for text that has a viewport-relative length.
   const frameSize: FrameViewport = { get width() { return frameWidth() }, get height() { return frameHeight() } }
   const fix = (css: string): string => rewrite(css, board ?? frameSize)
   const fixStyle = (element: Element): void => {
     const type = (element.getAttribute('type') ?? '').trim().toLowerCase()
-    if (element === units || (type !== '' && type !== 'text/css')) return
+    if (type !== '' && type !== 'text/css') return
     const text = element.textContent
     const fixed = fix(text)
     if (fixed !== text) element.textContent = fixed
@@ -247,8 +267,8 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         if (isElement(node)) fixTree(node)
       }
     }
-    // A page may replace the head, which removes the definitions; the rewritten lengths keep their fallback meanwhile.
-    if (!units.isConnected) win.document.documentElement.append(units)
+    // The rewritten lengths keep their fallback while the definitions are not adopted.
+    adoptUnits()
   })
   const watch = (root: Node): void => {
     styles.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] })

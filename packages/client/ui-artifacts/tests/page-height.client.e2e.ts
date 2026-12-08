@@ -145,6 +145,16 @@ it('grows a page whose script sets heights of 100vh', async () => {
   expect(frameHeight).toBe(2.5 * BASE)
 }, 30_000)
 
+it('grows a page whose script builds shadow roots and style sheets with viewport units', async () => {
+  const { state, innerHeight } = await settle('<!doctype html><style>body{margin:0}</style><div id="shadow"></div><div id="rule"></div><div class="adopted"></div>'
+    + '<script>document.getElementById("shadow").attachShadow({ mode: "open" }).innerHTML = "<style>p{margin:0;height:100vh}</style><p>Shadow</p>";'
+    // The page's own style element is its first style sheet.
+    + 'const [first] = document.styleSheets; if (first.ownerNode.textContent === "body{margin:0}") first.insertRule("#rule{height:50vh}", 1);'
+    + 'const sheet = new CSSStyleSheet(); sheet.replaceSync(".adopted{height:100vh}"); document.adoptedStyleSheets = [sheet]</script>')
+  expect(state).toEqual({ phase: 'settled', shown: 2.5 * BASE, content: 2.5 * BASE })
+  expect(innerHeight).toBe(BASE)
+}, 30_000)
+
 it('keeps a one-screen app with html, body { height: 100% } at the board height', async () => {
   const { state, frameHeight } = await settle('<!doctype html><style>html,body{height:100%;margin:0}#app{height:100%;display:grid;place-items:center}</style><div id="app">App</div>')
   expect(state).toEqual({ phase: 'settled', shown: BASE, content: BASE })

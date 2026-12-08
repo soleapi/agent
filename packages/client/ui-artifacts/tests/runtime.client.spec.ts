@@ -21,6 +21,27 @@ class FakeVisualViewport {
   get height(): number { return frame.height }
 }
 
+/** Give a window's documents mutable adopted style sheets, which jsdom lacks. */
+function adoptable(target: Window & typeof globalThis): void {
+  const adopted = new WeakMap<Document, CSSStyleSheet[]>()
+  Object.defineProperty(target.Document.prototype, 'adoptedStyleSheets', {
+    configurable: true,
+    get(this: Document): CSSStyleSheet[] {
+      const sheets = adopted.get(this) ?? []
+      adopted.set(this, sheets)
+      return sheets
+    },
+    set(this: Document, sheets: Iterable<CSSStyleSheet>) { adopted.set(this, [...sheets]) },
+  })
+}
+
+/** The unit definitions the runtime adopted, by custom property. */
+function units(): Record<string, string> {
+  const sheet = document.adoptedStyleSheets.at(-1)!
+  const { style } = sheet.cssRules[0] as CSSStyleRule
+  return Object.fromEntries(['vw', 'vh', 'vmin', 'vmax'].map(axis => [axis, style.getPropertyValue(`--dsh-${axis}`)]))
+}
+
 /** CSS text the CSSOM methods received after the runtime's rewriting, by method. */
 const cssomCalls: [string, unknown[]][] = []
 
@@ -36,6 +57,7 @@ beforeAll(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => frame.width })
   Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => frame.height })
   Object.defineProperty(window, 'visualViewport', { configurable: true, value: new FakeVisualViewport() })
+  adoptable(window)
   const record = (prototype: object, name: string): void => {
     const method = Reflect.get(prototype, name) as (...args: unknown[]) => unknown
     Reflect.set(prototype, name, function (this: unknown, ...args: unknown[]) {
@@ -310,8 +332,9 @@ it('sets the application theme the parent announces on the root element', async 
 })
 
 it('lays the page out for the board viewport however large the frame is', async () => {
-  const units = document.head.querySelector('style')!
-  expect(units.textContent).toBe(':root{--dsh-vw:12.8px;--dsh-vh:8px;--dsh-vmin:8px;--dsh-vmax:12.8px}')
+  expect(units()).toEqual({ vw: '12.8px', vh: '8px', vmin: '8px', vmax: '12.8px' })
+  // The page's own style sheets keep their indexes.
+  expect(document.styleSheets).toHaveLength(0)
   expect(document.documentElement.getAttribute('style')).toBe('min-height:calc(100 * var(--dsh-vh, 8px))')
   frame.width = 1000
   frame.height = 3000
@@ -362,7 +385,8 @@ it('rewrites shadow roots and the CSS text pages hand to the CSSOM', async () =>
   await constructed.replace('.e{height:4vh}')
   const style = document.createElement('div').style
   style.setProperty('--f', '5vh')
-  style.setProperty('opacity', 1 as unknown as string)
+  // A page's script may pass a value that is not a string, which the browser converts itself.
+  Reflect.apply(Reflect.get(style, 'setProperty') as (...args: unknown[]) => void, style, ['opacity', 1])
   style.cssText = 'height:6vh'
   Reflect.set(style, 'cssText', 7)
   const vh = (count: number): string => `calc(${String(count)} * var(--dsh-vh, 8px))`
@@ -380,12 +404,11 @@ it('rewrites shadow roots and the CSS text pages hand to the CSSOM', async () =>
 })
 
 it('follows the board viewport the parent announces, or the frame without one', async () => {
-  const units = document.head.querySelector('style')!
   const resizes = vi.fn()
   window.addEventListener('resize', resizes)
   channel.port1.postMessage({ type: 'viewport', viewport: { width: 375, height: 667 } })
   await settle()
-  expect(units.textContent).toBe(':root{--dsh-vw:3.75px;--dsh-vh:6.67px;--dsh-vmin:3.75px;--dsh-vmax:6.67px}')
+  expect(units()).toEqual({ vw: '3.75px', vh: '6.67px', vmin: '3.75px', vmax: '6.67px' })
   expect([window.innerWidth, window.innerHeight]).toEqual([375, 667])
   channel.port1.postMessage({ type: 'viewport', viewport: { width: 375, height: 667 } })
   await settle()
@@ -393,7 +416,7 @@ it('follows the board viewport the parent announces, or the frame without one', 
   channel.port1.postMessage({ type: 'viewport', viewport: null })
   await settle()
   expect(resizes).toHaveBeenCalledTimes(2)
-  expect(units.textContent).toBe(':root{--dsh-vw:1vw;--dsh-vh:1vh;--dsh-vmin:1vmin;--dsh-vmax:1vmax}')
+  expect(units()).toEqual({ vw: '1vw', vh: '1vh', vmin: '1vmin', vmax: '1vmax' })
   const { visualViewport } = window
   expect([window.innerWidth, window.innerHeight, visualViewport!.width, visualViewport!.height]).toEqual([1000, 3000, 985, 3000])
   // Without a board viewport the fallback is one unit of the frame's own size.
@@ -405,11 +428,21 @@ it('follows the board viewport the parent announces, or the frame without one', 
   window.removeEventListener('resize', resizes)
 })
 
-it('defines the unit properties again after the page removes them', async () => {
-  const units = document.head.querySelector('style')!
-  document.head.innerHTML = ''
+it('keeps the unit properties adopted when the page changes the adopted sheets', async () => {
+  const [defined] = document.adoptedStyleSheets
+  const own = new CSSStyleSheet()
+  document.adoptedStyleSheets = [own]
+  expect(document.adoptedStyleSheets).toEqual([own, defined])
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, own]
+  expect(document.adoptedStyleSheets).toEqual([own, defined, own])
+  document.adoptedStyleSheets.splice(0)
+  document.head.append(document.createElement('meta'))
   await settle()
-  expect(units.parentNode).toBe(document.documentElement)
+  expect(document.adoptedStyleSheets).toEqual([defined])
+  // Another document cannot adopt the frame document's sheet.
+  const other = document.implementation.createHTMLDocument()
+  other.adoptedStyleSheets = [own]
+  expect(other.adoptedStyleSheets).toEqual([own])
 })
 
 it('reports the frame size in a window without a visual viewport', () => {
@@ -417,9 +450,10 @@ it('reports the frame size in a window without a visual viewport', () => {
   document.body.append(frame)
   const other = frame.contentWindow as Window & typeof globalThis
   Object.defineProperty(other, 'visualViewport', { configurable: true, value: null })
+  adoptable(other)
   other.ResizeObserver = window.ResizeObserver
   other.fetch = window.fetch
   artifactFrameRuntime({ nonce: 'n', storage: {}, files: {}, entry: 'index.html', viewport: { width: 640, height: 480 } }, other, rewriteViewportUnits)
   expect([other.innerWidth, other.innerHeight, other.visualViewport]).toEqual([640, 480, null])
-  frame.remove()
+  // jsdom tears down a removed frame's document while the runtime still observes it, so the frame stays.
 })
