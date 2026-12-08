@@ -179,6 +179,7 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   await frameOf('main')
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en.download }))
+  await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(1) })
   const [name, blob] = vi.mocked(data.download).mock.calls[0]!
   expect(name).toBe('Todo-app-v2-v2.zip')
   const zip = unzipSync(new Uint8Array(await blob.arrayBuffer()))
@@ -190,6 +191,7 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
   expect(await screen.findByText('v1 · restored from v1')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.download }))
+  await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(2) })
   expect(vi.mocked(data.download).mock.calls[1]![0]).toBe('artifact-v1.zip')
   vi.mocked(data.restore).mockRejectedValueOnce(new Error('conflict'))
   fireEvent.click(screen.getByRole('button', { name: en.restore }))

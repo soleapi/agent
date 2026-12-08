@@ -17,6 +17,7 @@ import { BoardSurface, CommentList } from './Comments.tsx'
 import type { ArtifactData } from './data.ts'
 import type { FrameDiagnostic, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
+import { prepareFrameSources } from './frame/sources.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
 
@@ -202,13 +203,18 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
     }
   }
   const download = (): void => {
-    const entries: Record<string, Uint8Array> = Object.fromEntries(files.map(file => [file.path, strToU8(file.text)]))
-    for (const board of boards) {
-      if (board.kind === 'markdown') continue
-      entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ kind: board.kind, entry: board.entry, files: texts }).html)
-    }
-    const name = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-v${String(version)}.zip`
-    data.download(name, new Blob([zipSync(entries)], { type: 'application/zip' }))
+    // Standalone pages carry their compiled modules and library code, so they open without DSH or the network.
+    attempt((async () => {
+      const entries: Record<string, Uint8Array> = Object.fromEntries(files.map(file => [file.path, strToU8(file.text)]))
+      for (const board of boards) {
+        if (board.kind === 'markdown') continue
+        const input = { kind: board.kind, entry: board.entry, files: texts }
+        const { files: compiled, libraries } = await prepareFrameSources(input)
+        entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ ...input, files: compiled, libraries }).html)
+      }
+      const name = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-v${String(version)}.zip`
+      data.download(name, new Blob([zipSync(entries)], { type: 'application/zip' }))
+    })(), reason => t('downloadFailed', { reason }))
   }
   const move = latest && boards.length > 1
     ? (board: ArtifactBoard, x: number, y: number): void => {

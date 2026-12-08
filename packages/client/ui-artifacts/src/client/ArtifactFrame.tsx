@@ -1,10 +1,12 @@
 /** One html or svg board in its sandboxed, offline frame. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { FrameDiagnostic, FrameHub, FrameLink } from './frame/bridge.ts'
 import { buildFrameDocument } from './frame/document.ts'
+import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
+import { prepareFrameSources, type FrameSources, type SourceProblem } from './frame/sources.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
 
@@ -38,9 +40,56 @@ interface FrameConnection {
   timer?: ReturnType<typeof setTimeout> | undefined
 }
 
+/** Sources of a board whose library or compiler chunk failed to load: the files as written, without libraries. */
+interface FailedSources {
+  readonly failed: string
+}
+
+/**
+ * Describe a problem found while preparing a board's files.
+ * @param problem - the problem.
+ * @param t - artifact copy.
+ * @returns the diagnostic the view shows and reports.
+ */
+function sourceDiagnostic(problem: SourceProblem, t: TranslateNS<typeof NS>): FrameDiagnostic {
+  switch (problem.kind) {
+    case 'syntax':
+      return { level: 'error', source: problem.path, message: t('compileError', { path: problem.path, line: problem.line, column: problem.column, message: problem.message }) }
+    case 'unsupported':
+      return { level: 'error', source: problem.path, message: t('unsupportedImport', { specifier: problem.specifier, path: problem.path, supported: SUPPORTED_IMPORTS.join(', ') }) }
+  }
+}
+
 function isHello(data: unknown, nonce: string): boolean {
   return typeof data === 'object' && data !== null && 'type' in data && data.type === 'dsh-artifact-hello'
     && 'nonce' in data && data.nonce === nonce
+}
+
+/**
+ * Prepare the board's files, which loads the JSX compiler and the libraries the board uses, then show the board's
+ * frame. A board that needs neither renders its frame at once; a chunk that fails to load leaves the files as written
+ * and reports the failure.
+ * @param props - board, version files, the frame hub, and callbacks.
+ * @returns a loading notice, the frame, or the navigation notice.
+ */
+export function ArtifactFrame(props: ArtifactFrameProps) {
+  const { board, files, t } = props
+  const prepared = useMemo(() => prepareFrameSources({ kind: board.kind, entry: board.entry, files }), [board.kind, board.entry, files])
+  const [settled, setSettled] = useState<{ readonly from: Promise<FrameSources>; readonly sources: FrameSources | FailedSources }>()
+  useEffect(() => {
+    if (!(prepared instanceof Promise)) return
+    let current = true
+    prepared.then(
+      (sources) => { if (current) setSettled({ from: prepared, sources }) },
+      (error: unknown) => {
+        if (current) setSettled({ from: prepared, sources: { failed: error instanceof Error ? error.message : String(error) } })
+      },
+    )
+    return () => { current = false }
+  }, [prepared])
+  const sources = prepared instanceof Promise ? settled?.from === prepared ? settled.sources : undefined : prepared
+  if (sources === undefined) return <div className={css.status} role="status">{t('loading')}</div>
+  return <PreparedFrame {...props} sources={sources} />
 }
 
 /**
@@ -48,18 +97,19 @@ function isHello(data: unknown, nonce: string): boolean {
  * channel when the document asks for it with its nonce. A document the frame navigated to cannot know the nonce, so it
  * never gets the channel; a second load, or a first load without that request, means the page navigated itself,
  * possibly to send data out, so the frame is removed and a notice replaces it until the artifact is reloaded.
- * @param props - board, version files, the frame hub, and callbacks.
- * @returns the frame or the navigation notice.
  */
-export function ArtifactFrame(props: ArtifactFrameProps) {
-  const { artifact, board, files, hub, onDiagnostics, onOpenLink, onAsk, onLink, inert, t } = props
+function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSources | FailedSources }) {
+  const { artifact, board, files, hub, onDiagnostics, onOpenLink, onAsk, onLink, inert, t, sources } = props
   const [navigated, setNavigated] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
   const built = useMemo(() => {
     const nonce = randomUUID()
-    const document = buildFrameDocument({ kind: board.kind, entry: board.entry, files, storage: hub.storage(artifact), nonce })
+    const ready = 'failed' in sources ? { files, libraries: undefined } : sources
+    const document = buildFrameDocument({
+      kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, storage: hub.storage(artifact), nonce,
+    })
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }
-  }, [artifact, board.kind, board.entry, files, hub])
+  }, [artifact, board.kind, board.entry, files, hub, sources])
   // Handlers change identity with their owner's renders; the channel reads the newest through this ref.
   const latest = useRef({ onDiagnostics, onOpenLink, onAsk, onLink })
   latest.current = { onDiagnostics, onOpenLink, onAsk, onLink }
@@ -95,10 +145,13 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     }
   }, [artifact, board.id, built, hub])
   useEffect(() => {
+    const found = 'failed' in sources
+      ? [{ level: 'error' as const, message: t('librariesFailed', { reason: sources.failed }) }]
+      : sources.problems.map(problem => sourceDiagnostic(problem, t))
     const missing = built.missing.length === 0 ? [] : [{ level: 'warning' as const, message: t('missingFiles', { paths: built.missing.join(', ') }) }]
-    connection.current.problems = missing
-    latest.current.onDiagnostics(board.id, missing)
-  }, [board.id, built, t])
+    connection.current.problems = [...found, ...missing]
+    latest.current.onDiagnostics(board.id, connection.current.problems)
+  }, [board.id, built, sources, t])
 
   if (navigated) return <div className={css.frameStopped} role="alert">{t('navigated')}</div>
   const stop = (current: FrameConnection): void => {

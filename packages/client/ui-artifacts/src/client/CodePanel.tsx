@@ -29,7 +29,8 @@ type Compare =
   | { readonly state: 'failed'; readonly version: number }
 
 const LANGUAGES: Readonly<Record<string, string>> = {
-  html: 'html', htm: 'html', css: 'css', js: 'javascript', mjs: 'javascript', json: 'json', svg: 'xml', md: 'markdown', txt: 'text',
+  html: 'html', htm: 'html', css: 'css', js: 'javascript', mjs: 'javascript', jsx: 'jsx', tsx: 'tsx', json: 'json', svg: 'xml', md: 'markdown',
+  txt: 'text',
 }
 
 /**
