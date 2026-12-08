@@ -28,7 +28,7 @@ import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
 import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
-import { authorLabel, CommentButton, MoreMenu, problemSummary, VersionMenu } from './Toolbar.tsx'
+import { authorLabel, CommentButton, HistoryMenu, MoreMenu, problemSummary, timeAgo } from './Toolbar.tsx'
 import { ViewStatus } from './ViewStatus.tsx'
 import { ZoomHold } from './zoom-motion.ts'
 import css from './ArtifactView.module.css'
@@ -88,8 +88,9 @@ interface PendingAsk {
  * Load the selected version (the newest unless the user picked another), its files, comments, and page storage, then
  * show the boards on a canvas, where html and markdown boards grow to their page's height up to `pageHeightLimit`
  * (see {@link followPage}), or one board filling the panel; the choice is kept per artifact in `data.boardViews`. The
- * one-row header switches between preview and code, picks a version from a menu that also restores an older one,
- * opens the comment list, and holds reloading the frames, downloading the version, and popping the view out in an
+ * one-row header switches between preview and code, picks a change from the history menu (see {@link HistoryMenu}),
+ * which also restores an older one, opens the comment list, and holds reloading the frames, downloading the shown
+ * version (see {@link downloadName}), and popping the view out in an
  * overflow menu. A floating tools bar picks the Move, Hand, or Comment tool, switches the board view, and zooms the
  * canvas. Canvas shortcuts (see {@link canvasShortcut}) work while focus is anywhere in the view, including a board's
  * page, which forwards them, and while the pointer is over the boards with focus outside any editable element; never
@@ -421,7 +422,7 @@ export function ArtifactView(
 
   if (loaded.state !== 'ready') return <ViewStatus state={loaded.state} t={t} />
   const { snapshot, files, texts, generation } = loaded
-  const { version, author, title } = snapshot.version
+  const { version, author, title, createdAt } = snapshot.version
   const latest = version === head
   const open = comments.filter(comment => !comment.resolved)
 
@@ -465,8 +466,7 @@ export function ArtifactView(
         const { files: compiled, libraries, fonts } = await prepareFrameSources(input)
         entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ ...input, files: compiled, libraries, fonts }).html)
       }
-      const name = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-v${String(version)}.zip`
-      data.download(name, new Blob([zipSync(entries)], { type: 'application/zip' }))
+      data.download(downloadName(title, createdAt), new Blob([zipSync(entries)], { type: 'application/zip' }))
     })(), reason => t('downloadFailed', { reason }))
   }
   const arrange = latest
@@ -565,7 +565,7 @@ export function ArtifactView(
           { value: 'preview', label: <span className={css.tabLabel}>{t('preview')}</span>, id: `${id}-preview`, panelId: `${id}-body` },
           { value: 'code', label: <span className={css.tabLabel}>{t('code')}</span>, id: `${id}-code`, panelId: `${id}-body` },
         ]} />
-        <VersionMenu history={history} version={version} head={head} disabled={editing} onPick={setPicked} onRestore={restore} t={t} />
+        <HistoryMenu history={history} version={version} head={head} disabled={editing} onPick={setPicked} onRestore={restore} t={t} />
         <div className={css.toolbarEnd}>
           <CommentButton active={commentMode} open={open.length} onToggle={toggleComments} t={t} />
           <MoreMenu onReload={() => { setReloads(count => count + 1) }} onDownload={download} onPopOut={popOut} t={t} />
@@ -573,7 +573,7 @@ export function ArtifactView(
       </header>
       {restore !== undefined && (
         <div className={css.linkAsk} role="status">
-          <span className={css.linkText}>{t('olderVersion', { version })}</span>
+          <span className={css.linkText}>{t('olderVersion')}</span>
           <Button size="sm" variant="outline" onClick={restore}>{t('restore')}</Button>
           <Button size="sm" variant="ghost" onClick={() => { setPicked(undefined) }}>{t('showLatest')}</Button>
         </div>
@@ -673,7 +673,7 @@ export function ArtifactView(
           </button>
           {fix !== undefined && !showProblems && <Button size="sm" variant="ghost" className={css.footerAction} onClick={fix}>{t('fixWithAgent')}</Button>}
         </div>
-        <span className={css.meta}>{t('versionShort', { version })} · {authorLabel(author, t)}</span>
+        <span className={css.meta}>{t('savedAt', { time: timeAgo(createdAt, Date.now(), t) })} · {authorLabel(author, t)}</span>
       </footer>
       <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
       {showProblems && all.length > 0 && (
@@ -697,6 +697,20 @@ export function ArtifactView(
  */
 function pickKey({ key, code, shiftKey, ctrlKey, metaKey, altKey }: KeyInput): KeyInput {
   return { key, code, shiftKey, ctrlKey, metaKey, altKey }
+}
+
+/**
+ * Name of a version's download: the title with every run of characters other than letters and digits replaced by one
+ * `-`, then the date and time the version was made, in local time.
+ * @param title - the version's title.
+ * @param createdAt - when the version was made, in epoch milliseconds.
+ * @returns a name such as `Todo-app-2026-12-08-1430.zip`; `artifact` stands in for a title without letters or digits.
+ */
+export function downloadName(title: string, createdAt: number): string {
+  const at = new Date(createdAt)
+  const two = (value: number): string => String(value).padStart(2, '0')
+  const stamp = `${String(at.getFullYear())}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}`
+  return `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-${stamp}.zip`
 }
 
 /**

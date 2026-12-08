@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-/** The artifact tool card follows the call from live progress to a published version or a failure. */
+/**
+ * The artifact tool card follows the call from live progress to a published artifact or a failure, says what happened
+ * without a version number, and shows one card per artifact per turn.
+ */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolResultNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ArtifactToolCard, cardMeta, type ArtifactToolCardProps } from '../src/client/ArtifactToolCard.tsx'
+import { TurnCards } from '../src/client/turn-cards.ts'
 import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
 import { themeSource } from './view-fixture.client.ts'
@@ -27,17 +31,24 @@ afterEach(() => {
 interface Stage {
   readonly phase: ArtifactToolCardProps['phase']
   readonly toolName?: string
-  readonly block?: { readonly args: PartialArguments } | Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta'>>
+  readonly block?: { readonly args: PartialArguments } | Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta' | 'seq'>>
+  readonly callId?: string
 }
 
-function cardProps(stage: Stage, open: (id: string) => void): ArtifactToolCardProps {
-  return { t: makeTranslate(en), open, useTheme: themeSource('light'), toolName: 'artifact_create', block: { args: PartialArguments.EMPTY }, ...stage } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
+function cardProps(stage: Stage, open: (id: string) => void, turnCards = new TurnCards()): ArtifactToolCardProps {
+  return {
+    t: makeTranslate(en), open, turnCards, useTheme: themeSource('light'), toolName: 'artifact_create', callId: 'call-1', ...stage,
+    block: { seq: 1, ...stage.block ?? { args: PartialArguments.EMPTY } },
+  } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
 }
 
 function show(stage: Stage, open = vi.fn()) {
   render(<ArtifactToolCard {...cardProps(stage, open)} />)
   return open
 }
+
+/** Text of every card row, in document order. */
+const rows = (): (string | null)[] => screen.queryAllByRole('button').map(button => button.textContent)
 
 /** Mount a preparing card and return a function that streams more argument text into it, as the chat republishes. */
 function stream(toolName: string, first: string, open = vi.fn()) {
@@ -71,6 +82,9 @@ it('reads recorded presentation metadata and rejects other forms', () => {
   expect(cardMeta({ ...META, note: '', changedFiles: -1 })).toEqual(cardMeta(META))
   expect(cardMeta({ ...META, note: 1, changedFiles: '3' })).toEqual(cardMeta(META))
   expect(cardMeta({ ...META, changedFiles: 1.5 })).toEqual(cardMeta(META))
+  expect(cardMeta({ ...META, turn: 4, addedBoards: ['b', 2] })).toEqual({ ...cardMeta(META), turn: 4, addedBoards: ['b'] })
+  expect(cardMeta({ ...META, turn: 0, addedBoards: [] })).toEqual(cardMeta(META))
+  expect(cardMeta({ ...META, turn: '4', addedBoards: 'b' })).toEqual(cardMeta(META))
   expect(cardMeta(null)).toBeUndefined()
   expect(cardMeta({ ...META, version: '2' })).toBeUndefined()
   expect(cardMeta({ ...META, boards: [null] })).toBeUndefined()
@@ -230,31 +244,81 @@ describe('while a call runs', () => {
 })
 
 describe('once a call settles', () => {
-  it('opens a published artifact beside the conversation', () => {
+  it('opens a published artifact beside the conversation and says it was created, without a version number', () => {
     const open = show({ phase: 'result', block: { isError: false, content: [], meta: META } })
-    expect(screen.getByText('Version 2')).toBeTruthy()
+    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
     fireEvent.click(screen.getByRole('button'))
     expect(open).toHaveBeenCalledWith('art_k1_0123abcd')
     cleanup()
     show({ phase: 'result', block: { isError: false, content: [], meta: { ...META, boards: [...META.boards, { id: 'b', name: 'B', kind: 'svg' }] } } })
-    expect(screen.getByText('Version 2, 2 boards')).toBeTruthy()
+    expect(screen.getByText('Created · 2 boards')).toBeTruthy()
   })
 
-  it('shows an edit\'s version, note, and changed file count, and still shows older edit results', () => {
+  it('shows no version number on a finished card', () => {
+    const meta = { ...META, version: 7, note: 'Darker header', changedFiles: 2, turn: 4 }
+    for (const toolName of ['artifact_create', 'artifact_edit']) {
+      show({ phase: 'result', toolName, block: { isError: false, content: [], meta } })
+      const labels = [...document.querySelectorAll('[aria-label], [title]')].map(element => element.getAttribute('aria-label') ?? element.getAttribute('title'))
+      for (const text of [document.body.textContent, ...labels]) expect(text).not.toMatch(/\bv\d+\b|\bversion\s*\d/iu)
+      expect(document.body.textContent).toContain('Todo')
+      cleanup()
+    }
+  })
+
+  it('says what an edit did, and still shows older edit results', () => {
     const edit = (meta: object) => { show({ phase: 'result', toolName: 'artifact_edit', block: { isError: false, content: [], meta } }) }
     edit({ ...META, version: 3, note: 'Darker header', changedFiles: 2 })
-    expect(screen.getByText('v3, 2 files changed')).toBeTruthy()
-    expect(screen.getByText('Darker header')).toBeTruthy()
-    cleanup()
-    edit({ ...META, version: 3, changedFiles: 1 })
-    expect(screen.getByText('v3, 1 file changed')).toBeTruthy()
+    expect(rows()).toEqual([`TodoUpdated · Darker header${en.open}`])
     cleanup()
     edit({ ...META, version: 3, changedFiles: 0 })
-    expect(screen.getByText('v3')).toBeTruthy()
+    expect(screen.getByText(en.cardUpdated)).toBeTruthy()
+    cleanup()
+    edit({ ...META, version: 3, note: 'Phone', boards: [...META.boards, { id: 'phone', name: 'Phone', kind: 'html' }], addedBoards: ['phone'] })
+    expect(screen.getByText('Added board Phone')).toBeTruthy()
+    cleanup()
+    const boards = [...META.boards, { id: 'phone', name: 'Phone', kind: 'html' }, { id: 'tablet', name: 'Tablet', kind: 'html' }]
+    edit({ ...META, version: 3, boards, addedBoards: ['phone', 'tablet', 'gone'] })
+    expect(screen.getByText('Added boards Phone, Tablet')).toBeTruthy()
     cleanup()
     edit(META)
-    expect(screen.getByText('Version 2')).toBeTruthy()
+    expect(screen.getByText(en.cardUpdated)).toBeTruthy()
     expect(screen.getByText('Todo')).toBeTruthy()
+  })
+
+  it('shows one card per artifact per turn, at the turn\'s first call, as the newest call left the artifact', () => {
+    const cards = new TurnCards()
+    const result = (callId: string, seq: number, toolName: string, meta: object): ArtifactToolCardProps =>
+      cardProps({ phase: 'result', toolName, callId, block: { isError: false, content: [], seq, meta } }, vi.fn(), cards)
+    const other = { ...META, id: 'art_k1_99999999', title: 'Chart', turn: 2 }
+    const view = render(
+      <>
+        <ArtifactToolCard {...result('c1', 10, 'artifact_create', { ...META, turn: 2, note: 'First part' })} />
+        <ArtifactToolCard {...result('c2', 12, 'artifact_create', other)} />
+        <ArtifactToolCard {...result('c3', 14, 'artifact_edit', { ...META, version: 3, title: 'Tasks', turn: 2, note: 'Second part' })} />
+      </>,
+    )
+    // The second artifact of the turn keeps its own card; the edit of the first one updates the first card in place.
+    expect(rows()).toEqual([`Tasks${en.cardCreated}${en.open}`, `Chart${en.cardCreated}${en.open}`])
+    view.rerender(
+      <>
+        <ArtifactToolCard {...result('c1', 10, 'artifact_create', { ...META, turn: 2, note: 'First part' })} />
+        <ArtifactToolCard {...result('c2', 12, 'artifact_create', other)} />
+        <ArtifactToolCard {...result('c3', 14, 'artifact_edit', { ...META, version: 3, title: 'Tasks', turn: 2, note: 'Second part' })} />
+        <ArtifactToolCard {...result('c4', 20, 'artifact_edit', { ...META, version: 4, title: 'Tasks', turn: 3, note: 'Next turn' })} />
+        <ArtifactToolCard {...result('c5', 22, 'artifact_edit', { ...META, version: 5, title: 'Tasks', turn: 3, note: 'Last part' })} />
+      </>,
+    )
+    // A later turn's edits are a new card of their own, saying what that turn changed.
+    expect(rows()).toEqual([`Tasks${en.cardCreated}${en.open}`, `Chart${en.cardCreated}${en.open}`, `TasksUpdated · Last part${en.open}`])
+    cleanup()
+    // Results recorded before turns were each keep their own card.
+    render(
+      <>
+        <ArtifactToolCard {...result('c1', 10, 'artifact_edit', { ...META, note: 'One' })} />
+        <ArtifactToolCard {...result('c2', 11, 'artifact_edit', { ...META, version: 3, note: 'Two' })} />
+      </>,
+    )
+    expect(rows()).toEqual([`TodoUpdated · One${en.open}`, `TodoUpdated · Two${en.open}`])
   })
 
   it('shows why a call was not published', () => {

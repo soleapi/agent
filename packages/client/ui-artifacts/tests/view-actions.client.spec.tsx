@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ArtifactBoardLayout, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
-import { ArtifactView } from '../src/client/ArtifactView.tsx'
+import { ArtifactView, downloadName } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, chooseMore, fakeData, hello, ID, LIMIT, pickVersion, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, footer, hello, ID, LIMIT, pickVersion, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -57,7 +57,7 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   let list = screen.getByRole('complementary', { name: en.commentsTitle })
   expect(list.querySelector('[data-focused]')!.textContent).toContain('text c_00000000')
   expect(within(list).getByText('body > p')).toBeTruthy()
-  expect(within(list).getByText('gone · v1')).toBeTruthy()
+  expect(within(list).getByText(/^gone · \d+ y ago$/u)).toBeTruthy()
   expect(within(list).getByText('p · snip')).toBeTruthy()
   fireEvent.click(within(list).getByRole('button', { name: 'Resolved (1)' }))
   expect(within(list).getByText('text c_00000002')).toBeTruthy()
@@ -210,7 +210,7 @@ it('asks again for a newer version and drops requests of frames that reload', as
   fireEvent.click(screen.getByRole('button', { name: en.askAlways }))
   expect(await allowed).toBe('answer: first')
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
-  expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
+  expect(await screen.findByText(footer(2, en.byAgent))).toBeTruthy()
   await loadedFrame()
   let dropped!: Promise<string>
   act(() => { dropped = handlers.at(-1)!.onAsk('second') })
@@ -224,7 +224,7 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const versions = {
     1: snapshot(1, boards, { ...page, 'a.md': 'doc' }, 'restore', '!!!'),
-    2: snapshot(2, boards, { ...page, 'a.md': 'doc 2' }, 'agent', 'Todo app: v2'),
+    2: snapshot(2, boards, { ...page, 'a.md': 'doc 2' }, 'agent', 'Todo app: draft'),
   }
   const { data } = fakeData(versions)
   const popOut = vi.fn()
@@ -234,7 +234,8 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   chooseMore(en.download)
   await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(1) })
   const [name, blob] = vi.mocked(data.download).mock.calls[0]!
-  expect(name).toBe('Todo-app-v2-v2.zip')
+  expect(name).toBe(downloadName('Todo app: draft', versions[2].version.createdAt))
+  expect(name).toMatch(/^Todo-app-draft-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/u)
   const zip = unzipSync(new Uint8Array(await blob.arrayBuffer()))
   expect(Object.keys(zip).sort()).toEqual(['a.md', 'index.html', 'standalone/main.html'])
   expect(strFromU8(zip['standalone/main.html']!)).toContain('<h1>Todo</h1>')
@@ -242,19 +243,20 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   expect(popOut).toHaveBeenCalled()
 
   pickVersion(1)
-  expect(await screen.findByText('v1 · restored from v1')).toBeTruthy()
+  expect(await screen.findByText(footer(1, en.byRestore))).toBeTruthy()
   chooseMore(en.download)
   await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(2) })
-  expect(vi.mocked(data.download).mock.calls[1]![0]).toBe('artifact-v1.zip')
+  expect(vi.mocked(data.download).mock.calls[1]![0]).toBe(downloadName('!!!', versions[1].version.createdAt))
+  expect(vi.mocked(data.download).mock.calls[1]![0]).toMatch(/^artifact-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/u)
   vi.mocked(data.restore).mockRejectedValueOnce(new Error('conflict'))
   fireEvent.click(screen.getByRole('button', { name: en.restore }))
   expect(await screen.findByText('Not saved: conflict')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Version 1' }))
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent?.slice(0, 2))).toEqual(['v2', 'v1', en.restore.slice(0, 2)])
+  fireEvent.click(screen.getByRole('button', { name: en.history }))
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent?.split('by ')[0])).toEqual(['Rename' + en.latest, en.changeRestore + 'restored ', en.restore])
   fireEvent.click(screen.getByRole('menuitem', { name: en.restore }))
   await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
   expect(data.restore).toHaveBeenLastCalledWith(ID, 1, 2)
-  expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
+  expect(await screen.findByText(footer(2, en.byAgent))).toBeTruthy()
   view.unmount()
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={undefined} data={data} t={t} />)
   await frameOf('main')
@@ -428,7 +430,7 @@ it('hands errors of the newest version to the agent after sending the waiting re
   expect(fixButtons()).toEqual([])
   pickVersion(1)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} discuss={discuss} t={t} />)
-  await waitFor(() => { expect(screen.getByText('v1 · by the agent')).toBeTruthy() })
+  await waitFor(() => { expect(screen.getByText(footer(1, en.byAgent))).toBeTruthy() })
   // The frame of version 1 gets a channel of its own; the problems it reports belong to version 1.
   const reported = handlers.length
   act(() => { hello(screen.getByTitle('MAIN')) })
@@ -482,7 +484,10 @@ it('edits a file of the newest version and compares it with another version', as
   fireEvent.click(screen.getByRole('button', { name: en.cancel }))
 
   const compare = screen.getByRole('combobox', { name: en.compareLabel })
-  expect([...compare.querySelectorAll('option')].map(option => option.textContent)).toEqual([en.compareOff, 'Compare with version 1', 'Compare with version 3', 'Compare with version 4'])
+  // Every fixture summary was made at epoch millisecond 1, long ago.
+  expect([...compare.querySelectorAll('option')].map(option => option.textContent?.replace(/\d+ y ago$/u, 'long ago'))).toEqual([
+    en.compareOff, `Compare with ${en.changeByAgent} · long ago`, `Compare with ${en.changeByAgent} · long ago`, `Compare with ${en.changeByAgent} · long ago`,
+  ])
   fireEvent.change(compare, { target: { value: '1' } })
   expect(screen.getByRole('status').textContent).toBe(en.loading)
   expect((await screen.findAllByText('gone.css')).length).toBeGreaterThan(0)
@@ -500,7 +505,7 @@ it('edits a file of the newest version and compares it with another version', as
   expect(screen.getByRole('button', { name: en.edit })).toBeTruthy()
 
   pickVersion(1)
-  expect(await screen.findByText('v1 · by the agent')).toBeTruthy()
+  expect(await screen.findByText(footer(1, en.byAgent))).toBeTruthy()
   expect(screen.queryByRole('button', { name: en.edit })).toBeNull()
 })
 
@@ -515,15 +520,15 @@ it('keeps an open file edit on its version when the agent publishes, then follow
   fireEvent.click(screen.getByRole('tab', { name: en.code }))
   fireEvent.click(screen.getByRole('button', { name: en.edit }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Contents of index.html' }), { target: { value: 'draft' } })
-  expect(screen.getByRole('button', { name: 'Version 1 (latest)' })).toHaveProperty('disabled', true)
+  expect(screen.getByRole('button', { name: en.history })).toHaveProperty('disabled', true)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   await waitFor(() => { expect(screen.queryByRole('button', { name: en.save })).toBeNull() })
   expect(screen.getByRole('textbox', { name: 'Contents of index.html' })).toHaveProperty('value', 'draft')
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en.cancel }))
-  expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
+  expect(await screen.findByText(footer(2, en.byAgent))).toBeTruthy()
   pickVersion(1)
-  expect(await screen.findByText('v1 · by the agent')).toBeTruthy()
+  expect(await screen.findByText(footer(1, en.byAgent))).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.restore }))
   expect(data.restore).toHaveBeenCalled()
 })

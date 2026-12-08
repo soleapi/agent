@@ -67,14 +67,14 @@
   gap: 6px;
 }
 
-.versionLine,
+.versionNotes {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .versionMeta {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.versionLine {
-  color: var(--dsw-alias-label-secondary);
 }
 
 .versionMeta {

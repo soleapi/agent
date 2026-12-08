@@ -114,7 +114,7 @@ export interface LibraryCardProps extends PropsLocale<typeof NS> {
 
 /**
  * Render one artifact as a card: its thumbnail, then a button that opens it, carrying a pin icon when pinned, the
- * title, the version, the board count when above one, how long ago it changed with the full time in a tooltip, and,
+ * title, the board count when above one, how long ago it changed with the full time in a tooltip, and,
  * when asked, its workspace folder's name with the full path in a tooltip. The action menu's button beside it shows
  * while the pointer is over the card or focus is inside it, and on devices without hover.
  * @param props - the artifact, the time, display choices, the thumbnail's shared state, actions, and copy.
@@ -135,9 +135,7 @@ export function LibraryCard(props: LibraryCardProps) {
             <span className={css.titleText}>{artifact.title}</span>
           </span>
           <span className={css.detail}>
-            {t('versionShort', { version: artifact.head })}
-            {artifact.boards > 1 ? ` · ${t('boards', { count: artifact.boards })}` : ''}
-            {' · '}
+            {artifact.boards > 1 ? `${t('boards', { count: artifact.boards })} · ` : ''}
             <Tooltip label={dateFormat.format(artifact.updatedAt)} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal>
               <span className={css.hint}>{relativeLabel(artifact.updatedAt, now, locale)}</span>
             </Tooltip>

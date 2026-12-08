@@ -4,6 +4,7 @@ import type { ArtifactBoard, ArtifactComment } from '@deepseek-ai/dsh-artifacts/
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NS } from './locales.ts'
+import { timeAgo } from './Toolbar.tsx'
 import css from './ArtifactView.module.css'
 
 /**
@@ -78,12 +79,13 @@ export function CommentList({ comments, boards, focused, onResolve, onSend, t }:
   const open = comments.filter(comment => !comment.resolved)
   const resolved = comments.filter(comment => comment.resolved)
   const name = (id: string): string => boards.find(board => board.id === id)?.name ?? id
+  const now = Date.now()
   const item = (comment: ArtifactComment, number: number | undefined) => (
     <li key={comment.id} className={css.comment}
       data-focused={comment.id === focused || undefined} data-resolved={comment.resolved || undefined}>
       <div className={css.commentHead}>
         {number !== undefined && <span className={css.commentNumber}>{number}</span>}
-        <span>{name(comment.board)} · {t('versionShort', { version: comment.version })}</span>
+        <span>{name(comment.board)} · {timeAgo(comment.createdAt, now, t)}</span>
         <Button size="sm" variant="ghost" onClick={() => { onResolve(comment, !comment.resolved) }}>
           {comment.resolved ? t('reopen') : t('resolve')}
         </Button>

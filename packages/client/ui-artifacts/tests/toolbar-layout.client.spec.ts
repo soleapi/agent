@@ -33,12 +33,12 @@ it('fits the header in a 360-pixel panel with shrunk mode tabs and in a 560-pixe
   const toolbar = rule('toolbar')
   const [, horizontal] = (toolbar.get('padding') ?? '').split(' ')
   const end = 2 * px(rule('iconButton').get('width')) + px(rule('toolbarEnd').get('gap'))
-  // The widest version button, measured in 12px text: "v999" (26), the Russian "Latest" tag with its padding (68), the
-  // 12px chevron, the gaps between them, and the button's padding.
+  // The widest History button: the 14px clock, the French "Historique" measured in 12px text (62), the gap between
+  // them, and the button's padding.
   const button = rule('versionButton')
   const [, right = '', , left = ''] = (button.get('padding') ?? '').split(' ')
-  const version = 26 + 68 + 12 + 2 * px(button.get('gap')) + px(right) + px(left)
-  const fixed = 2 * px(horizontal) + 2 * px(toolbar.get('gap')) + version + end
+  const history = 14 + 62 + px(button.get('gap')) + px(right) + px(left)
+  const fixed = 2 * px(horizontal) + 2 * px(toolbar.get('gap')) + history + end
   const [, , full] = (rule('modes').get('flex') ?? '').split(' ')
   expect(fixed + px(rule('modes').get('min-width'))).toBeLessThanOrEqual(360)
   expect(fixed + px(full)).toBeLessThanOrEqual(560)

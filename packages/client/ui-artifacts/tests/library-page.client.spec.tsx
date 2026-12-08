@@ -69,7 +69,7 @@ it('shows loading, empty, and disconnected states', () => {
 it('filters by title search, kind, and workspace', () => {
   show({ artifacts: ITEMS, connected: true })
   expect(titles()).toEqual([expect.stringContaining('Notes'), expect.stringContaining('Sales chart'), expect.stringContaining('Todo app')])
-  expect(screen.getByText('v4 · 3 boards', { exact: false })).toBeTruthy()
+  expect(screen.getByText('3 boards ·', { exact: false })).toBeTruthy()
   fireEvent.change(screen.getByRole('searchbox', { name: en.search }), { target: { value: 'tdo' } })
   expect(titles()).toEqual([expect.stringContaining('Todo app')])
   fireEvent.change(screen.getByRole('searchbox', { name: en.search }), { target: { value: 'zzz' } })
@@ -164,12 +164,12 @@ it('says how long ago each artifact changed, with the full time in a tooltip, an
     record('art_c_00000003', 'Old', { updatedAt: now - 3 * 86_400_000 }),
   ], connected: true })
   const detail = (title: string) => screen.getByText(title).closest('button')!.textContent
-  expect(detail('Fresh')).toContain('v1 · now')
-  expect(detail('Minutes')).toContain('v1 · 3 minutes ago')
-  expect(detail('Old')).toContain('v1 · 3 days ago')
+  expect(detail('Fresh')).toContain('now')
+  expect(detail('Minutes')).toContain('3 minutes ago')
+  expect(detail('Old')).toContain('3 days ago')
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-  expect(detail('Fresh')).toContain('v1 · 1 minute ago')
-  expect(detail('Minutes')).toContain('v1 · 4 minutes ago')
+  expect(detail('Fresh')).toContain('1 minute ago')
+  expect(detail('Minutes')).toContain('4 minutes ago')
   const time = screen.getByText('3 days ago')
   fireEvent.keyDown(window, { key: 'Tab' })
   fireEvent.focusIn(time)

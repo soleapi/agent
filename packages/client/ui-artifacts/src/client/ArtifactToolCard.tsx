@@ -8,12 +8,15 @@ import { buildPreviewDocument } from './frame/document.ts'
 import { fontsOfFiles, loadFrameFonts, type FrameFontName, type FrameFontStyles } from './frame/fonts.ts'
 import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
 import type { NS } from './locales.ts'
+import { turnChange, type TurnCall, type TurnCards, type TurnGroup } from './turn-cards.ts'
 import css from './ArtifactToolCard.module.css'
 
 /** Panel access of the card. */
 export interface ArtifactToolCardInjected {
   /** Show one artifact in the right sidebar of the card's session. */
   readonly open: (id: string) => void
+  /** Published calls of the card's Session, which the cards of one turn share to show one card per artifact. */
+  readonly turnCards: TurnCards
 }
 
 /** Registration shares of the card. */
@@ -29,6 +32,10 @@ export interface CardMeta {
   readonly note?: string
   /** Files an edit changed; absent on a creation and on results recorded before the count was. */
   readonly changedFiles?: number
+  /** Session turn of the call; absent on results recorded before turns were, and on calls outside a turn. */
+  readonly turn?: number
+  /** Ids of the boards an edit added; absent when it added none and on results recorded before they were. */
+  readonly addedBoards?: readonly string[]
 }
 
 /** Shortest time between two updates of the running card's progress, in milliseconds. */
@@ -57,11 +64,38 @@ export function cardMeta(meta: unknown): CardMeta | undefined {
   }
   const note = 'note' in meta && typeof meta.note === 'string' && meta.note !== '' ? meta.note : undefined
   const changed = 'changedFiles' in meta ? meta.changedFiles : undefined
+  const turn = 'turn' in meta ? meta.turn : undefined
+  const added = 'addedBoards' in meta && Array.isArray(meta.addedBoards) ? (meta.addedBoards as readonly unknown[]) : []
+  const addedBoards = added.filter(board => typeof board === 'string')
   return {
     id, version, title, boards: parsed,
     ...note === undefined ? {} : { note },
     ...typeof changed === 'number' && Number.isSafeInteger(changed) && changed >= 0 ? { changedFiles: changed } : {},
+    ...typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0 ? { turn } : {},
+    ...addedBoards.length === 0 ? {} : { addedBoards },
   }
+}
+
+/**
+ * Register a published call with its turn's group and follow that group. Registering and following happen in a layout
+ * effect, so a later call of a turn hides its card, and the turn's first card shows the newest call, before the
+ * browser paints.
+ * @param cards - the Session's published calls.
+ * @param call - the call, or undefined while it runs or when it failed.
+ * @returns the turn's calls for the call's artifact, oldest first; undefined for a call without a turn.
+ */
+function useTurnGroup(cards: TurnCards, call: TurnCall | undefined): TurnGroup | undefined {
+  const turn = call?.meta.turn
+  const [group, setGroup] = useState(() => call === undefined || turn === undefined ? undefined : cards.group(turn, call.meta.id))
+  useLayoutEffect(() => {
+    if (call === undefined || turn === undefined) return undefined
+    const follow = (): void => { setGroup(cards.group(turn, call.meta.id)) }
+    const unsubscribe = cards.subscribe(turn, call.meta.id, follow)
+    cards.add(turn, call)
+    follow()
+    return unsubscribe
+  }, [cards, call, turn])
+  return group
 }
 
 function sameProgress(a: LiveProgress, b: LiveProgress): boolean {
@@ -133,8 +167,12 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
 }
 
 /**
- * Show a running call's progress, a failed call as its reason, and a published version as a row that opens the
- * artifact beside the conversation. While a creation streams, the card names its title and the file being written
+ * Show a running call's progress, a failed call as its reason, and a published artifact as a row that opens it beside
+ * the conversation. The published row names the artifact's title and what the turn did to it, such as "Created",
+ * "Updated · <note>", or "Added board <name>", without a version number. The calls of one turn that published one
+ * artifact share one row, at the turn's first such call, showing the artifact as the newest of them left it; the later
+ * calls' cards render nothing once published (see {@link TurnCards}). Calls recorded before turns were each keep their
+ * own row. While a creation streams, the card names its title and the file being written
  * with its size and last lines, and previews its page without running scripts; while an edit streams, it names the
  * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once; a
  * card mounted on a settled call, such as a reloaded transcript, does not.
@@ -146,11 +184,17 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
  * @returns the card.
  */
 export function ArtifactToolCard(props: ArtifactToolCardProps) {
-  const { t, open, useTheme } = props
+  const { t, open, useTheme, turnCards } = props
   const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const editing = props.toolName === 'artifact_edit'
   const running = props.phase !== 'result'
-  const meta = props.phase === 'result' && !props.block.isError ? cardMeta(props.block.meta) : undefined
+  const result = props.phase === 'result' && !props.block.isError ? props.block : undefined
+  const meta = useMemo(() => result === undefined ? undefined : cardMeta(result.meta), [result])
+  const call = useMemo<TurnCall | undefined>(
+    () => result === undefined || meta === undefined ? undefined : { callId: props.callId, seq: result.seq, created: !editing, meta },
+    [result, meta, props.callId, editing],
+  )
+  const group = useTurnGroup(turnCards, call)
   const watched = useRef(running)
   const published = meta?.id
   useEffect(() => {
@@ -213,18 +257,23 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
     )
   }
   const { block } = props
-  if (meta === undefined) {
+  if (call === undefined) {
     const reason = block.error?.reason ?? block.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
     return <div className={css.card}><p className={css.failed}>{t('cardFailed')}</p>{reason !== '' && <p className={css.reason}>{reason}</p>}</div>
   }
-  const detail = editing && meta.changedFiles !== undefined
-    ? meta.changedFiles === 0 ? t('versionShort', { version: meta.version })
-      : meta.changedFiles === 1 ? t('cardEditOneFile', { version: meta.version })
-        : t('cardEditFiles', { version: meta.version, count: meta.changedFiles })
-    : meta.boards.length === 1 ? t('cardOneBoard', { version: meta.version }) : t('cardBoards', { version: meta.version, count: meta.boards.length })
+  const calls = group ?? [call] as const
+  // A later call of the turn shows nothing: the turn's first card shows the artifact as the newest call left it.
+  if (calls[0].callId !== call.callId) return null
+  const latest = calls.reduce((_previous, next) => next).meta
+  const change = turnChange(calls)
+  const detail = change.kind === 'created'
+    ? change.boards === 1 ? t('cardCreated') : t('cardCreatedBoards', { count: change.boards })
+    : change.kind === 'added'
+      ? t(change.names.length === 1 ? 'cardAddedBoard' : 'cardAddedBoards', { names: change.names.join(', ') })
+      : change.note === undefined ? t('cardUpdated') : t('cardUpdatedNote', { note: change.note })
   return (
     <div className={css.card}>
-      <button type="button" className={css.row} onClick={() => { open(meta.id) }}>
+      <button type="button" className={css.row} onClick={() => { open(latest.id) }}>
         <span className={css.glyph} aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" />
@@ -232,9 +281,8 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
           </svg>
         </span>
         <span className={css.text}>
-          <span className={css.title}>{meta.title}</span>
+          <span className={css.title}>{latest.title}</span>
           <span className={css.detail}>{detail}</span>
-          {meta.note !== undefined && <span className={css.note}>{meta.note}</span>}
         </span>
         <span className={css.open}>{t('open')}</span>
       </button>

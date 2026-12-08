@@ -5,7 +5,7 @@ import type { ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ArtifactMenu } from '../src/client/LibraryCard.tsx'
 import { en } from '../src/client/locales.ts'
-import { MoreMenu, VersionMenu } from '../src/client/Toolbar.tsx'
+import { HistoryMenu, MoreMenu } from '../src/client/Toolbar.tsx'
 import { t } from './view-fixture.client.ts'
 
 afterEach(cleanup)
@@ -27,7 +27,7 @@ function press(key: string): void {
 }
 
 it.each([
-  ['version menu', () => <VersionMenu history={HISTORY} version={2} head={2} disabled={false} onPick={vi.fn()} onRestore={undefined} t={t} />, en.versionsTooltip, 'Version 2 (latest)'],
+  ['history menu', () => <HistoryMenu history={HISTORY} version={2} head={2} disabled={false} onPick={vi.fn()} onRestore={undefined} t={t} />, en.versionsTooltip, en.history],
   ['overflow menu', () => <MoreMenu onReload={vi.fn()} onDownload={vi.fn()} onPopOut={undefined} t={t} />, en.more, en.more],
   ['artifact menu', () => <ArtifactMenu pinned={false} label={en.more} onPin={vi.fn()} onDelete={vi.fn()} onOpenConversation={undefined} t={t} />, en.more, en.more],
 ])('keeps the %s trigger\'s tooltip down after the menu closes by Escape or a selection', async (_name, menu, label, name) => {
@@ -76,8 +76,8 @@ it('lets the tooltip show again once the pointer leaves the trigger after the me
 it('shows the tooltip on the next hover after a pointer selection closed the menu', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
-    render(<VersionMenu history={HISTORY} version={2} head={2} disabled={false} onPick={vi.fn()} onRestore={undefined} t={t} />)
-    const trigger = screen.getByRole('button', { name: 'Version 2 (latest)' })
+    render(<HistoryMenu history={HISTORY} version={2} head={2} disabled={false} onPick={vi.fn()} onRestore={undefined} t={t} />)
+    const trigger = screen.getByRole('button', { name: en.history })
     fireEvent.pointerDown(trigger)
     fireEvent.click(trigger)
     fireEvent.pointerLeave(trigger)

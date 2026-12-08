@@ -1,11 +1,12 @@
-/** Header controls of the artifact view: the version menu, the comment button, and the overflow menu. */
+/** Header controls of the artifact view: the history menu, the comment button, and the overflow menu. */
 import { useState } from 'react'
 import type { ArtifactAuthor, ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import {
-  Button, IconChevronDownOutlineRegular, IconDownloadOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular,
+  Button, IconClockOutlineRegular, IconDownloadOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular,
   IconRightUpOutlineRegular, Menu, MenuItemButton, Tag, Tooltip, relativeTime,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { entryOf, historyEntries } from './history.ts'
 import type { NS } from './locales.ts'
 import { useMenuTooltip } from './menu-tooltip.ts'
 import css from './ArtifactView.module.css'
@@ -17,12 +18,12 @@ const TOOLTIP_DELAY_MS = 500
  * Name who made a version.
  * @param author - the version's author.
  * @param t - artifact copy.
- * @returns "by the agent", "edited by you", or "restored from vN".
+ * @returns "by the agent", "edited by you", or "restored by you".
  */
 export function authorLabel(author: ArtifactAuthor, t: TranslateNS<typeof NS>): string {
   switch (author.kind) {
     case 'user': return t('byUser')
-    case 'restore': return t('byRestore', { version: author.from })
+    case 'restore': return t('byRestore')
     case 'agent': return t('byAgent')
   }
 }
@@ -63,9 +64,37 @@ export function problemSummary(errors: number, warnings: number, t: TranslateNS<
   return second === undefined ? first : t('problemsJoin', { first, second })
 }
 
-/** Inputs of the version menu. */
-export interface VersionMenuProps extends PropsLocale<typeof NS> {
-  /** The artifact's versions, oldest first. */
+/**
+ * Sum up a change's notes.
+ * @param notes - the notes, oldest first.
+ * @param t - artifact copy.
+ * @returns the first note, the first two joined, or the first two and how many more there are; undefined without notes.
+ */
+export function notesSummary(notes: readonly string[], t: TranslateNS<typeof NS>): string | undefined {
+  const [first, second] = notes
+  if (first === undefined) return undefined
+  if (second === undefined) return first
+  const two = t('notesTwo', { first, second })
+  return notes.length === 2 ? two : t('notesMore', { notes: two, count: notes.length - 2 })
+}
+
+/**
+ * Name a change that has no note.
+ * @param author - author of the change's newest version.
+ * @param t - artifact copy.
+ * @returns "Changes by the agent", "Your edit", or "Restored version".
+ */
+export function changeLabel(author: ArtifactAuthor, t: TranslateNS<typeof NS>): string {
+  switch (author.kind) {
+    case 'user': return t('changeByUser')
+    case 'restore': return t('changeRestore')
+    case 'agent': return t('changeByAgent')
+  }
+}
+
+/** Inputs of the history menu. */
+export interface HistoryMenuProps extends PropsLocale<typeof NS> {
+  /** The artifact's versions, in any order. */
   readonly history: readonly ArtifactVersionSummary[]
   /** Version the view shows. */
   readonly version: number
@@ -80,41 +109,40 @@ export interface VersionMenuProps extends PropsLocale<typeof NS> {
 }
 
 /**
- * Show the shown version's number, marked when it is the newest, as a button whose menu lists every version newest
- * first with its note, its author, and how long ago it was made. Choosing a version shows it, and choosing the newest
- * follows the newest again; while an older version is shown, the menu ends with restoring it as the newest. The
- * button's tooltip is hidden while the menu is open and after a keyboard close, as `useMenuTooltip` describes.
+ * Show a History button whose menu lists the artifact's changes newest first (see {@link historyEntries}), each with
+ * its notes, its author, and how long ago it was made, and the newest marked. Choosing a change shows its newest
+ * version, and choosing the newest change follows the newest version again; while an older change is shown, the menu
+ * ends with restoring it as the newest. No version number shows. The button's tooltip is hidden while the menu is open
+ * and after a keyboard close, as `useMenuTooltip` describes.
  * @param props - versions, the shown and newest version, actions, and copy.
  * @returns the menu with its button.
  */
-export function VersionMenu({ history, version, head, disabled, onPick, onRestore, t }: VersionMenuProps) {
+export function HistoryMenu({ history, version, head, disabled, onPick, onRestore, t }: HistoryMenuProps) {
   const [open, setOpen] = useState(false)
   const tooltip = useMenuTooltip(open)
-  const latest = version === head
   const close = (): void => { setOpen(false) }
   const now = Date.now()
+  const entries = historyEntries(history)
+  const current = entryOf(entries, version)
   return (
     <Menu open={open} onClose={close} portal autoFocus maxVisibleRows={8} listClassName={css.versionList} anchor={(
       <Tooltip label={t('versionsTooltip')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={css.versionButton} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
           onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur}
-          aria-label={latest ? t('versionLatest', { version }) : t('versionOption', { version })}
           onClick={() => { setOpen(value => !value) }}>
-          <span>{t('versionShort', { version })}</span>
-          {latest && <Tag tone="neutral">{t('latest')}</Tag>}
-          <IconChevronDownOutlineRegular size={12} />
+          <IconClockOutlineRegular size={14} />
+          <span>{t('history')}</span>
         </Button>
       </Tooltip>
     )}>
-      {[...history].reverse().map(entry => (
-        <MenuItemButton key={entry.version} current={entry.version === version}
+      {entries.map((entry, index) => (
+        <MenuItemButton key={entry.version} current={entry === current}
           onSelect={() => { close(); onPick(entry.version === head ? undefined : entry.version) }}>
           <span className={css.versionEntry}>
             <span className={css.versionTitle}>
-              {t('versionShort', { version: entry.version })}
-              {entry.version === head && <Tag tone="neutral">{t('latest')}</Tag>}
+              <span className={css.versionNotes}>{notesSummary(entry.notes, t) ?? changeLabel(entry.author, t)}</span>
+              {index === 0 && <Tag tone="neutral">{t('latest')}</Tag>}
             </span>
-            {entry.note !== undefined && <span className={css.versionLine}>{entry.note}</span>}
             <span className={css.versionMeta}>{authorLabel(entry.author, t)} · {timeAgo(entry.createdAt, now, t)}</span>
           </span>
         </MenuItemButton>

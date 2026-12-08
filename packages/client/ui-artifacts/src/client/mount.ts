@@ -24,6 +24,7 @@ import { FrameHub, safeLink } from './frame/bridge.ts'
 import { LibraryIcon } from './LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from './LibraryPage.tsx'
 import { observeLibrary } from './library-source.ts'
+import { TurnCards } from './turn-cards.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 
 /** Required Client services; `theme` publishes the `useTheme` prop the panel, cards, and library read. */
@@ -116,10 +117,17 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks }),
   }, ArtifactTabTitle))
 
-  const card: ArtifactToolCardInjected = { open: (id) => { ctx.sidebarRight.openResource(artifactAddress(id)) } }
+  const openArtifact = (id: string): void => { ctx.sidebarRight.openResource(artifactAddress(id)) }
+  // Both tools' cards of one Session share its turn groups, for the registration's lifetime.
+  const turnCards = new Map<SessionId, TurnCards>()
+  const cardFor = (sessionId: SessionId): ArtifactToolCardInjected => {
+    const cards = turnCards.get(sessionId) ?? new TurnCards()
+    turnCards.set(sessionId, cards)
+    return { open: openArtifact, turnCards: cards }
+  }
   for (const tool of ['artifact_create', 'artifact_edit']) {
     ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
-      name: 'tool.call.toolview', key: tool, locale: NS, inject: () => card,
+      name: 'tool.call.toolview', key: tool, locale: NS, inject: cardFor,
     }, ArtifactToolCard))
   }
 

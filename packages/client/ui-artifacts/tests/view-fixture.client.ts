@@ -64,6 +64,19 @@ export function board(id: string, kind: ArtifactBoard['kind'], entry: string, x 
   return { id, name: id.toUpperCase(), kind, entry, width: 400, height: 300, x, y: 0 }
 }
 
+/** Fixture versions are made an hour apart, version 1 23 hours before the tests load, so the footer tells them apart. */
+const MADE = Date.now() - 24 * 3_600_000
+
+/**
+ * The footer's text for a fixture version shown within the hour after the tests load.
+ * @param version - the version number.
+ * @param author - the author label, such as "by the agent".
+ * @returns the footer's save time and author.
+ */
+export function footer(version: number, author: string): string {
+  return `Saved ${String(24 - version)} h ago · ${author}`
+}
+
 const AUTHORS: Readonly<Record<'agent' | 'user' | 'restore', ArtifactAuthor>> = {
   agent: { kind: 'agent', sessionId: 's', callId: 'c' }, user: { kind: 'user' }, restore: { kind: 'restore', from: 1 },
 }
@@ -74,7 +87,7 @@ export function snapshot(
 ): ArtifactSnapshot {
   return {
     artifact: { id: ID, title, boards: boards.length, kinds: ['html'], head: version, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 },
-    version: { artifact: ID, version, title, boards, files: [], author: AUTHORS[author], createdAt: 1 },
+    version: { artifact: ID, version, title, boards, files: [], author: AUTHORS[author], createdAt: MADE + version * 3_600_000 },
     files: Object.entries(files).map(([path, text]) => ({ path, text })),
     layout,
   }
@@ -128,13 +141,15 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
 }
 
 /**
- * Open the version menu and choose one version.
- * @param version - the version number the row starts with.
+ * Open the history menu and choose the change of one version, for a history whose versions, numbered from 1, are one
+ * change each, as the fixture's versions without turns are.
+ * @param version - the version number.
  */
 export function pickVersion(version: number): void {
-  fireEvent.click(screen.getByRole('button', { name: /^Version \d+/u }))
-  const row = screen.getAllByRole('menuitem').find(item => item.textContent.startsWith(`v${String(version)}`))
-  if (row === undefined) throw new Error(`no menu row for v${String(version)}`)
+  fireEvent.click(screen.getByRole('button', { name: en.history }))
+  const rows = screen.getAllByRole('menuitem').filter(item => item.textContent !== en.restore)
+  const row = rows[rows.length - version]
+  if (row === undefined) throw new Error(`no history row for version ${String(version)}`)
   fireEvent.click(row)
 }
 

@@ -62,20 +62,15 @@
 }
 
 .detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
 }
 
 .open {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-
-.note {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
 }

@@ -15,7 +15,7 @@ import { ArtifactToolCard, type ArtifactToolCardProps } from '../src/client/Arti
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { de, en, es, fr, ja, pt, ru, zh } from '../src/client/locales.ts'
-import { authorLabel, CommentButton, problemSummary, timeAgo } from '../src/client/Toolbar.tsx'
+import { authorLabel, changeLabel, CommentButton, HistoryMenu, notesSummary, problemSummary, timeAgo } from '../src/client/Toolbar.tsx'
 import { board, fakeData, hello, ID, LIMIT, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
@@ -37,7 +37,7 @@ afterEach(cleanup)
 
 const page = { 'index.html': '<h1>Todo</h1>' }
 
-it('lays the header out as mode tabs, the version menu, the comment button, and an overflow menu of three actions', async () => {
+it('lays the header out as mode tabs, the history menu, the comment button, and an overflow menu of three actions', async () => {
   const comments = [{ id: 'c_00000000', version: 1, board: 'main', text: 'Hi', anchor: { x: 1, y: 1 }, resolved: false, createdAt: 1 }]
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], page), 2: snapshot(2, [board('main', 'html', 'index.html')], page) }, comments)
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} openComments={1} data={data} popOut={vi.fn()} t={t} />)
@@ -48,7 +48,8 @@ it('lays the header out as mode tabs, the version menu, the comment button, and 
   expect(within(controls[0] as HTMLElement).getAllByRole('tab').map(tab => tab.textContent)).toEqual([en.preview, en.code])
   const version = within(controls[1] as HTMLElement).getByRole('button')
   expect(version.getAttribute('aria-haspopup')).toBe('menu')
-  expect(version.getAttribute('aria-label')).toBe('Version 2 (latest)')
+  expect(version.textContent).toBe(en.history)
+  expect(version.querySelector('svg')).toBeTruthy()
   const end = within(controls[2] as HTMLElement).getAllByRole('button')
   expect(end.map(button => button.getAttribute('aria-label'))).toEqual(['Comments (1 open)', en.more])
   expect(end[0]!.textContent).toBe('1')
@@ -64,11 +65,48 @@ it('summarizes problems, authors, and version ages in the words of each count', 
   expect(problemSummary(2, 1, t)).toBe('2 errors, 1 warning')
   expect(authorLabel({ kind: 'agent', sessionId: 's', callId: 'c' }, t)).toBe('by the agent')
   expect(authorLabel({ kind: 'user' }, t)).toBe('edited by you')
-  expect(authorLabel({ kind: 'restore', from: 3 }, t)).toBe('restored from v3')
+  expect(authorLabel({ kind: 'restore', from: 3 }, t)).toBe('restored by you')
   const minute = 60_000
   const day = 24 * 60 * minute
   expect([0, 5 * minute, 3 * 60 * minute, 2 * day, 60 * day, 800 * day].map(age => timeAgo(1_000, 1_000 + age, t)))
     .toEqual(['just now', '5 min ago', '3 h ago', '2 d ago', '2 mo ago', '2 y ago'])
+})
+
+it('names a change by its first two notes and how many more it has, or by its author without notes', () => {
+  expect(notesSummary([], t)).toBeUndefined()
+  expect(notesSummary(['Layout'], t)).toBe('Layout')
+  expect(notesSummary(['Layout', 'Hero'], t)).toBe('Layout; Hero')
+  expect(notesSummary(['Layout', 'Hero', 'Footer', 'Colors'], t)).toBe('Layout; Hero +2 more')
+  expect(changeLabel({ kind: 'agent', sessionId: 's', callId: 'c' }, t)).toBe(en.changeByAgent)
+  expect(changeLabel({ kind: 'user' }, t)).toBe(en.changeByUser)
+  expect(changeLabel({ kind: 'restore', from: 1 }, t)).toBe(en.changeRestore)
+})
+
+it('lists one history entry per Agent turn, restores the entry\'s last version, and keeps user edits apart', () => {
+  const agent = { kind: 'agent', sessionId: 's', callId: 'c', turn: 1 } as const
+  const history = [
+    { version: 1, author: agent, note: 'Layout', createdAt: 1 }, { version: 2, author: agent, note: 'Hero', createdAt: 2 },
+    { version: 3, author: agent, note: 'Footer', createdAt: 3 }, { version: 4, author: { kind: 'user' } as const, note: 'Edited index.html', createdAt: 4 },
+  ]
+  const onPick = vi.fn()
+  const onRestore = vi.fn()
+  vi.spyOn(Date, 'now').mockReturnValue(3_600_000)
+  render(<HistoryMenu history={history} version={3} head={4} disabled={false} onPick={onPick} onRestore={onRestore} t={t} />)
+  fireEvent.click(screen.getByRole('button', { name: en.history }))
+  vi.mocked(Date.now).mockRestore()
+  const rows = screen.getAllByRole('menuitem')
+  expect(rows.map(row => row.textContent)).toEqual([
+    `Edited index.html${en.latest}edited by you · 59 min ago`, 'Layout; Hero +1 moreby the agent · 59 min ago', en.restore,
+  ])
+  expect(rows[1]!.getAttribute('aria-current')).toBe('page')
+  fireEvent.click(rows[1]!)
+  expect(onPick).toHaveBeenLastCalledWith(3)
+  fireEvent.click(screen.getByRole('button', { name: en.history }))
+  fireEvent.click(screen.getAllByRole('menuitem')[0]!)
+  expect(onPick).toHaveBeenLastCalledWith(undefined)
+  fireEvent.click(screen.getByRole('button', { name: en.history }))
+  fireEvent.click(screen.getByRole('menuitem', { name: en.restore }))
+  expect(onRestore).toHaveBeenCalledTimes(1)
 })
 
 it('caps the comment badge and shows none without open comments', () => {
@@ -79,12 +117,12 @@ it('caps the comment badge and shows none without open comments', () => {
 })
 
 it('translates every header and footer string in every locale', () => {
-  const keys = ['more', 'versionsTooltip', 'latest', 'olderVersion', 'showLatest', 'restore', 'commentButton', 'healthy', 'errorsOne',
+  const keys = ['more', 'history', 'savedAt', 'versionsTooltip', 'latest', 'olderVersion', 'showLatest', 'restore', 'commentButton', 'healthy', 'errorsOne',
     'errorsMany', 'warningsOne', 'warningsMany', 'problemsJoin', 'timeNow', 'timeMinutes', 'timeHours', 'timeDays', 'timeMonths', 'timeYears'] as const
   for (const locale of [en, zh, ja, es, fr, de, ru, pt]) {
     for (const key of keys) expect(locale[key], key).not.toBe('')
   }
-  for (const key of ['more', 'versionsTooltip', 'showLatest', 'restore', 'commentButton', 'healthy', 'timeNow'] as const) {
+  for (const key of ['more', 'history', 'versionsTooltip', 'showLatest', 'restore', 'commentButton', 'healthy', 'timeNow'] as const) {
     expect(new Set([en, zh, ja, es, fr, de, ru, pt].map(locale => locale[key])).size, key).toBe(8)
   }
 })
