@@ -135,6 +135,8 @@ const RESULT_OUTPUT = {
     files: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
       path: { type: 'string', required: true }, bytes: { type: 'integer', required: true },
     } } },
+    note: { type: 'string' },
+    changedFiles: { type: 'integer' },
   },
 } as const
 
@@ -191,13 +193,21 @@ interface ListArgs {
   limit?: number
 }
 
-/** Canonical result of `artifact_create` and `artifact_edit`; also the Client card's presentation metadata. */
+/**
+ * Canonical result of `artifact_create` and `artifact_edit`; also the Client card's presentation metadata, which the
+ * session log keeps. `note` and `changedFiles` were added later: results recorded before them lack both, so a reader
+ * treats each as optional.
+ */
 export type ArtifactPublishResult = {
   id: string
   version: number
   title: string
   boards: { id: string; name: string; kind: BoardKind }[]
   files: { path: string; bytes: number }[]
+  /** The version note, when its author gave one. */
+  note?: string
+  /** Files an edit added, removed, or changed relative to its base version; absent on a creation. */
+  changedFiles?: number
 }
 
 /** Artifact tools, the store, and the `artifacts` Remote namespace. */
@@ -618,6 +628,7 @@ export default class Artifacts extends TypertRemoteService {
     if (changes === 0 && args.boards === undefined && args.title === undefined) {
       throw new ArtifactError('Give at least one of edits, write, remove, boards, or title.', 'ARTIFACT_INVALID_REQUEST')
     }
+    let changedFiles = 0
     const { version } = await this.store.publish(args.id, args.base_version, (base): VersionInput => {
       const only = base.version.boards.length === 1 ? base.version.boards[0]?.entry : undefined
       const files = applyEdits(base.files, (args.edits ?? []).map(edit => ({
@@ -627,6 +638,7 @@ export default class Artifacts extends TypertRemoteService {
       for (const path of args.remove ?? []) {
         if (!files.delete(path)) throw new ArtifactError(`remove: the version has no file "${path}".`, 'ARTIFACT_INVALID_REQUEST')
       }
+      changedFiles = [...new Set([...base.files.keys(), ...files.keys()])].filter(path => base.files.get(path) !== files.get(path)).length
       return {
         title: args.title ?? base.version.title,
         boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
@@ -634,7 +646,7 @@ export default class Artifacts extends TypertRemoteService {
         ...args.note === undefined ? {} : { note: args.note },
       }
     })
-    return resultOf(version)
+    return { ...resultOf(version), changedFiles }
   }
 
   private async read(args: ReadArgs): Promise<string> {
@@ -748,6 +760,7 @@ function resultOf(version: ArtifactVersion): ArtifactPublishResult {
     id: version.artifact, version: version.version, title: version.title,
     boards: version.boards.map(board => ({ id: board.id, name: board.name, kind: board.kind })),
     files: version.files.map(file => ({ path: file.path, bytes: file.bytes })),
+    ...version.note === undefined ? {} : { note: version.note },
   }
 }
 

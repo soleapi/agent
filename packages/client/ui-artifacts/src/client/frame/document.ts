@@ -1,5 +1,6 @@
 /**
- * Builds the self-contained document one board renders in its sandboxed frame. The frame has an opaque origin, so
+ * Builds the self-contained document one board renders in its sandboxed frame, a standalone copy for download, and the
+ * script-free preview of a page still being written. The frame has an opaque origin, so
  * relative references cannot load: scripts and stylesheets the entry names are inlined, a module's relative imports
  * become `data:` module URLs, relative SVG images become `data:` URLs, and every other file stays reachable through
  * the runtime's `fetch`. The content security
@@ -55,17 +56,22 @@ export interface FrameDocument {
 export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
   const init: FrameRuntimeInit = { nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry }
+  const runtime = doc.createElement('script')
+  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
+  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
+  doc.head.prepend(...policyMetas(doc), runtime)
+  return finish(doc, missing)
+}
+
+/** The network-off policy and the no-referrer policy, which precede everything else in a sandboxed document's head. */
+function policyMetas(doc: Document): [HTMLMetaElement, HTMLMetaElement] {
   const policy = doc.createElement('meta')
   policy.setAttribute('http-equiv', 'Content-Security-Policy')
   policy.setAttribute('content', FRAME_CSP)
   const referrer = doc.createElement('meta')
   referrer.setAttribute('name', 'referrer')
   referrer.setAttribute('content', 'no-referrer')
-  const runtime = doc.createElement('script')
-  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
-  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
-  doc.head.prepend(policy, referrer, runtime)
-  return finish(doc, missing)
+  return [policy, referrer]
 }
 
 /**
@@ -77,6 +83,21 @@ export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
 export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
   return finish(doc, missing)
+}
+
+/**
+ * Build a static preview of a page that is still being written: its stylesheets and SVG images inlined, every script
+ * and remaining link removed, and the network-off policy first in the head. The preview frame also runs no scripts;
+ * removing them keeps partial script text out of the document.
+ * @param input - the page's entry and the files written so far; the entry may end anywhere.
+ * @returns the HTML.
+ */
+export function buildPreviewDocument(input: Omit<StandaloneDocumentInput, 'kind'>): string {
+  const { doc } = assemble({ ...input, kind: 'html' })
+  // Links left after stylesheet inlining can only name other origins; a DNS prefetch hint escapes the frame policy.
+  for (const element of doc.querySelectorAll('script, link')) element.remove()
+  doc.head.prepend(...policyMetas(doc))
+  return finish(doc, []).html
 }
 
 function assemble(input: StandaloneDocumentInput): { doc: Document; missing: string[] } {

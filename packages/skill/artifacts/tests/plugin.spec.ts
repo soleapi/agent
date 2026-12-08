@@ -113,6 +113,11 @@ describe('artifacts plugin', () => {
     expect(texts.at(-2)).toContain('- main "Todo": html, index.html, 1280x800 at (0, 0)')
     expect(texts.at(-1)).toMatch(new RegExp(`^- ${id} "Tasks": version 2, 1 board, updated `, 'u'))
     expect((await ctx.artifacts.store.snapshot(id)).files.find(file => file.path === 'index.html')?.text).toContain('<h1>Tasks</h1>')
+    const metas = agent.session.snapshotEvents().flatMap(event => event.type === 'tool/result' && event.data.meta !== undefined ? [event.data.meta] : [])
+    expect(metas).toEqual([
+      { id, version: 1, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 77 }] },
+      { id, version: 2, title: 'Tasks', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 78 }], note: 'Rename', changedFiles: 2 },
+    ])
   })
 
   it('lays out boards left to right and pages long files', async () => {
@@ -303,6 +308,11 @@ describe('artifacts plugin', () => {
     expect(texts.at(-2)).toContain(`Published ${pair!.id} "Pair" version 3, shown to the user beside the conversation as one board.`)
     expect(texts.at(-1)).toBe('No artifact title contains "zzz".')
     expect((await ctx.artifacts.store.snapshot(pair!.id)).files.map(file => [file.path, file.text])).toEqual([['a.html', 'a'], ['b.html', 'B'], ['c.js', 'c']])
+    const edits = agent.session.snapshotEvents().flatMap((event) => {
+      const meta = event.type === 'tool/result' ? event.data.meta : undefined
+      return typeof meta === 'object' && meta !== null && 'changedFiles' in meta ? [[meta.changedFiles, 'note' in meta]] : []
+    })
+    expect(edits).toEqual([[3, false], [0, false]])
 
     await ctx.artifacts.store.publish(solo!.id, 1, base => ({ title: base.version.title, boards: base.version.boards, files: new Map([['notes.md', '# user']]), author: { kind: 'user' } }))
     adapter.script.push(
