@@ -98,6 +98,6 @@ DSH also bundles these fonts, which work offline by family name alone in CSS, an
 - Call `artifact_edit` with the `base_version` from the last result. If it reports a version conflict, call `artifact_read` and redo the change on the newest version: the user may have changed it.
 - Prefer `edits` with an `old_text` copied exactly from the file. Use `write` to replace a file only when most of it changes.
 - Give `note` one short line on what changed; the user sees it with the new version.
-- After creating or changing an artifact, say in one or two sentences what it shows or what changed. Do not paste its code into the reply.
+- After creating or changing an artifact, say in one or two sentences what it shows or what changed. The user sees only its latest state, without version numbers, so do not mention them. Do not paste its code into the reply.
 - Call `artifact_check` after the user has viewed a version, or when they say it does not work, to read the script errors, JSX syntax errors, imports of packages that are not bundled, missing files, and blocked requests its pages reported.
 - When the user mentions comments, call `artifact_comments` to read the open ones with the element each points at. Make the changes, then call it again with `resolve` set to the ids you addressed.
