@@ -1,5 +1,5 @@
 /** Transcript card of one `artifact_create` or `artifact_edit` call. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
@@ -82,20 +82,45 @@ export function cardMeta(meta: unknown): CardMeta | undefined {
  * browser paints.
  * @param cards - the Session's published calls.
  * @param call - the call, or undefined while it runs or when it failed.
- * @returns the turn's calls for the call's artifact, oldest first; undefined for a call without a turn.
+ * @returns the turn's calls for the call's artifact, oldest first, undefined for a call without a turn; and what a
+ *   running later call of the group is doing, undefined while none runs.
  */
-function useTurnGroup(cards: TurnCards, call: TurnCall | undefined): TurnGroup | undefined {
+function useTurnGroup(
+  cards: TurnCards, call: TurnCall | undefined,
+): { readonly group: TurnGroup | undefined; readonly activity: string | undefined } {
   const turn = call?.meta.turn
   const [group, setGroup] = useState(() => call === undefined || turn === undefined ? undefined : cards.group(turn, call.meta.id))
+  const [activity, setActivity] = useState<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (call === undefined || turn === undefined) return undefined
-    const follow = (): void => { setGroup(cards.group(turn, call.meta.id)) }
+    const follow = (): void => {
+      setGroup(cards.group(turn, call.meta.id))
+      setActivity(cards.activity(turn, call.meta.id))
+    }
     const unsubscribe = cards.subscribe(turn, call.meta.id, follow)
     cards.add(turn, call)
     follow()
     return unsubscribe
   }, [cards, call, turn])
-  return group
+  return { group, activity }
+}
+
+/**
+ * Read the state of one group, or of a whole turn, and follow its changes.
+ * @param cards - the Session's published calls.
+ * @param turn - the Session turn, or undefined for none.
+ * @param artifact - the artifact id; undefined to follow every group of the turn.
+ * @param read - the reader; it returns the same value until what it reads changes.
+ * @returns what `read` returns, or undefined without a turn.
+ */
+function useTurnRead<T>(
+  cards: TurnCards, turn: number | undefined, artifact: string | undefined, read: (turn: number) => T,
+): T | undefined {
+  const subscribe = useCallback(
+    (listener: () => void) => turn === undefined ? () => {} : cards.subscribe(turn, artifact, listener),
+    [cards, turn, artifact],
+  )
+  return useSyncExternalStore(subscribe, () => turn === undefined ? undefined : read(turn))
 }
 
 function sameProgress(a: LiveProgress, b: LiveProgress): boolean {
@@ -171,7 +196,9 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
  * the conversation. The published row names the artifact's title and what the turn did to it, such as "Created",
  * "Updated · <note>", or "Added board <name>", without a version number. The calls of one turn that published one
  * artifact share one row, at the turn's first such call, showing the artifact as the newest of them left it; the later
- * calls' cards render nothing once published (see {@link TurnCards}). Calls recorded before turns were each keep their
+ * calls' cards render nothing (see {@link TurnCards}). While such a later edit runs, the turn's row shows what it is
+ * editing in place of what happened, and the edit shows no card of its own once its arguments name the artifact; an
+ * edit in a turn that already published shows none until then either. Calls recorded before turns were each keep their
  * own row. While a creation streams, the card names its title and the file being written
  * with its size and last lines, and previews its page without running scripts; while an edit streams, it names the
  * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once; a
@@ -194,7 +221,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
     () => result === undefined || meta === undefined ? undefined : { callId: props.callId, seq: result.seq, created: !editing, meta },
     [result, meta, props.callId, editing],
   )
-  const group = useTurnGroup(turnCards, call)
+  const { group, activity: groupActivity } = useTurnGroup(turnCards, call)
   const watched = useRef(running)
   const published = meta?.id
   useEffect(() => {
@@ -204,6 +231,23 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   }, [published, open])
 
   const progress = useThrottled(running ? liveProgress(props.toolName, props.block.args) : NO_PROGRESS, LIVE_INTERVAL_MS, sameProgress)
+  // A running edit of an artifact its turn already published shows its progress on that turn's card instead of its own.
+  const runningTurn = running && editing ? props.block.turn : undefined
+  const target = runningTurn !== undefined && props.block.args.complete('id') ? props.block.args.text('id') : undefined
+  const merged = useTurnRead(turnCards, runningTurn, target, (turn) => {
+    // Until the id is complete, an edit in a turn that already published is most likely another part of that work.
+    if (target === undefined) return turnCards.published(turn)
+    const leader = turnCards.group(turn, target)?.[0].callId
+    return leader !== undefined && leader !== props.callId
+  }) === true
+  const activity = merged && target !== undefined
+    ? progress.paths.length === 0 ? t('cardUpdating') : t('cardEditingFiles', { paths: progress.paths.join(', ') })
+    : undefined
+  useLayoutEffect(() => {
+    if (runningTurn === undefined || target === undefined || activity === undefined) return undefined
+    turnCards.report(runningTurn, target, props.callId, activity)
+    return () => { turnCards.report(runningTurn, target, props.callId, undefined) }
+  }, [turnCards, runningTurn, target, props.callId, activity])
   const [previewing, setPreviewing] = useState(true)
   const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
   const { entry, files } = previewSource
@@ -219,6 +263,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
     if (view !== null) view.scrollTop = view.scrollHeight
   }, [tail])
 
+  if (merged) return null
   if (running) {
     const { title, paths, current } = progress
     const heading = editing
@@ -282,7 +327,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
         </span>
         <span className={css.text}>
           <span className={css.title}>{latest.title}</span>
-          <span className={css.detail}>{detail}</span>
+          <span className={css.detail}>{groupActivity === undefined ? detail : <TextShimmer active>{groupActivity}</TextShimmer>}</span>
         </span>
         <span className={css.open}>{t('open')}</span>
       </button>

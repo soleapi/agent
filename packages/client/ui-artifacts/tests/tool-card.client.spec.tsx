@@ -31,7 +31,7 @@ afterEach(() => {
 interface Stage {
   readonly phase: ArtifactToolCardProps['phase']
   readonly toolName?: string
-  readonly block?: { readonly args: PartialArguments } | Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta' | 'seq'>>
+  readonly block?: { readonly args: PartialArguments; readonly turn?: number } | Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta' | 'seq'>>
   readonly callId?: string
 }
 
@@ -319,6 +319,49 @@ describe('once a call settles', () => {
       </>,
     )
     expect(rows()).toEqual([`TodoUpdated · One${en.open}`, `TodoUpdated · Two${en.open}`])
+  })
+
+  it('shows a later edit of the turn running on the turn\'s card instead of a card of its own', () => {
+    const cards = new TurnCards()
+    const first = cardProps({ phase: 'result', callId: 'c1', block: { isError: false, content: [], seq: 10, meta: { ...META, turn: 2 } } }, vi.fn(), cards)
+    const args = new PartialArguments()
+    const running = (callId: string, turn: number, toolName = 'artifact_edit', stream = args): ArtifactToolCardProps =>
+      cardProps({ phase: 'preparing', toolName, callId, block: { args: stream, turn } }, vi.fn(), cards)
+    args.append('{"id":"art_k1_0123ab')
+    const view = render(<><ArtifactToolCard {...first} /><ArtifactToolCard key="c2" {...running('c2', 2)} /></>)
+    // Before the id is complete, the edit of a turn that already published shows nothing of its own.
+    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
+    expect(screen.queryByText(en.cardEditing)).toBeNull()
+    const rerender = (second: ArtifactToolCardProps): void => {
+      view.rerender(<><ArtifactToolCard {...first} /><ArtifactToolCard key={second.callId} {...second} /></>)
+    }
+    args.append('cd","base_version":1,"edits":[{"path":"index.html","new_text":"<b>')
+    args.refresh()
+    rerender(running('c2', 2))
+    expect(rows()).toEqual([`Todo${en.cardUpdating}${en.open}`])
+    advance(250)
+    rerender(running('c2', 2))
+    expect(rows()).toEqual([`TodoEditing index.html${en.open}`])
+    expect(tail()).toBeNull()
+    // Once published, the edit's card stays empty and the turn's card shows the artifact as the edit left it.
+    rerender(cardProps({ phase: 'result', toolName: 'artifact_edit', callId: 'c2', block: { isError: false, content: [], seq: 12, meta: { ...META, version: 3, title: 'Tasks', turn: 2, note: 'Second part' } } }, vi.fn(), cards))
+    expect(rows()).toEqual([`Tasks${en.cardCreated}${en.open}`])
+    // An edit of another artifact, a creation, and an edit in a turn that published nothing yet each show their own card.
+    const other = new PartialArguments()
+    other.append('{"id":"art_other","edits":[')
+    rerender(running('c3', 2, 'artifact_edit', other))
+    expect(screen.getByText(en.cardEditing)).toBeTruthy()
+    rerender(running('c4', 2, 'artifact_create', new PartialArguments()))
+    expect(screen.getByText(en.cardCreating)).toBeTruthy()
+    const later = new PartialArguments()
+    later.append('{"id":"art_k1_0123ab')
+    rerender(running('c5', 3, 'artifact_edit', later))
+    expect(screen.getByText(en.cardEditing)).toBeTruthy()
+    // A running edit that unmounts stops showing on the turn's card.
+    rerender(running('c6', 2))
+    expect(rows()).toEqual([`TasksEditing index.html${en.open}`])
+    view.rerender(<ArtifactToolCard {...first} />)
+    expect(rows()).toEqual([`Tasks${en.cardCreated}${en.open}`])
   })
 
   it('shows why a call was not published', () => {
