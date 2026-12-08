@@ -150,6 +150,10 @@ describe('while a call runs', () => {
     cleanup()
     show({ phase: 'start', block: { args: PartialArguments.fromText('not json at all') } })
     expect(screen.getAllByText(en.cardCreating).length).toBeGreaterThan(0)
+    cleanup()
+    // An escaped emoji cut between its surrogates, and references that are not valid URLs.
+    stream('artifact_create', `{"title":"T","files":[{"path":"a.svg","content":"<svg>\\ud83d"},{"path":"index.html","content":${JSON.stringify('<img src="100%.svg"><img src="/\\["><img src="a.svg"><p>ok')}`)
+    expect(frame()?.getAttribute('srcdoc')).toContain('<p>ok</p>')
   })
 
   it('previews a page being created without scripts or network, at most twice a second', () => {

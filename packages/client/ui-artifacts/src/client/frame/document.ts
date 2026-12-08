@@ -134,11 +134,28 @@ function finish(doc: Document, missing: readonly string[]): FrameDocument {
 /** Static `import`/`export ... from` and dynamic `import()` specifiers written as string literals. */
 const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/gu
 
-/** Resolve a relative reference against a file path; undefined for absolute URLs, bare specifiers, and fragments. */
+/**
+ * Resolve a relative reference against a file path; undefined for absolute URLs, bare specifiers, fragments, and a
+ * reference or path that is not a valid URL. A `%` that begins no valid escape stays in the path literally.
+ */
 function resolvePath(reference: string, from: string): string | undefined {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(reference)) return undefined
-  const url = new URL(reference, new URL(from, 'https://artifact.invalid/'))
-  return decodeURIComponent(url.pathname.slice(1))
+  const root = 'https://artifact.invalid/'
+  if (!URL.canParse(from, root)) return undefined
+  const base = new URL(from, root)
+  if (!URL.canParse(reference, base)) return undefined
+  const path = new URL(reference, base).pathname.slice(1)
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    // decodeURIComponent throws only URIError, for a `%` that begins no valid UTF-8 escape.
+    return path
+  }
+}
+
+/** Percent-encode text for a `data:` URL; a lone surrogate, such as one cut off by streaming, becomes U+FFFD. */
+function dataText(text: string): string {
+  return encodeURIComponent(text.toWellFormed())
 }
 
 /**
@@ -175,8 +192,8 @@ class ModuleGraph {
       return undefined
     }
     this.active.add(path)
-    // encodeURIComponent keeps quotes, which would end the string literal the URL is written into.
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(this.rewrite(source, path)).replace(/'/gu, '%27')}`
+    // dataText keeps quotes, which would end the string literal the URL is written into.
+    const url = `data:text/javascript;charset=utf-8,${dataText(this.rewrite(source, path)).replace(/'/gu, '%27')}`
     this.active.delete(path)
     this.urls.set(path, url)
     return url
@@ -221,7 +238,7 @@ function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing
     if (path === undefined) continue
     const source = input.files.get(path)
     if (source === undefined) { missing.push(path); continue }
-    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`)
+    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${dataText(source)}`)
   }
 }
 

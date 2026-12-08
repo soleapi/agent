@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Frame documents inline their relative scripts, styles, and SVG images behind the policy and the runtime. */
 import { expect, it } from 'vitest'
-import { buildFrameDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
+import { buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
 
 const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1' }
 
@@ -105,4 +105,36 @@ it('removes refresh directives, which would navigate the frame', () => {
   expect([...page.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('http-equiv'))).toEqual(['Content-Security-Policy', 'content-type'])
   const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'a.svg', files }).html)
   expect([...svg.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('http-equiv'))).toEqual(['Content-Security-Policy'])
+})
+
+it('builds a preview without scripts, links, refreshes, or a base URL, behind the network-off policy', () => {
+  const files = new Map([
+    ['index.html', '<head><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example/"><link rel="stylesheet" href="a.css"><link rel="preconnect" href="https://evil.example/"></head><body><script>run()</script><script type="module">import "./m.js"</script><h1>Hi'],
+    ['a.css', 'h1{color:red}'],
+    ['m.js', 'export {}'],
+  ])
+  const page = parse(buildPreviewDocument({ entry: 'index.html', files }))
+  expect([...page.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('content'))).toEqual([FRAME_CSP])
+  expect(page.head.firstElementChild?.getAttribute('charset')).toBe('utf-8')
+  expect(page.querySelectorAll('script, link, base')).toHaveLength(0)
+  expect(page.querySelector('style')?.textContent).toBe('h1{color:red}')
+  expect(page.querySelector('h1')?.textContent).toBe('Hi')
+})
+
+it('treats references and paths that are not valid URLs as unresolvable, and text cut inside a character as valid', () => {
+  const files = new Map([
+    ['index.html', '<link rel="stylesheet" href="100%.css"><img src="/\\["><img src="cut.svg"><script type="module">import "./cut.js"</script>'],
+    ['100%.css', 'p{margin:0}'],
+    ['cut.svg', '<svg>\ud83d'],
+    ['cut.js', 'export const s = "\ud83d'],
+  ])
+  const page = parse(buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files }).html)
+  expect(page.querySelector('style')?.textContent).toBe('p{margin:0}')
+  const images = [...page.querySelectorAll('img')]
+  expect(images[0]?.getAttribute('src')).toBe('/\\[')
+  expect(images[1]?.getAttribute('src')).toBe('data:image/svg+xml;charset=utf-8,%3Csvg%3E%EF%BF%BD')
+  expect(page.querySelector('body script')?.textContent).toContain('%EF%BF%BD')
+  const odd = new Map([['/\\[.html', '<img src="cut.svg">'], ['cut.svg', '<svg/>']])
+  const preview = parse(buildPreviewDocument({ entry: '/\\[.html', files: odd }))
+  expect(preview.querySelector('img')?.getAttribute('src')).toBe('cut.svg')
 })
