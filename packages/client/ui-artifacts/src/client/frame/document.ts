@@ -1,5 +1,6 @@
 /**
- * Builds the self-contained document one board renders in its sandboxed frame. The frame has an opaque origin, so
+ * Builds the self-contained document one board renders in its sandboxed frame, a standalone copy for download, and the
+ * script-free preview of a page still being written. The frame has an opaque origin, so
  * relative references cannot load: scripts and stylesheets the entry names are inlined, a module's relative imports
  * become `data:` module URLs, relative SVG images become `data:` URLs, and every other file stays reachable through
  * the runtime's `fetch`. Bundled libraries the board uses enter as an import map of `data:` module URLs and as inlined
@@ -59,17 +60,22 @@ export interface FrameDocument {
 export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
   const init: FrameRuntimeInit = { nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry }
+  const runtime = doc.createElement('script')
+  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
+  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
+  doc.head.prepend(...policyMetas(doc), runtime)
+  return finish(doc, missing)
+}
+
+/** The network-off policy and the no-referrer policy, which precede everything else in a sandboxed document's head. */
+function policyMetas(doc: Document): [HTMLMetaElement, HTMLMetaElement] {
   const policy = doc.createElement('meta')
   policy.setAttribute('http-equiv', 'Content-Security-Policy')
   policy.setAttribute('content', FRAME_CSP)
   const referrer = doc.createElement('meta')
   referrer.setAttribute('name', 'referrer')
   referrer.setAttribute('content', 'no-referrer')
-  const runtime = doc.createElement('script')
-  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
-  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
-  doc.head.prepend(policy, referrer, runtime)
-  return finish(doc, missing)
+  return [policy, referrer]
 }
 
 /**
@@ -81,6 +87,21 @@ export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
 export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
   return finish(doc, missing)
+}
+
+/**
+ * Build a static preview of a page that is still being written: its stylesheets and SVG images inlined, every script
+ * and remaining link removed, and the network-off policy first in the head. The preview frame also runs no scripts;
+ * removing them keeps partial script text out of the document.
+ * @param input - the page's entry and the files written so far; the entry may end anywhere.
+ * @returns the HTML.
+ */
+export function buildPreviewDocument(input: Omit<StandaloneDocumentInput, 'kind'>): string {
+  const { doc } = assemble({ ...input, kind: 'html' })
+  // Links left after stylesheet inlining can only name other origins; a DNS prefetch hint escapes the frame policy.
+  for (const element of doc.querySelectorAll('script, link')) element.remove()
+  doc.head.prepend(...policyMetas(doc))
+  return finish(doc, []).html
 }
 
 function assemble(input: StandaloneDocumentInput): { doc: Document; missing: string[] } {
@@ -120,15 +141,30 @@ function finish(doc: Document, missing: readonly string[]): FrameDocument {
 const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/gu
 
 /**
- * Resolve a reference against a file path.
+ * Resolve a reference against a file path. A `%` that begins no valid escape stays in the path literally.
  * @param reference - a reference written in the file, such as a `src` or an import specifier.
  * @param from - path of the file that contains the reference.
- * @returns the referenced path, or undefined for an absolute URL or a fragment.
+ * @returns the referenced path, or undefined for an absolute URL, a fragment, or a reference or path that is not a
+ * valid URL.
  */
 export function resolvePath(reference: string, from: string): string | undefined {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(reference)) return undefined
-  const url = new URL(reference, new URL(from, 'https://artifact.invalid/'))
-  return decodeURIComponent(url.pathname.slice(1))
+  const root = 'https://artifact.invalid/'
+  if (!URL.canParse(from, root)) return undefined
+  const base = new URL(from, root)
+  if (!URL.canParse(reference, base)) return undefined
+  const path = new URL(reference, base).pathname.slice(1)
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    // decodeURIComponent throws only URIError, for a `%` that begins no valid UTF-8 escape.
+    return path
+  }
+}
+
+/** Percent-encode text for a `data:` URL; a lone surrogate, such as one cut off by streaming, becomes U+FFFD. */
+function dataText(text: string): string {
+  return encodeURIComponent(text.toWellFormed())
 }
 
 /**
@@ -165,8 +201,8 @@ class ModuleGraph {
       return undefined
     }
     this.active.add(path)
-    // encodeURIComponent keeps quotes, which would end the string literal the URL is written into.
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(this.rewrite(source, path)).replace(/'/gu, '%27')}`
+    // dataText keeps quotes, which would end the string literal the URL is written into.
+    const url = `data:text/javascript;charset=utf-8,${dataText(this.rewrite(source, path)).replace(/'/gu, '%27')}`
     this.active.delete(path)
     this.urls.set(path, url)
     return url
@@ -217,7 +253,7 @@ function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing
     if (path === undefined) continue
     const source = input.files.get(path)
     if (source === undefined) { missing.push(path); continue }
-    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`)
+    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${dataText(source)}`)
   }
 }
 

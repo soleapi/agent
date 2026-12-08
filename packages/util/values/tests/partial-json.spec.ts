@@ -395,6 +395,38 @@ describe('PartialArguments', () => {
   })
 
   describe('streaming readers', () => {
+    it('reads the source of a streaming nested value and reports changes at its length step', () => {
+      const view = new PartialArguments()
+      view.append('{"title":"T","files":[{"path":"a","content":"x')
+      expect(view.rawValue('files', { step: 4 })).toBe('[{"path":"a","content":"x')
+      expect(view.rawValue('title')).toBeUndefined()
+      expect(view.rawValue('absent')).toBeUndefined()
+      expect(appendAndRefresh(view, 'y')).toBe(false)
+      expect(view.rawValue('files', { step: 4 })).toBe('[{"path":"a","content":"xy')
+      expect(appendAndRefresh(view, 'zzz')).toBe(true)
+      view.append('"}],"n":1')
+      expect(view.rawValue('files')).toBe('[{"path":"a","content":"xyzzz"}]')
+      expect(view.rawValue('n')).toBe('1')
+      view.append(',"bad" 2')
+      expect(view.rawValue('n')).toBe('1')
+      const settled = view.settle('{"files":[]}')
+      expect(settled.rawValue('files')).toBe('[]')
+      expect(settled.refresh()).toBe(false)
+    })
+
+    it('stops raw source at an indexing error and serializes object-backed fields', () => {
+      const view = streamed(['{"a":[1,2]]', ',"b":3}'])
+      expect(view.rawValue('a')).toBe('[1,2]')
+      const scalar = streamed(['{"n":12 x'])
+      expect(scalar.rawValue('n')).toBe('12')
+      const object = PartialArguments.fromObject({ files: [{ path: 'a' }], title: 'T', n: null })
+      expect(object.rawValue('files')).toBe('[{"path":"a"}]')
+      expect(object.rawValue('n')).toBe('null')
+      expect(object.rawValue('title')).toBeUndefined()
+      expect(object.rawValue('absent')).toBeUndefined()
+      expect(PartialArguments.EMPTY.rawValue('files', { step: 0 })).toBeUndefined()
+    })
+
     it('distinguishes an open string, a closed string, a pending value, a closed value, and an absent key', () => {
       const view = new PartialArguments()
       view.append('{"file_path":"ab')

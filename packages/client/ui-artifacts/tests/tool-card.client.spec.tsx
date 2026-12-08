@@ -1,23 +1,29 @@
 // @vitest-environment jsdom
-/** The artifact tool card follows the call from progress to a published version or a failure. */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+/** The artifact tool card follows the call from live progress to a published version or a failure. */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import { afterEach, expect, it, vi } from 'vitest'
+import { PartialArguments } from '@deepseek-ai/dsh-util-values'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolResultNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ArtifactToolCard, cardMeta, type ArtifactToolCardProps } from '../src/client/ArtifactToolCard.tsx'
+import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
-/** The card's inputs at one stage, with only the result fields the card reads. */
+/** The card's inputs at one stage, with only the block fields the card reads. */
 interface Stage {
   readonly phase: ArtifactToolCardProps['phase']
   readonly toolName?: string
-  readonly block?: Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta'>>
+  readonly block?: { readonly args: PartialArguments } | Pick<ToolResultNode, 'isError' | 'content'> & Partial<Pick<ToolResultNode, 'error' | 'meta'>>
 }
 
 function cardProps(stage: Stage, open: (id: string) => void): ArtifactToolCardProps {
-  return { t: makeTranslate(en), open, toolName: 'artifact_create', ...stage } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
+  return { t: makeTranslate(en), open, toolName: 'artifact_create', block: { args: PartialArguments.EMPTY }, ...stage } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
 }
 
 function show(stage: Stage, open = vi.fn()) {
@@ -25,59 +31,228 @@ function show(stage: Stage, open = vi.fn()) {
   return open
 }
 
+/** Mount a preparing card and return a function that streams more argument text into it, as the chat republishes. */
+function stream(toolName: string, first: string, open = vi.fn()) {
+  const args = new PartialArguments()
+  args.append(first)
+  const view = render(<ArtifactToolCard {...cardProps({ phase: 'preparing', toolName, block: { args } }, open)} />)
+  return {
+    args,
+    view,
+    push(fragment: string) {
+      args.append(fragment)
+      args.refresh()
+      view.rerender(<ArtifactToolCard {...cardProps({ phase: 'preparing', toolName, block: { args } }, open)} />)
+    },
+    rerender(stage: Stage) { view.rerender(<ArtifactToolCard {...cardProps({ toolName, ...stage }, open)} />) },
+  }
+}
+
+function advance(ms: number): void {
+  act(() => { vi.advanceTimersByTime(ms) })
+}
+
+const tail = (): string | null => screen.queryByLabelText(en.liveCode)?.textContent ?? null
+const frame = (): HTMLIFrameElement | null => document.querySelector('iframe')
+
 const META = { id: 'art_k1_0123abcd', version: 2, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [] }
 
 it('reads recorded presentation metadata and rejects other forms', () => {
   expect(cardMeta(META)).toEqual({ id: META.id, version: 2, title: 'Todo', boards: META.boards })
+  expect(cardMeta({ ...META, note: 'Fix', changedFiles: 3 })).toEqual({ id: META.id, version: 2, title: 'Todo', boards: META.boards, note: 'Fix', changedFiles: 3 })
+  expect(cardMeta({ ...META, note: '', changedFiles: -1 })).toEqual(cardMeta(META))
+  expect(cardMeta({ ...META, note: 1, changedFiles: '3' })).toEqual(cardMeta(META))
+  expect(cardMeta({ ...META, changedFiles: 1.5 })).toEqual(cardMeta(META))
   expect(cardMeta(null)).toBeUndefined()
   expect(cardMeta({ ...META, version: '2' })).toBeUndefined()
   expect(cardMeta({ ...META, boards: [null] })).toBeUndefined()
   expect(cardMeta({ ...META, boards: [{ id: 'a', name: 1, kind: 'html' }] })).toBeUndefined()
 })
 
-it('shows progress while creating or updating', () => {
-  show({ phase: 'start' })
-  expect(screen.getAllByText(en.cardCreating).length).toBeGreaterThan(0)
-  cleanup()
-  show({ phase: 'preparing', toolName: 'artifact_edit' })
-  expect(screen.getAllByText(en.cardEditing).length).toBeGreaterThan(0)
+describe('while a call runs', () => {
+  it('shows generic progress before any argument arrives', () => {
+    show({ phase: 'start' })
+    expect(screen.getAllByText(en.cardCreating).length).toBeGreaterThan(0)
+    expect(tail()).toBeNull()
+    cleanup()
+    show({ phase: 'preparing', toolName: 'artifact_edit' })
+    expect(screen.getAllByText(en.cardEditing).length).toBeGreaterThan(0)
+  })
+
+  it('updates the title, the file being written, its size, and the code tail as arguments stream', () => {
+    const call = stream('artifact_create', '{"title":"To')
+    expect(screen.getAllByText('Creating "To"…').length).toBeGreaterThan(0)
+    call.push('do","files":[{"path":"index.html","content":"<h1>')
+    // Within the interval after the mount the card keeps the shown progress, then shows the newest.
+    expect(screen.getAllByText('Creating "To"…').length).toBeGreaterThan(0)
+    advance(250)
+    expect(screen.getAllByText('Creating "Todo"…').length).toBeGreaterThan(0)
+    expect(screen.getByText('Writing index.html')).toBeTruthy()
+    expect(screen.getByText('4 B')).toBeTruthy()
+    expect(tail()).toBe('<h1>')
+    const lines = Array.from({ length: 20 }, (_, index) => `<p>${String(index)}</p>`)
+    advance(1000)
+    call.push(`Todo</h1>\\n${lines.join('\\n')}`)
+    // A change after a quiet interval shows at once.
+    expect(tail()).toBe(lines.slice(8).join('\n'))
+    call.push('\\n<p>end</p>')
+    expect(tail()).toBe(lines.slice(8).join('\n'))
+    advance(250)
+    expect(tail()).toBe([...lines.slice(9), '<p>end</p>'].join('\n'))
+    call.push(`${'x'.repeat(2048)}"},{"path":"style.css","content":"body{color:red}`)
+    advance(250)
+    expect(screen.getByText('Writing style.css')).toBeTruthy()
+    expect(screen.getByText('15 B')).toBeTruthy()
+    expect(tail()).toBe('body{color:red}')
+    call.push('/* é */'.repeat(200))
+    advance(250)
+    expect(screen.getByText('1.6 KB')).toBeTruthy()
+  })
+
+  it('updates at most once per 250 milliseconds however often arguments arrive', () => {
+    const call = stream('artifact_create', '{"title":"T","files":[{"path":"a.md","content":"')
+    let shown = tail()
+    let changes = 0
+    for (let step = 0; step < 40; step++) {
+      call.push(`${String(step)}\\n`)
+      advance(25)
+      if (tail() !== shown) { changes++; shown = tail() }
+    }
+    // 1000 ms of arguments: one immediate change, then one per interval.
+    expect(changes).toBeLessThanOrEqual(5)
+    expect(changes).toBeGreaterThanOrEqual(4)
+  })
+
+  it('names the files an edit changes and shows the newest text', () => {
+    const call = stream('artifact_edit', '{"id":"art_k1_0123abcd","base_version":1,"edits":[{"path":"index.html","old_text":"a","new_text":"<b>bold')
+    expect(screen.getAllByText('Editing index.html').length).toBeGreaterThan(0)
+    expect(tail()).toBe('<b>bold')
+    expect(screen.queryByText(/^Writing/u)).toBeNull()
+    expect(frame()).toBeNull()
+    call.push('</b>"}],"write":[{"path":"app.js","content":"let n = 1')
+    advance(250)
+    expect(screen.getAllByText('Editing index.html, app.js').length).toBeGreaterThan(0)
+    expect(tail()).toBe('let n = 1')
+  })
+
+  it('never throws on malformed or truncated arguments', () => {
+    const call = stream('artifact_create', '{"title":"T","files":[{"path":"index.html","content":"<p>\\')
+    expect(tail()).toBe('<p>')
+    call.push('q bad escape"} ] ] }')
+    advance(250)
+    expect(tail()).toBe('<p>')
+    expect(screen.getAllByText('Creating "T"…').length).toBeGreaterThan(0)
+    cleanup()
+    const edit = stream('artifact_edit', '{"edits": [{"path": 12, "new_text": {"x": [}')
+    edit.push('"remove": [null, "a.js"')
+    advance(250)
+    expect(screen.getAllByText(en.cardEditing).length).toBeGreaterThan(0)
+    cleanup()
+    show({ phase: 'start', block: { args: PartialArguments.fromText('not json at all') } })
+    expect(screen.getAllByText(en.cardCreating).length).toBeGreaterThan(0)
+    cleanup()
+    // An escaped emoji cut between its surrogates, and references that are not valid URLs.
+    stream('artifact_create', `{"title":"T","files":[{"path":"a.svg","content":"<svg>\\ud83d"},{"path":"index.html","content":${JSON.stringify('<img src="100%.svg"><img src="/\\["><img src="a.svg"><p>ok')}`)
+    expect(frame()?.getAttribute('srcdoc')).toContain('<p>ok</p>')
+  })
+
+  it('previews a page being created without scripts or network, at most twice a second', () => {
+    const call = stream('artifact_create', '{"title":"T","files":[{"path":"style.css","content":"h1{color:red}"},{"path":"index.html","content":"<link rel=stylesheet href=style.css><h1>Hel')
+    const preview = frame()
+    expect(preview).not.toBeNull()
+    expect(preview!.getAttribute('sandbox')).toBe('')
+    expect(preview!.getAttribute('sandbox')).not.toContain('allow-scripts')
+    expect(preview!.title).toBe('Live preview of index.html')
+    const doc = new DOMParser().parseFromString(preview!.getAttribute('srcdoc')!, 'text/html')
+    expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toBe(FRAME_CSP)
+    expect(doc.querySelector('style')?.textContent).toBe('h1{color:red}')
+    expect(doc.querySelector('h1')?.textContent).toBe('Hel')
+    call.push('lo</h1><script>parent.x = 1</script><link rel=dns-prefetch href=//leak.example><p>more')
+    advance(250)
+    // The code tail moved on; the preview waits for its own interval.
+    expect(tail()).toContain('<p>more')
+    expect(frame()!.getAttribute('srcdoc')).not.toContain('more')
+    advance(250)
+    const later = frame()!.getAttribute('srcdoc')!
+    expect(later).toContain('<p>more</p>')
+    expect(later).not.toContain('<script')
+    expect(later).not.toContain('<link')
+    fireEvent.click(screen.getByRole('button', { name: en.livePreview }))
+    expect(frame()).toBeNull()
+    expect(screen.getByRole('button', { name: en.livePreview }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: en.livePreview }))
+    expect(frame()).not.toBeNull()
+    call.rerender({ phase: 'result', block: { isError: false, content: [], meta: { ...META, version: 1 } } })
+    expect(frame()).toBeNull()
+    expect(tail()).toBeNull()
+  })
+
+  it('offers no preview before an HTML file is written', () => {
+    stream('artifact_create', '{"title":"T","files":[{"path":"notes.md","content":"# a')
+    expect(frame()).toBeNull()
+    expect(screen.queryByRole('button', { name: en.livePreview })).toBeNull()
+  })
 })
 
-it('opens a published artifact beside the conversation', () => {
-  const open = show({ phase: 'result', block: { isError: false, content: [], meta: META } })
-  expect(screen.getByText('Version 2')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button'))
-  expect(open).toHaveBeenCalledWith('art_k1_0123abcd')
-  cleanup()
-  show({ phase: 'result', block: { isError: false, content: [], meta: { ...META, boards: [...META.boards, { id: 'b', name: 'B', kind: 'svg' }] } } })
-  expect(screen.getByText('Version 2, 2 boards')).toBeTruthy()
-})
+describe('once a call settles', () => {
+  it('opens a published artifact beside the conversation', () => {
+    const open = show({ phase: 'result', block: { isError: false, content: [], meta: META } })
+    expect(screen.getByText('Version 2')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button'))
+    expect(open).toHaveBeenCalledWith('art_k1_0123abcd')
+    cleanup()
+    show({ phase: 'result', block: { isError: false, content: [], meta: { ...META, boards: [...META.boards, { id: 'b', name: 'B', kind: 'svg' }] } } })
+    expect(screen.getByText('Version 2, 2 boards')).toBeTruthy()
+  })
 
-it('shows why a call was not published', () => {
-  show({ phase: 'result', block: { isError: true, error: { name: 'ToolError', code: 'artifacts/conflict', reason: 'base_version 1 is not the newest version' }, content: [] } })
-  expect(screen.getByText(en.cardFailed)).toBeTruthy()
-  expect(screen.getByText('base_version 1 is not the newest version')).toBeTruthy()
-  cleanup()
-  show({ phase: 'result', block: { isError: true, content: [{ type: 'text', text: 'bad edit' }, { type: 'reasoning', text: 'not shown' }] } })
-  expect(screen.getByText('bad edit')).toBeTruthy()
-  cleanup()
-  show({ phase: 'result', block: { isError: true, content: [] } })
-  expect(document.querySelectorAll('p')).toHaveLength(1)
-})
+  it('shows an edit\'s version, note, and changed file count, and still shows older edit results', () => {
+    const edit = (meta: object) => { show({ phase: 'result', toolName: 'artifact_edit', block: { isError: false, content: [], meta } }) }
+    edit({ ...META, version: 3, note: 'Darker header', changedFiles: 2 })
+    expect(screen.getByText('v3, 2 files changed')).toBeTruthy()
+    expect(screen.getByText('Darker header')).toBeTruthy()
+    cleanup()
+    edit({ ...META, version: 3, changedFiles: 1 })
+    expect(screen.getByText('v3, 1 file changed')).toBeTruthy()
+    cleanup()
+    edit({ ...META, version: 3, changedFiles: 0 })
+    expect(screen.getByText('v3')).toBeTruthy()
+    cleanup()
+    edit(META)
+    expect(screen.getByText('Version 2')).toBeTruthy()
+    expect(screen.getByText('Todo')).toBeTruthy()
+  })
 
-it('opens a creation it watched finish once, and not an edit or a call that had already finished', () => {
-  const open = vi.fn()
-  const result: Stage = { phase: 'result', block: { isError: false, content: [], meta: META } }
-  const view = render(<ArtifactToolCard {...cardProps({ phase: 'start' }, open)} />)
-  expect(open).not.toHaveBeenCalled()
-  view.rerender(<ArtifactToolCard {...cardProps(result, open)} />)
-  expect(open).toHaveBeenCalledWith(META.id)
-  view.rerender(<ArtifactToolCard {...cardProps(result, vi.fn())} />)
-  expect(open).toHaveBeenCalledTimes(1)
-  cleanup()
-  const edit = render(<ArtifactToolCard {...cardProps({ phase: 'start', toolName: 'artifact_edit' }, open)} />)
-  edit.rerender(<ArtifactToolCard {...cardProps({ ...result, toolName: 'artifact_edit' }, open)} />)
-  cleanup()
-  show(result, open)
-  expect(open).toHaveBeenCalledTimes(1)
+  it('shows why a call was not published', () => {
+    show({ phase: 'result', block: { isError: true, error: { name: 'ToolError', code: 'artifacts/conflict', reason: 'base_version 1 is not the newest version' }, content: [] } })
+    expect(screen.getByText(en.cardFailed)).toBeTruthy()
+    expect(screen.getByText('base_version 1 is not the newest version')).toBeTruthy()
+    cleanup()
+    show({ phase: 'result', block: { isError: true, content: [{ type: 'text', text: 'bad edit' }, { type: 'reasoning', text: 'not shown' }] } })
+    expect(screen.getByText('bad edit')).toBeTruthy()
+    cleanup()
+    show({ phase: 'result', block: { isError: true, content: [] } })
+    expect(document.querySelectorAll('p')).toHaveLength(1)
+  })
+
+  it('opens a creation or an edit it watched finish once, and not a call that had already finished', () => {
+    for (const toolName of ['artifact_create', 'artifact_edit']) {
+      const open = vi.fn()
+      const result: Stage = { phase: 'result', toolName, block: { isError: false, content: [], meta: META } }
+      const view = render(<ArtifactToolCard {...cardProps({ phase: 'start', toolName }, open)} />)
+      expect(open).not.toHaveBeenCalled()
+      view.rerender(<ArtifactToolCard {...cardProps(result, open)} />)
+      expect(open).toHaveBeenCalledWith(META.id)
+      view.rerender(<ArtifactToolCard {...cardProps(result, vi.fn())} />)
+      expect(open).toHaveBeenCalledTimes(1)
+      cleanup()
+      show(result, open)
+      expect(open).toHaveBeenCalledTimes(1)
+      cleanup()
+      const failed = vi.fn()
+      const failing = render(<ArtifactToolCard {...cardProps({ phase: 'start', toolName }, failed)} />)
+      failing.rerender(<ArtifactToolCard {...cardProps({ phase: 'result', toolName, block: { isError: true, content: [] } }, failed)} />)
+      expect(failed).not.toHaveBeenCalled()
+      cleanup()
+    }
+  })
 })

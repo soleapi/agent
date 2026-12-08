@@ -1,5 +1,6 @@
 Ask the agent for a page, tool, dashboard, mock-up, SVG graphic, or document to look at: it loads the artifacts skill and shows the result beside the conversation instead of in the reply.
 
+- **Live progress:** while the agent writes an artifact, its card in the conversation shows the title, the file being written with its size and last lines, and a live preview of the page that runs none of its scripts; Live preview turns the preview off. An edit's card names the files being edited. Once a version is published, the card shows its number, its note, and for an edit how many files changed, and the artifact opens beside the conversation.
 - **Boards and canvas:** an artifact shows one page, or several boards side by side on a canvas, such as a phone and a desktop layout or two color themes. Drag a board by its name to move it.
 - **Versions:** every change is a new version. Earlier versions stay readable, can be compared file by file, and can be restored as the newest version.
 - **Comments:** turn on Comment and click a board to pin a comment to that spot; the agent reads open comments and resolves them once it has made the changes.

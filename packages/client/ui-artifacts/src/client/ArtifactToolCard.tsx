@@ -1,8 +1,10 @@
 /** Transcript card of one `artifact_create` or `artifact_edit` call. */
-import { useEffect, useRef } from 'react'
-import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
+import { buildPreviewDocument } from './frame/document.ts'
+import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactToolCard.module.css'
 
@@ -21,10 +23,23 @@ export interface CardMeta {
   readonly version: number
   readonly title: string
   readonly boards: readonly { readonly id: string; readonly name: string; readonly kind: string }[]
+  /** The version note; absent when none was given or the result was recorded before notes were. */
+  readonly note?: string
+  /** Files an edit changed; absent on a creation and on results recorded before the count was. */
+  readonly changedFiles?: number
 }
 
+/** Shortest time between two updates of the running card's progress, in milliseconds. */
+const LIVE_INTERVAL_MS = 250
+
+/** Shortest time between two renders of the live preview, in milliseconds. */
+const PREVIEW_INTERVAL_MS = 500
+
+const NO_PROGRESS: LiveProgress = { title: undefined, paths: [], current: undefined, files: new Map(), entry: undefined }
+
 /**
- * Read the presentation metadata the artifact tools record.
+ * Read the presentation metadata the artifact tools record. Optional fields of another type are ignored, so a result
+ * recorded by any version of the tools still shows.
  * @param meta - the result's recorded presentation metadata.
  * @returns the published artifact, or undefined for metadata of another form.
  */
@@ -38,33 +53,138 @@ export function cardMeta(meta: unknown): CardMeta | undefined {
     if (typeof board.id !== 'string' || typeof board.name !== 'string' || typeof board.kind !== 'string') return undefined
     parsed.push({ id: board.id, name: board.name, kind: board.kind })
   }
-  return { id, version, title, boards: parsed }
+  const note = 'note' in meta && typeof meta.note === 'string' && meta.note !== '' ? meta.note : undefined
+  const changed = 'changedFiles' in meta ? meta.changedFiles : undefined
+  return {
+    id, version, title, boards: parsed,
+    ...note === undefined ? {} : { note },
+    ...typeof changed === 'number' && Number.isSafeInteger(changed) && changed >= 0 ? { changedFiles: changed } : {},
+  }
+}
+
+function sameProgress(a: LiveProgress, b: LiveProgress): boolean {
+  return a.title === b.title && a.entry === b.entry && a.paths.join('\n') === b.paths.join('\n')
+    && a.current?.path === b.current?.path && a.current?.text === b.current?.text
+    && a.files.size === b.files.size && [...a.files].every(([path, text]) => b.files.get(path) === text)
 }
 
 /**
- * Show a running call as shimmering progress, a failed call as its reason, and a published version as a row that
- * opens the artifact beside the conversation. A creation the card watched finish opens the artifact once; a card
- * mounted on a settled call, such as a reloaded transcript, does not.
+ * Follow a value that may change on every render, showing a change at most once per interval counted from the mount
+ * or the last shown change: a change after a quiet interval shows at once, and otherwise the newest value shows when
+ * the interval ends.
+ * @param value - the value of this render.
+ * @param interval - shortest time between two shown changes, in milliseconds.
+ * @param same - whether two values show the same.
+ * @returns the value to show.
+ */
+function useThrottled<T>(value: T, interval: number, same: (a: T, b: T) => boolean): T {
+  const [shown, setShown] = useState(value)
+  const shownAt = useRef(Date.now())
+  const latest = useRef(value)
+  latest.current = value
+  useEffect(() => {
+    if (same(shown, value)) return undefined
+    const show = (): void => {
+      shownAt.current = Date.now()
+      setShown(latest.current)
+    }
+    const wait = shownAt.current + interval - Date.now()
+    if (wait <= 0) { show(); return undefined }
+    const timer = setTimeout(show, wait)
+    return () => { clearTimeout(timer) }
+  })
+  return shown
+}
+
+/** File size as the running card shows it. */
+function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
+  const bytes = utf8Bytes(text)
+  return bytes < 1024 ? t('sizeBytes', { bytes }) : t('sizeKilobytes', { kilobytes: (bytes / 1024).toFixed(1) })
+}
+
+/**
+ * Show a running call's progress, a failed call as its reason, and a published version as a row that opens the
+ * artifact beside the conversation. While a creation streams, the card names its title and the file being written
+ * with its size and last lines, and previews its page without running scripts; while an edit streams, it names the
+ * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once; a
+ * card mounted on a settled call, such as a reloaded transcript, does not.
  * @param props - the tool call at its current stage, the panel opener, and copy.
  * @returns the card.
  */
 export function ArtifactToolCard(props: ArtifactToolCardProps) {
   const { t, open } = props
   const editing = props.toolName === 'artifact_edit'
+  const running = props.phase !== 'result'
   const meta = props.phase === 'result' && !props.block.isError ? cardMeta(props.block.meta) : undefined
-  const watched = useRef(props.phase !== 'result')
-  const created = editing ? undefined : meta?.id
+  const watched = useRef(running)
+  const published = meta?.id
   useEffect(() => {
-    if (created === undefined || !watched.current) return
+    if (published === undefined || !watched.current) return
     watched.current = false
-    open(created)
-  }, [created, open])
-  if (props.phase !== 'result') return <div className={css.card}><TextShimmer active>{t(editing ? 'cardEditing' : 'cardCreating')}</TextShimmer></div>
+    open(published)
+  }, [published, open])
+
+  const progress = useThrottled(running ? liveProgress(props.toolName, props.block.args) : NO_PROGRESS, LIVE_INTERVAL_MS, sameProgress)
+  const [previewing, setPreviewing] = useState(true)
+  const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
+  const { entry, files } = previewSource
+  const preview = useMemo(
+    () => !editing && previewing && entry !== undefined ? buildPreviewDocument({ entry, files }) : undefined,
+    [editing, previewing, entry, files],
+  )
+  const tail = progress.current === undefined ? '' : codeTail(progress.current.text)
+  const tailView = useRef<HTMLPreElement | null>(null)
+  useLayoutEffect(() => {
+    const view = tailView.current
+    if (view !== null) view.scrollTop = view.scrollHeight
+  }, [tail])
+
+  if (running) {
+    const { title, paths, current } = progress
+    const heading = editing
+      ? paths.length === 0 ? t('cardEditing') : t('cardEditingFiles', { paths: paths.join(', ') })
+      : title === undefined || title === '' ? t('cardCreating') : t('cardCreatingTitle', { title })
+    return (
+      <div className={css.card}>
+        <div className={css.live}>
+          <div className={css.liveHead}>
+            <TextShimmer active>{heading}</TextShimmer>
+            {!editing && progress.entry !== undefined && (
+              <Button size="sm" variant="toolbar" aria-pressed={previewing} onClick={() => { setPreviewing(value => !value) }}>{t('livePreview')}</Button>
+            )}
+          </div>
+          {!editing && current !== undefined && (
+            <div className={css.liveFile}>
+              <span className={css.livePath}>{t('cardWriting', { path: current.path })}</span>
+              <span className={css.liveSize}>{sizeLabel(t, current.text)}</span>
+            </div>
+          )}
+          {preview !== undefined && entry !== undefined && (
+            <iframe
+              className={css.preview}
+              // No sandbox token: the preview runs no scripts, submits no forms, and opens nothing.
+              sandbox=""
+              srcDoc={preview}
+              referrerPolicy="no-referrer"
+              title={t('livePreviewTitle', { path: entry })}
+              tabIndex={-1}
+            />
+          )}
+          {tail !== '' && <pre ref={tailView} className={css.tail} aria-label={t('liveCode')}>{tail}</pre>}
+        </div>
+      </div>
+    )
+  }
   const { block } = props
   if (meta === undefined) {
     const reason = block.error?.reason ?? block.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
     return <div className={css.card}><p className={css.failed}>{t('cardFailed')}</p>{reason !== '' && <p className={css.reason}>{reason}</p>}</div>
   }
+  const detail = editing && meta.changedFiles !== undefined
+    ? meta.changedFiles === 0 ? t('versionShort', { version: meta.version })
+      : meta.changedFiles === 1 ? t('cardEditOneFile', { version: meta.version })
+        : t('cardEditFiles', { version: meta.version, count: meta.changedFiles })
+    : meta.boards.length === 1 ? t('cardOneBoard', { version: meta.version }) : t('cardBoards', { version: meta.version, count: meta.boards.length })
   return (
     <div className={css.card}>
       <button type="button" className={css.row} onClick={() => { open(meta.id) }}>
@@ -76,9 +196,8 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
         </span>
         <span className={css.text}>
           <span className={css.title}>{meta.title}</span>
-          <span className={css.detail}>
-            {meta.boards.length === 1 ? t('cardOneBoard', { version: meta.version }) : t('cardBoards', { version: meta.version, count: meta.boards.length })}
-          </span>
+          <span className={css.detail}>{detail}</span>
+          {meta.note !== undefined && <span className={css.note}>{meta.note}</span>}
         </span>
         <span className={css.open}>{t('open')}</span>
       </button>

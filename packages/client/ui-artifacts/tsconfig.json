@@ -60,6 +60,9 @@
       "path": "../../util/crypto"
     },
     {
+      "path": "../../util/values"
+    },
+    {
       "path": "../../api/session-controller/tsconfig.client.json"
     },
     {
