@@ -43,10 +43,6 @@
   font-size: 13px;
 }
 
-.spacer {
-  flex: 1;
-}
-
 .notice {
   margin: 0 28px 8px;
   color: var(--dsw-alias-state-warn-label);
@@ -98,11 +94,20 @@
   overflow: hidden;
 }
 
+.cardInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding-right: 8px;
+}
+
 .cardMain {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 4px;
-  padding: 0 0 8px;
+  min-width: 0;
+  padding: 0 0 10px;
   border: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
@@ -133,13 +138,14 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* 120px tall and, through the grid's 240px columns, at least 236px wide: THUMBNAIL_BOX in thumbnail.ts. */
+/* 16:10 and, through the grid's 240px columns, at least 236px wide: THUMBNAIL_BOX in thumbnail.ts. */
 .thumb {
+  --thumb-tint: var(--dsw-alias-brand-primary);
   position: relative;
   display: grid;
   place-items: center;
-  height: 120px;
-  margin-bottom: 6px;
+  aspect-ratio: 16 / 10;
+  margin-bottom: 8px;
   overflow: hidden;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-document-preview);
@@ -150,7 +156,34 @@
   user-select: none;
 }
 
-.thumb:has(> .thumbFrame[data-loaded]) .thumbLabel {
+.thumb[data-kind='svg'] {
+  --thumb-tint: var(--dsw-alias-state-success-primary);
+}
+
+.thumb[data-kind='markdown'] {
+  --thumb-tint: var(--dsw-alias-state-warn-primary);
+}
+
+/* The thumbnail's surface while it shows its placeholder tile, and behind a page miniature until it loads. */
+.thumb:has(> .thumbTile) {
+  background: color-mix(in srgb, var(--thumb-tint) 6%, var(--dsw-alias-bg-layer-1));
+}
+
+.thumbTile {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--thumb-tint) 14%, var(--dsw-alias-bg-layer-1));
+  color: var(--thumb-tint);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: normal;
+  line-height: 1;
+}
+
+.thumb:has(> .thumbFrame[data-loaded]) .thumbTile {
   visibility: hidden;
 }
 
@@ -194,13 +227,14 @@
   line-height: 14px;
 }
 
-/* Sized to the board and scaled by LibraryThumbnail; the frame inside it paints the page background. */
+/* Sized to the board and scaled about its top-left corner by LibraryThumbnail; the frame inside it paints the page background. */
 .thumbFrame {
   position: absolute;
-  top: 50%;
-  left: 50%;
+  top: 0;
+  left: 0;
   overflow: hidden;
   opacity: 0;
+  transform-origin: 0 0;
 }
 
 .thumbFrame[data-loaded] {
@@ -210,20 +244,36 @@
 .title,
 .detail,
 .path {
-  padding: 0 12px;
+  padding: 0 0 0 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
 }
 
+.titleText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pinned {
+  display: inline-flex;
+  flex: none;
   color: var(--dsw-alias-brand-primary);
+}
+
+/* Above the stretched card button, so the pointer reaches the tooltip anchors; a click still opens the card. */
+.hint {
+  position: relative;
 }
 
 .detail,
@@ -233,13 +283,26 @@
   line-height: 18px;
 }
 
-/* Above the stretched card button. */
-.cardActions {
+/* Above the stretched card button; shown while the card is hovered or holds focus, while its menu is open, and always without hover. */
+.cardMore {
   position: relative;
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
-  padding: 0 8px 8px;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  opacity: 0;
+}
+
+.card:hover .cardMore,
+.card:focus-within .cardMore,
+.cardMore[aria-expanded='true'] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .cardMore {
+    opacity: 1;
+  }
 }
 
 .detailPage {
@@ -247,12 +310,61 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  container-type: inline-size;
 }
 
-.detailPage .header {
+/* One row at every width: only the title shrinks, and the continue button drops its label below 480px. */
+.detailHeader {
+  display: flex;
   flex-wrap: nowrap;
-  padding: 12px 16px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.headerIcon {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.detailTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue {
+  position: relative;
+  flex: none;
+  white-space: nowrap;
+}
+
+@container (max-width: 479px) {
+  .continue {
+    width: 28px;
+    padding: 0;
+  }
+
+  /* Hidden from view but kept as the button's accessible name. */
+  .continueLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 .viewer {

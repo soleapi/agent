@@ -1,6 +1,8 @@
 /** Thumbnail previews pick the first board, the cache reads again only for a new version, and slots bound loads. */
 import { expect, it, vi } from 'vitest'
-import { markdownExcerpt, PreviewCache, thumbnailPreview, thumbnailScale, ThumbnailSlots, viewDistance } from '../src/client/thumbnail.ts'
+import {
+  markdownExcerpt, PreviewCache, THUMBNAIL_BOX, thumbnailFill, thumbnailPreview, ThumbnailSlots, titleInitial, viewDistance,
+} from '../src/client/thumbnail.ts'
 import { board, snapshot } from './view-fixture.client.ts'
 
 it('previews the first board in reading order by its kind', () => {
@@ -29,10 +31,35 @@ it('excerpts the first heading and the first text lines of a Markdown document a
   expect(markdownExcerpt('`` ``\n# **\n#')).toEqual({ heading: undefined, lines: ['#'] })
 })
 
-it('fits a board whole into the thumbnail area without enlarging it', () => {
-  expect(thumbnailScale({ width: 1280, height: 800 })).toBe(0.15)
-  expect(thumbnailScale({ width: 2360, height: 100 })).toBe(0.1)
-  expect(thumbnailScale({ width: 100, height: 60 })).toBe(1)
+it('fills the thumbnail with a board from its top edge, with no empty band on any side', () => {
+  const box = { width: 320, height: 200 }
+  /** The scaled board's edges inside the thumbnail, with its top-left corner at the origin. */
+  const edges = (board: { width: number; height: number }) => {
+    const { scale, left } = thumbnailFill(board, box)
+    return { scale, left, right: left + board.width * scale, bottom: board.height * scale }
+  }
+  // A page fills the width exactly and is cropped below.
+  expect(edges({ width: 1280, height: 800 })).toEqual({ scale: 0.25, left: 0, right: 320, bottom: 200 })
+  expect(edges({ width: 1280, height: 4000 })).toEqual({ scale: 0.25, left: 0, right: 320, bottom: 1000 })
+  // A board narrower than the thumbnail is enlarged to fill its width.
+  expect(edges({ width: 160, height: 400 })).toEqual({ scale: 2, left: 0, right: 320, bottom: 800 })
+  // A short, wide board fills the height and is cropped equally left and right.
+  expect(edges({ width: 2000, height: 100 })).toEqual({ scale: 2, left: -1840, right: 2160, bottom: 200 })
+  const boards = [{ width: 1280, height: 800 }, { width: 390, height: 844 }, { width: 2360, height: 100 }, { width: 50, height: 50 }]
+  for (const board of boards) {
+    const { left, right, bottom } = edges(board)
+    expect(left).toBeLessThanOrEqual(0)
+    expect(right).toBeGreaterThanOrEqual(box.width - 1e-9)
+    expect(bottom).toBeGreaterThanOrEqual(box.height - 1e-9)
+  }
+  expect(thumbnailFill({ width: 1280, height: 800 }, THUMBNAIL_BOX).scale).toBeCloseTo(236 / 1280)
+})
+
+it('takes the first letter of a title for the placeholder tile', () => {
+  expect(titleInitial('  todo app')).toBe('T')
+  expect(titleInitial('数据看板')).toBe('数')
+  expect(titleInitial('😀 Party')).toBe('😀')
+  expect(titleInitial('   ')).toBeUndefined()
 })
 
 it('reads a preview again only when the newest version changes, retries a failed read, and forgets unlisted artifacts', async () => {
@@ -131,6 +158,25 @@ it('moves slots from holders that drifted away to nearer waiting holders when me
   slots.rebalance()
   expect(events.slice(2)).toEqual(['stop a', 'start c', 'stop b', 'start d'])
   new ThumbnailSlots(0).rebalance()
+})
+
+it('gives a request inside the view the slot of a holder outside it at once, never one from another holder inside it', () => {
+  const slots = new ThumbnailSlots(2)
+  const events: string[] = []
+  const take = (name: string, distance: number) => slots.request({
+    start: () => { events.push(`start ${name}`) }, stop: () => { events.push(`stop ${name}`) }, distance: () => distance,
+  })
+  // Cards just below the view asked first, as when their previews were read sooner.
+  take('below-1', 80)
+  take('below-2', 40)
+  expect(events).toEqual(['start below-1', 'start below-2'])
+  take('visible-1', 0)
+  expect(events.slice(2)).toEqual(['stop below-1', 'start visible-1'])
+  take('visible-2', 0)
+  expect(events.slice(4)).toEqual(['stop below-2', 'start visible-2'])
+  take('visible-3', 0)
+  take('below-3', 10)
+  expect(events).toHaveLength(6)
 })
 
 it('measures the gap between a box and the visible area', () => {

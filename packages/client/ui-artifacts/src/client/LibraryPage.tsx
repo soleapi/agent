@@ -8,8 +8,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { ArtifactView } from './ArtifactView.tsx'
 import type { ArtifactData } from './data.ts'
+import { DetailHeader } from './DetailHeader.tsx'
+import { LibraryCard } from './LibraryCard.tsx'
 import type { LibrarySnapshot } from './library-source.ts'
-import { LibraryThumbnail } from './LibraryThumbnail.tsx'
 import type { NS } from './locales.ts'
 import { ABSENT_PAGE_HEIGHT_LIMIT } from './page-height.ts'
 import { PreviewCache, ThumbnailSlots } from './thumbnail.ts'
@@ -18,7 +19,9 @@ import css from './LibraryPage.module.css'
 /** Thumbnail loading slots while the Host sends no `thumbnailLoads`; the Config default. */
 const ABSENT_THUMBNAIL_LOADS = 4
 /** Live page miniatures while the Host sends no `liveThumbnails`; the Config default. */
-const ABSENT_LIVE_THUMBNAILS = 8
+const ABSENT_LIVE_THUMBNAILS = 12
+/** How often the cards' relative change times are counted again, in milliseconds. */
+const CLOCK_MS = 60_000
 
 /** Library mirror and the actions the page offers. */
 export interface LibraryInjected {
@@ -58,8 +61,11 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
 
 /**
  * Render the library: a filter bar, the artifact cards with their thumbnails, and an empty or no-match state; selecting
- * a card shows the artifact in place with its actions. Thumbnail previews and loading slots are shared by every card
- * while the page is mounted. Thumbnails and the open artifact follow the application's light or dark theme.
+ * a card shows the artifact in place under a one-row header with its actions. Cards name their workspace folder only
+ * while the library holds more than one workspace, and their relative change times are counted again every minute.
+ * Pinning, opening the conversation, and deleting, after a confirmation, are in each card's and the header's action
+ * menu. Thumbnail previews and loading slots are shared by every card while the page is mounted. Thumbnails and the
+ * open artifact follow the application's light or dark theme.
  * @param props - library mirror, application theme, actions, and copy.
  * @returns the page.
  */
@@ -78,7 +84,13 @@ export function LibraryPage(props: LibraryPageProps) {
   const [openId, setOpenId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ArtifactRecord | null>(null)
   const [toast, setToast] = useState<string | null>(null)
-  const time = useMemo(() => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }), [])
+  const locale = t('intlLocale')
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale])
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const clock = setInterval(() => { setNow(Date.now()) }, CLOCK_MS)
+    return () => { clearInterval(clock) }
+  }, [])
 
   const ordered = useMemo(() => libraryOrder(artifacts ?? []), [artifacts])
   const workspaces = useMemo(() => [...new Set(ordered.flatMap(artifact => artifact.workspace ?? []))].sort(), [ordered])
@@ -92,7 +104,6 @@ export function LibraryPage(props: LibraryPageProps) {
   useEffect(() => { slots.live.setLimit(liveThumbnails) }, [slots, liveThumbnails])
   useEffect(() => { previews.retain(new Set(ordered.map(artifact => artifact.id))) }, [previews, ordered])
 
-  const openedSession = open?.sessionId
   const confirmRemove = (target: ArtifactRecord): void => {
     setDeleting(null)
     void remove(target.id).then((ok) => {
@@ -101,12 +112,11 @@ export function LibraryPage(props: LibraryPageProps) {
     })
   }
 
-  const actions = (artifact: ArtifactRecord) => (
-    <>
-      <Button size="sm" variant="ghost" onClick={() => { void pin(artifact.id, !artifact.pinned) }}>{artifact.pinned ? t('unpin') : t('pin')}</Button>
-      <Button size="sm" variant="ghost" onClick={() => { setDeleting(artifact) }}>{t('delete')}</Button>
-    </>
-  )
+  const togglePin = (artifact: ArtifactRecord) => (): void => { void pin(artifact.id, !artifact.pinned) }
+  const conversationOf = (artifact: ArtifactRecord): (() => void) | undefined => {
+    const { sessionId } = artifact
+    return openSession === undefined || sessionId === undefined ? undefined : () => { openSession(sessionId) }
+  }
 
   return (
     <div className={css.page}>
@@ -135,37 +145,18 @@ export function LibraryPage(props: LibraryPageProps) {
             ) : shown.length === 0 ? <p className={css.empty}>{t('libraryNoMatch')}</p> : (
               <ul className={css.grid}>
                 {shown.map(artifact => (
-                  <li key={artifact.id} className={css.card}>
-                    <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} hub={data.hub} theme={theme} t={t} />
-                    <button type="button" className={css.cardMain} onClick={() => { setOpenId(artifact.id) }}>
-                      <span className={css.title}>{artifact.pinned && <span className={css.pinned} aria-label={t('pin')}>● </span>}{artifact.title}</span>
-                      <span className={css.detail}>
-                        {t('versionShort', { version: artifact.head })}
-                        {artifact.boards > 1 ? ` · ${t('boards', { count: artifact.boards })}` : ''}
-                        {` · ${time.format(artifact.updatedAt)}`}
-                      </span>
-                      {artifact.workspace !== undefined && <span className={css.path}>{artifact.workspace}</span>}
-                    </button>
-                    <div className={css.cardActions}>{actions(artifact)}</div>
-                  </li>
+                  <LibraryCard key={artifact.id} artifact={artifact} now={now} showWorkspace={workspaces.length > 1} dateFormat={dateFormat}
+                    previews={previews} slots={slots} hub={data.hub} theme={theme} t={t} onOpen={() => { setOpenId(artifact.id) }}
+                    onPin={togglePin(artifact)} onDelete={() => { setDeleting(artifact) }} onOpenConversation={conversationOf(artifact)} />
                 ))}
               </ul>
             )}
         </>
       ) : (
         <div className={css.detailPage}>
-          <header className={css.header}>
-            <Button size="sm" variant="ghost" onClick={() => { setOpenId(null) }}>←</Button>
-            <h1 className={css.heading}>{open.title}</h1>
-            <span className={css.spacer} />
-            {openSession !== undefined && openedSession !== undefined && (
-              <Button size="sm" variant="ghost" onClick={() => { openSession(openedSession) }}>{t('openConversation')}</Button>
-            )}
-            {startChat !== undefined && (
-              <Button size="sm" variant="ghost" onClick={() => { startChat(t('continuePrompt', { title: open.title, id: open.id })) }}>{t('continueChat')}</Button>
-            )}
-            {actions(open)}
-          </header>
+          <DetailHeader artifact={open} t={t} onBack={() => { setOpenId(null) }} onPin={togglePin(open)}
+            onDelete={() => { setDeleting(open) }} onOpenConversation={conversationOf(open)}
+            onContinue={startChat === undefined ? undefined : () => { startChat(t('continuePrompt', { title: open.title, id: open.id })) }} />
           <div className={css.viewer}>
             <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} layoutRevision={open.layoutRevision}
               data={data} pageHeightLimit={pageHeightLimit} theme={theme} t={t} discuss={startChat} />
