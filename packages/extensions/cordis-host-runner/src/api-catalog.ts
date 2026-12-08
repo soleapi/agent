@@ -447,7 +447,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: '@Remote async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>',
         description: 'Read one version with every file\'s text.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version number; the newest when omitted.' }],
-        returns: 'the record, the version, and its files.',
+        returns: 'the record, the version with its boards at their effective positions, and its files.',
       },
       {
         signature: '@Remote async versions(id: string): Promise<ArtifactVersionSummary[]>',
@@ -480,6 +480,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the stored bytes after the writes.',
       },
       {
+        signature: '@Remote async layout(id: string): Promise<ArtifactBoardPosition[]>',
+        description: 'Read the board positions the user set by moving boards.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'one position per moved board, in board id order; it may name boards the newest version no longer has.',
+      },
+      {
+        signature: '@Remote async moveBoard(id: string, board: string, x: number, y: number): Promise<ArtifactBoardPosition[]>',
+        description: 'Keep a board\'s canvas position for every version of the artifact without publishing a version. The library is notified, so other views of the artifact read the new position.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'board', description: 'id of a board of the newest version.' }, { name: 'x', description: 'left edge on the canvas, an integer within ±100000.' }, { name: 'y', description: 'top edge on the canvas, an integer within ±100000.' }],
+        returns: 'every board position after the change.',
+      },
+      {
         signature: '@Remote async publish(id: string, baseVersion: number, change: ArtifactUserChange): Promise<ArtifactVersion>',
         description: 'Publish a version the user changed directly, authored by the user.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'baseVersion', description: 'the version the change was made from; it must still be the newest.' }, { name: 'change', description: 'file, board, title, and note changes; the store validates paths, sizes, and boards.' }],
@@ -487,7 +499,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote async restore(id: string, version: number, baseVersion: number): Promise<ArtifactVersion>',
-        description: 'Publish an earlier version\'s title, boards, and files again as the newest version.',
+        description: 'Publish an earlier version\'s title, boards, and files again as the newest version. Board positions the user set stay in effect.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version to restore.' }, { name: 'baseVersion', description: 'the newest version the user saw; it must still be the newest.' }],
         returns: 'the published version, authored as a restore of `version`.',
       },
@@ -6895,6 +6907,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ArtifactBoard {\n    readonly id: string;\n    readonly name: string;\n    readonly kind: BoardKind;\n    readonly entry: string;\n    readonly width: number;\n    readonly height: number;\n    readonly x: number;\n    readonly y: number;\n}',
   },
   {
+    name: 'ArtifactBoardPosition',
+    declaration: 'export interface ArtifactBoardPosition {\n    readonly board: string;\n    readonly x: number;\n    readonly y: number;\n}',
+  },
+  {
     name: 'ArtifactComment',
     declaration: 'export interface ArtifactComment extends ArtifactCommentInput {\n    readonly id: string;\n    readonly resolved: boolean;\n    readonly createdAt: number;\n}',
   },
@@ -6936,7 +6952,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArtifactStore',
-    declaration: 'export class ArtifactStore {\n    constructor(private readonly root: string, private readonly limits: StoreLimits);\n    async create(input: VersionInput, origin: ArtifactOrigin): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async publish(id: string, baseVersion: number, change: (base: VersionBase) => VersionInput | Promise<VersionInput>): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async get(id: string): Promise<ArtifactRecord | undefined>;\n    async list(): Promise<ArtifactRecord[]>;\n    async version(id: string, version?: number): Promise<ArtifactVersion>;\n    async versions(id: string): Promise<ArtifactVersionSummary[]>;\n    async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>;\n    async setPinned(id: string, pinned: boolean): Promise<ArtifactRecord>;\n    async comments(id: string): Promise<ArtifactComment[]>;\n    async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>;\n    async resolveComments(id: string, commentIds: readonly string[], resolved: boolean): Promise<ArtifactComment[]>;\n    async remove(id: string): Promise<boolean>;\n    async readStorage(id: string): Promise<Record<string, string>>;\n    async writeStorage(id: string, writes: readonly ArtifactStorageWrite[]): Promise<number>;\n    onChange(listener: (id: ArtifactId) => void): () => void;\n    async appendAsk(id: string, record: object): Promise<void>;\n}',
+    declaration: 'export class ArtifactStore {\n    constructor(private readonly root: string, private readonly limits: StoreLimits);\n    async create(input: VersionInput, origin: ArtifactOrigin): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async publish(id: string, baseVersion: number, change: (base: VersionBase) => VersionInput | Promise<VersionInput>): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async get(id: string): Promise<ArtifactRecord | undefined>;\n    async list(): Promise<ArtifactRecord[]>;\n    async version(id: string, version?: number): Promise<ArtifactVersion>;\n    async versions(id: string): Promise<ArtifactVersionSummary[]>;\n    async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>;\n    async layout(id: string): Promise<ArtifactBoardPosition[]>;\n    async moveBoard(id: string, position: ArtifactBoardPosition): Promise<ArtifactBoardPosition[]>;\n    async setPinned(id: string, pinned: boolean): Promise<ArtifactRecord>;\n    async comments(id: string): Promise<ArtifactComment[]>;\n    async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>;\n    async resolveComments(id: string, commentIds: readonly string[], resolved: boolean): Promise<ArtifactComment[]>;\n    async remove(id: string): Promise<boolean>;\n    async readStorage(id: string): Promise<Record<string, string>>;\n    async writeStorage(id: string, writes: readonly ArtifactStorageWrite[]): Pro /* …truncated — full shape in source */',
   },
   {
     name: 'ArtifactUserChange',
@@ -12320,7 +12336,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'VersionInput',
-    declaration: 'export interface VersionInput {\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: ReadonlyMap<string, string>;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n}',
+    declaration: 'export interface VersionInput {\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: ReadonlyMap<string, string>;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n    readonly placed?: readonly string[];\n}',
   },
   {
     name: 'ViewerPluginAccess',

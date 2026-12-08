@@ -1,6 +1,6 @@
 /** Versioned storage, validation, conflicts, page storage, trash, and malformed records of the artifact store. */
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -146,6 +146,95 @@ describe('artifact store', () => {
     expect((await s.list()).map(artifact => artifact.title)).toEqual(['A2', 'B'])
     await writeFile(join(root, 'items', first.artifact.id, 'artifact.json'), 'not json')
     expect((await s.list()).map(artifact => artifact.title)).toEqual(['B'])
+  })
+})
+
+describe('artifact board layout', () => {
+  const pair = (): VersionInput => input({ boards: [board(), board({ id: 'side', name: 'Side', x: 500 })] })
+  const positions = async (s: ArtifactStore, id: string, version?: number) =>
+    (await s.snapshot(id, version)).version.boards.map(entry => [entry.id, entry.x, entry.y])
+
+  it('keeps moved positions for every version without publishing one, and across reopening', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    const changes: string[] = []
+    s.onChange((id) => { changes.push(id) })
+    await new Promise(resolve => setTimeout(resolve, 2))
+    expect(await s.moveBoard(artifact.id, { board: 'side', x: 40, y: -900 })).toEqual([{ board: 'side', x: 40, y: -900 }])
+    expect(await s.moveBoard(artifact.id, { board: 'main', x: 1, y: 2 })).toEqual([{ board: 'main', x: 1, y: 2 }, { board: 'side', x: 40, y: -900 }])
+    expect(changes).toEqual([artifact.id, artifact.id])
+    const record = await s.get(artifact.id)
+    expect(record?.head).toBe(1)
+    expect(record!.updatedAt).toBeGreaterThan(artifact.updatedAt)
+    expect(await s.versions(artifact.id)).toHaveLength(1)
+    expect(await positions(s, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    expect((await s.version(artifact.id)).boards.map(entry => entry.x)).toEqual([0, 500])
+    expect(JSON.parse(await readFile(join(root, 'items', artifact.id, 'layout.json'), 'utf8'))).toEqual([{ board: 'main', x: 1, y: 2 }, { board: 'side', x: 40, y: -900 }])
+
+    const reopened = new ArtifactStore(root, LIMITS)
+    expect(await positions(reopened, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    await reopened.publish(artifact.id, 1, base => ({ ...pair(), boards: base.version.boards, title: 'Next' }))
+    expect(await positions(reopened, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    expect(await positions(reopened, artifact.id, 1)).toEqual([['main', 1, 2], ['side', 40, -900]])
+  })
+
+  it('ignores the position of a board a version lacks and applies it again when the board returns', async () => {
+    const { store: s } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await s.moveBoard(artifact.id, { board: 'side', x: 7, y: 8 })
+    await s.publish(artifact.id, 1, () => input())
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0]])
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'side', x: 7, y: 8 }])
+    await expect(s.moveBoard(artifact.id, { board: 'side', x: 1, y: 1 })).rejects.toThrow('Version 2 has no board "side".')
+    await s.publish(artifact.id, 2, () => pair())
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0], ['side', 7, 8]])
+  })
+
+  it('drops the positions of boards a new version places explicitly', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await s.publish(artifact.id, 1, () => ({ ...pair(), placed: ['side'] }))
+    expect(await readdir(join(root, 'items', artifact.id))).not.toContain('layout.json')
+    await s.moveBoard(artifact.id, { board: 'main', x: 3, y: 3 })
+    await s.moveBoard(artifact.id, { board: 'side', x: 9, y: 9 })
+    await s.publish(artifact.id, 2, () => ({ ...pair(), placed: ['side', 'gone'] }))
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'main', x: 3, y: 3 }])
+    expect(await positions(s, artifact.id)).toEqual([['main', 3, 3], ['side', 500, 0]])
+  })
+
+  it('reads an artifact stored before board positions existed, then moves its boards', async () => {
+    const { store: s, root } = await store()
+    const id = 'art_old_0123abcd'
+    const dir = join(root, 'items', id)
+    await mkdir(join(dir, 'versions'), { recursive: true })
+    const blob = (await s.create(input(), {})).version.files[0]!
+    await writeFile(join(dir, 'artifact.json'), JSON.stringify({ id, title: 'Old', boards: 2, kinds: ['html'], head: 1, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }))
+    await writeFile(join(dir, 'versions', '1.json'), JSON.stringify({
+      artifact: id, version: 1, title: 'Old', boards: pair().boards, files: [blob], author: { kind: 'user' }, createdAt: 1,
+    }))
+    expect(await s.layout(id)).toEqual([])
+    expect(await positions(s, id)).toEqual([['main', 0, 0], ['side', 500, 0]])
+    await s.moveBoard(id, { board: 'side', x: 10, y: 20 })
+    expect(await positions(s, id)).toEqual([['main', 0, 0], ['side', 10, 20]])
+    expect((await s.get(id))?.head).toBe(1)
+  })
+
+  it('refuses invalid moves and reads damaged positions as absent', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    for (const position of [{ board: 'side', x: 1.5, y: 0 }, { board: 'side', x: 0, y: 100_001 }, { board: 'Side', x: 0, y: 0 }, { board: 'side', x: 0, y: 0, z: 1 }]) {
+      await expect(s.moveBoard(artifact.id, position)).rejects.toMatchObject({ code: 'ARTIFACT_INVALID_REQUEST' })
+    }
+    await expect(s.moveBoard('art_zz_0000000a', { board: 'side', x: 0, y: 0 })).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(s.moveBoard('bad', { board: 'side', x: 0, y: 0 })).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(s.layout('art_zz_0000000a')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    const file = join(root, 'items', artifact.id, 'layout.json')
+    for (const text of ['{"side":{"x":1,"y":1}}', 'null', '[{"board":"side"']) {
+      await writeFile(file, text)
+      expect(await s.layout(artifact.id)).toEqual([])
+    }
+    await writeFile(file, JSON.stringify([{ board: 'side', x: 1, y: 1 }, { board: 'main', x: 'a', y: 0 }, 5, { board: 'side', x: 2, y: 2 }]))
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0], ['side', 2, 2]])
   })
 })
 

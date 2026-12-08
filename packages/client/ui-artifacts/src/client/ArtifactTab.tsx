@@ -20,8 +20,8 @@ export interface ArtifactTabInjected {
 export type ArtifactTabProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<typeof NS> & InjectFace<ArtifactTabInjected>
 
 /**
- * Show the artifact the tab's address names, following its newest version and comment count. Comment requests go to
- * this tab's session composer, and a docked tab can move itself to a floating panel.
+ * Show the artifact the tab's address names, following its newest version, comment count, and board positions. Comment
+ * and fix requests go to this tab's session composer, and a docked tab can move itself to a floating panel.
  * @param props - tab navigation and actions, the session, library mirror, data access, hand-off, and copy.
  * @returns the artifact view, or the missing state for an unknown address.
  */
@@ -31,13 +31,14 @@ export function ArtifactTab({ useTabInfo, useLibrary, data, discuss, sessionId, 
   const id = parseArtifactAddress(address)
   const head = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.head)
   const openComments = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.openComments)
+  const updatedAt = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.updatedAt)
   if (id === undefined) return <div className={css.status} role="status">{t('missing')}</div>
   const popOut = panel.isFloating ? undefined : () => {
     actions.openResource(address, { destination: 'float' })
     actions.close()
   }
   return (
-    <ArtifactView key={id} id={id} head={head} openComments={openComments} data={data} t={t} popOut={popOut}
+    <ArtifactView key={id} id={id} head={head} openComments={openComments} updatedAt={updatedAt} data={data} t={t} popOut={popOut}
       discuss={discuss === undefined ? undefined : (prompt) => { discuss(sessionId, prompt) }} />
   )
 }

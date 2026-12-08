@@ -2,8 +2,9 @@
  * Local artifacts: versioned pages, images, and documents an Agent makes for the user to look at beside the
  * conversation. The `artifact_create`, `artifact_edit`, `artifact_read`, and `artifact_list` tools are added for an
  * Agent after the bundled `artifacts` skill loads. Every change publishes a new immutable version; a version holds one
- * or more boards, shown as a single page or side by side on a canvas. The `artifacts` Remote namespace follows the
- * library and reads versions and page storage for the Client, which renders boards in a sandbox.
+ * or more boards, shown as a single page or side by side on a canvas. Board positions the user sets by moving boards
+ * are kept per artifact instead of as versions. The `artifacts` Remote namespace follows the library and reads
+ * versions and page storage for the Client, which renders boards in a sandbox.
  * @module @deepseek-ai/dsh-artifacts
  */
 import { readFile } from 'node:fs/promises'
@@ -23,8 +24,8 @@ import { PageAsk } from './ask.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import { ArtifactStore, BOARD_EXTENSIONS, type VersionInput } from './store.ts'
 import type {
-  ArtifactBoard, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem, ArtifactRecord, ArtifactSnapshot,
-  ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
+  ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem, ArtifactRecord,
+  ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -113,8 +114,8 @@ const BOARD_ITEM = {
     entry: { type: 'string', required: true, description: 'File this board renders: .html for html, .svg for svg, .md for markdown.' },
     width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop.' },
     height: { type: 'integer', description: 'Viewport height in CSS pixels, 120 to 4096; the page scrolls inside it.' },
-    x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right.' },
-    y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right.' },
+    x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
+    y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
   },
 } as const
 
@@ -276,7 +277,7 @@ export default class Artifacts extends TypertRemoteService {
    * Read one version with every file's text.
    * @param id - artifact id.
    * @param version - version number; the newest when omitted.
-   * @returns the record, the version, and its files.
+   * @returns the record, the version with its boards at their effective positions, and its files.
    */
   @Remote
   async snapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
@@ -344,6 +345,30 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
+   * Read the board positions the user set by moving boards.
+   * @param id - artifact id.
+   * @returns one position per moved board, in board id order; it may name boards the newest version no longer has.
+   */
+  @Remote
+  async layout(id: string): Promise<ArtifactBoardPosition[]> {
+    return await this.remote(id, undefined, async () => await this.store.layout(id))
+  }
+
+  /**
+   * Keep a board's canvas position for every version of the artifact without publishing a version. The library is
+   * notified, so other views of the artifact read the new position.
+   * @param id - artifact id.
+   * @param board - id of a board of the newest version.
+   * @param x - left edge on the canvas, an integer within ±100000.
+   * @param y - top edge on the canvas, an integer within ±100000.
+   * @returns every board position after the change.
+   */
+  @Remote
+  async moveBoard(id: string, board: string, x: number, y: number): Promise<ArtifactBoardPosition[]> {
+    return await this.remote(id, undefined, async () => await this.store.moveBoard(id, { board, x, y }))
+  }
+
+  /**
    * Publish a version the user changed directly, authored by the user.
    * @param id - artifact id.
    * @param baseVersion - the version the change was made from; it must still be the newest.
@@ -370,7 +395,8 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
-   * Publish an earlier version's title, boards, and files again as the newest version.
+   * Publish an earlier version's title, boards, and files again as the newest version. Board positions the user set
+   * stay in effect.
    * @param id - artifact id.
    * @param version - version to restore.
    * @param baseVersion - the newest version the user saw; it must still be the newest.
@@ -379,9 +405,9 @@ export default class Artifacts extends TypertRemoteService {
   @Remote
   async restore(id: string, version: number, baseVersion: number): Promise<ArtifactVersion> {
     return await this.remote(id, version, async () => {
-      const old = await this.store.snapshot(id, version)
+      const [old, stored] = await Promise.all([this.store.snapshot(id, version), this.store.version(id, version)])
       const published = await this.store.publish(id, baseVersion, () => ({
-        title: old.version.title, boards: old.version.boards, files: new Map(old.files.map(file => [file.path, file.text])),
+        title: stored.title, boards: stored.boards, files: new Map(old.files.map(file => [file.path, file.text])),
         author: { kind: 'restore', from: version },
       }))
       return published.version
@@ -632,6 +658,8 @@ export default class Artifacts extends TypertRemoteService {
         boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
         files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
         ...args.note === undefined ? {} : { note: args.note },
+        // A position the model writes replaces the one the user gave the board by moving it.
+        placed: (args.boards ?? []).filter(board => board.x !== undefined || board.y !== undefined).map(board => board.id),
       }
     })
     return resultOf(version)
@@ -642,10 +670,11 @@ export default class Artifacts extends TypertRemoteService {
     const { artifact, version } = snapshot
     const heading = `${artifact.id} "${version.title}", version ${String(version.version)} of ${String(artifact.head)}`
     if (args.path === undefined) {
+      const moved = new Set((await this.store.layout(artifact.id)).map(position => position.board))
       return [
         heading,
         'Boards:',
-        ...version.boards.map(board => `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})`),
+        ...version.boards.map(board => `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})${moved.has(board.id) ? ', placed there by the user' : ''}`),
         'Files:',
         ...version.files.map(file => `- ${file.path} (${String(file.bytes)} bytes)`),
         ...version.author.kind === 'user' ? ['The user edited this version directly.'] : [],

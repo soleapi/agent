@@ -1,7 +1,9 @@
 /** Shared fixtures of the artifact view specs: versions, boards, comments, and an in-memory data layer. */
+import { act } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot, ArtifactVersion,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
+  ArtifactVersion,
 } from '@deepseek-ai/dsh-artifacts/types'
 import { vi } from 'vitest'
 import type { ArtifactData } from '../src/client/data.ts'
@@ -22,6 +24,15 @@ export const NONCE = 'nonce-fixed'
 export function hello(frame: HTMLElement, nonce = NONCE): void {
   const source = (frame as HTMLIFrameElement).contentWindow
   window.dispatchEvent(new MessageEvent('message', { data: { type: 'dsh-artifact-hello', nonce }, source }))
+}
+
+/**
+ * Let React run the effects of renders that happened while a query waited, such as the one that inserted a frame, so
+ * the frame listens for its document's request before a spec posts one.
+ * @returns after those effects ran.
+ */
+export async function settled(): Promise<void> {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 
 export function board(id: string, kind: ArtifactBoard['kind'], entry: string, x = 0): ArtifactBoard {
@@ -64,6 +75,9 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
       return stored
     }),
     reportProblems: vi.fn(),
+    layout: vi.fn(async (): Promise<readonly ArtifactBoardPosition[]> => []),
+    moveBoard: vi.fn(async (_id: string, board: string, x: number, y: number): Promise<readonly ArtifactBoardPosition[]> =>
+      [{ board, x, y }]),
     publish: vi.fn(async (): Promise<ArtifactVersion> => { throw new Error('newer version exists') }),
     restore: vi.fn(async () => versions[1]!.version),
     ask: vi.fn(async (_id: string, prompt: string) => `answer: ${prompt}`),

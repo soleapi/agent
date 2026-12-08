@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 // The bare specifier resolves to the Node build, which requires Node built-ins the Client module table lacks.
 import { strToU8, zipSync } from 'fflate/browser'
 import type {
-  ArtifactBoard, ArtifactComment, ArtifactFileContent, ArtifactSnapshot, ArtifactVersionSummary, CommentAnchor,
+  ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactFileContent, ArtifactSnapshot, ArtifactVersionSummary, CommentAnchor,
 } from '@deepseek-ai/dsh-artifacts/types'
 import { Button, MarkdownText, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -30,6 +30,8 @@ export interface ArtifactViewProps extends PropsLocale<typeof NS> {
   readonly head: number | undefined
   /** Open comment count the library reports, so the comment list reloads when the agent resolves comments. */
   readonly openComments?: number | undefined
+  /** Last change time the library reports, so board positions moved in another view are read again. */
+  readonly updatedAt?: number | undefined
   readonly data: ArtifactData
   /** Put a request to the agent in a conversation's composer; absent where no conversation can take it. */
   readonly discuss?: ((prompt: string) => void) | undefined
@@ -58,12 +60,14 @@ interface PendingAsk {
 /**
  * Load the selected version (the newest unless the user picked another), its files, comments, and page storage, then
  * show the boards: one board fills the view, several share a canvas. The header switches between preview and code,
- * enters comment mode, picks or restores a version, reloads the frames, downloads the version, and pops the view out;
- * the footer summarizes the problems the pages reported, which also go to the Host for the agent to read.
+ * enters comment mode, picks or restores a version, reloads the frames, downloads the version, and pops the view out.
+ * Moving a board on the newest version keeps its position for the artifact without publishing a version. The footer
+ * summarizes the problems the pages reported, which also go to the Host for the agent to read; with a conversation,
+ * errors in the newest version can be handed to the agent to fix.
  * @param props - artifact id, library counters, data access, conversation and window actions, and copy.
  * @returns the view.
  */
-export function ArtifactView({ id, head, openComments, data, discuss, popOut, t }: ArtifactViewProps) {
+export function ArtifactView({ id, head, openComments, updatedAt, data, discuss, popOut, t }: ArtifactViewProps) {
   const [picked, setPicked] = useState<number | undefined>(undefined)
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [history, setHistory] = useState<readonly ArtifactVersionSummary[]>([])
@@ -80,6 +84,13 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
   const [draft, setDraft] = useState<{ readonly board: ArtifactBoard; readonly anchor: CommentAnchor; readonly text: string } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  // Positions the user moved boards to, applied over the loaded version's boards, which already carry the positions in
+  // effect when the version was read.
+  const [layout, setLayout] = useState<readonly ArtifactBoardPosition[]>([])
+  const keepLayout = useCallback((positions: readonly ArtifactBoardPosition[]) => {
+    // An unchanged reading keeps the state, so the view renders again only when a position changed.
+    setLayout(current => JSON.stringify(current) === JSON.stringify(positions) ? current : positions)
+  }, [])
   const links = useRef(new Map<string, FrameLink>())
   // "Allow for this view" covers the version the user saw when allowing it; a newer version asks again.
   const allowedVersion = useRef<number | undefined>(undefined)
@@ -87,6 +98,10 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
   const pendingAsks = useRef<readonly PendingAsk[]>([])
   pendingAsks.current = asks
   const lastLoad = useRef<{ readonly id: string; readonly version: number; readonly reloads: number } | undefined>(undefined)
+  // Library change time whose board positions the view has read.
+  const layoutChange = useRef(updatedAt)
+  // Sends the problems waiting for the report delay at once; undefined when none are waiting.
+  const sendReport = useRef<(() => void) | undefined>(undefined)
   const target = picked ?? head
 
   useEffect(() => data.hub.retain(id), [data.hub, id])
@@ -136,16 +151,35 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
     return () => { stale.abort() }
   }, [data, id, openComments])
 
+  useEffect(() => {
+    // A loaded version carries the positions in effect when it was read; a later library change reads them again.
+    if (layoutChange.current === updatedAt) return
+    layoutChange.current = updatedAt
+    const stale = new AbortController()
+    data.layout(id).then(
+      (positions) => { if (!stale.signal.aborted) keepLayout(positions) },
+      // The positions shown stay until the library reports the next change.
+      (_error: unknown) => {},
+    )
+    return () => { stale.abort() }
+  }, [data, id, updatedAt, keepLayout])
+
   const shown = loaded.state === 'ready' ? loaded.snapshot.version.version : undefined
   useEffect(() => {
     if (shown === undefined || problems.size === 0) return
-    const timer = setTimeout(() => {
+    const send = (): void => {
+      sendReport.current = undefined
       for (const [board, list] of problems) {
         const reported = list.map(({ level, message, line }) => line === undefined ? { level, message } : { level, message, line })
         data.reportProblems(id, shown, board, reported)
       }
-    }, REPORT_DELAY_MS)
-    return () => { clearTimeout(timer) }
+    }
+    const timer = setTimeout(send, REPORT_DELAY_MS)
+    sendReport.current = () => { clearTimeout(timer); send() }
+    return () => {
+      clearTimeout(timer)
+      sendReport.current = undefined
+    }
   }, [data, id, problems, shown])
 
   const onDiagnostics = useCallback((board: string, list: readonly FrameDiagnostic[]) => {
@@ -167,7 +201,8 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
   if (loaded.state === 'loading') return <div className={css.status} role="status">{t('loading')}</div>
   if (loaded.state === 'missing') return <div className={css.status} role="status">{t('missing')}</div>
   const { snapshot, files, texts, generation } = loaded
-  const { version, boards, author, title } = snapshot.version
+  const { version, author, title } = snapshot.version
+  const boards = placeBoards(snapshot.version.boards, layout)
   const latest = version === head
   const open = comments.filter(comment => !comment.resolved)
 
@@ -212,9 +247,24 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
   }
   const move = latest && boards.length > 1
     ? (board: ArtifactBoard, x: number, y: number): void => {
-      attempt(data.publish(id, version, {
-        boards: boards.map(entry => entry.id === board.id ? { ...entry, x, y } : entry), note: t('movedNote', { board: board.name }),
-      }), reason => t('saveFailed', { reason }))
+      // The board stays where it was dropped while the Host saves it.
+      setLayout(current => [...current.filter(position => position.board !== board.id), { board: board.id, x, y }])
+      data.moveBoard(id, board.id, x, y).then(
+        (positions) => { keepLayout(positions); setNotice(null) },
+        (error: unknown) => {
+          setNotice(t('saveFailed', { reason: error instanceof Error ? error.message : String(error) }))
+          data.layout(id).then(keepLayout, (_unreadable: unknown) => {
+            // The saved positions cannot be read; the dropped position stays until the library reports the next change.
+          })
+        },
+      )
+    }
+    : undefined
+  const fix = latest && errors > 0 && discuss !== undefined
+    ? (): void => {
+      // The agent reads the problems the Host holds, so the waiting report goes first.
+      sendReport.current?.()
+      discuss(t('fixErrors', { title, id }))
     }
     : undefined
 
@@ -331,21 +381,40 @@ export function ArtifactView({ id, head, openComments, data, discuss, popOut, t 
         </form>
       )}
       <footer className={css.footer}>
-        <button type="button" className={css.health} data-errors={errors > 0 || undefined} aria-expanded={showProblems}
-          onClick={() => { setShowProblems(value => !value) }} disabled={all.length === 0}>
-          {all.length === 0 ? t('healthy') : t('problems', { errors, warnings: all.length - errors })}
-        </button>
+        <div className={css.footerStart}>
+          <button type="button" className={css.health} data-errors={errors > 0 || undefined} aria-expanded={showProblems}
+            onClick={() => { setShowProblems(value => !value) }} disabled={all.length === 0}>
+            {all.length === 0 ? t('healthy') : t('problems', { errors, warnings: all.length - errors })}
+          </button>
+          {fix !== undefined && !showProblems && <Button size="sm" variant="ghost" onClick={fix}>{t('fixWithAgent')}</Button>}
+        </div>
         <span className={css.meta}>{t('versionShort', { version })} · {authorLabel}</span>
       </footer>
       {showProblems && all.length > 0 && (
-        <ul className={css.problems} aria-label={t('problemsTitle')}>
-          {all.map((problem, index) => (
-            <li key={index} data-level={problem.level}>{problem.message}{problem.line === undefined ? '' : ` (${String(problem.line)})`}</li>
-          ))}
-        </ul>
+        <section className={css.problems} aria-label={t('problemsTitle')}>
+          <ul className={css.problemList}>
+            {all.map((problem, index) => (
+              <li key={index} data-level={problem.level}>{problem.message}{problem.line === undefined ? '' : ` (${String(problem.line)})`}</li>
+            ))}
+          </ul>
+          {fix !== undefined && <Button size="sm" variant="primary" className={css.send} onClick={fix}>{t('fixWithAgent')}</Button>}
+        </section>
       )}
     </div>
   )
+}
+
+/**
+ * Boards at their effective positions.
+ * @param boards - the loaded version's boards.
+ * @param layout - the positions the user moved boards to.
+ * @returns the boards, each moved to the user's position when it has one.
+ */
+function placeBoards(boards: readonly ArtifactBoard[], layout: readonly ArtifactBoardPosition[]): readonly ArtifactBoard[] {
+  return boards.map((board) => {
+    const position = layout.find(entry => entry.board === board.id)
+    return position === undefined ? board : { ...board, x: position.x, y: position.y }
+  })
 }
 
 function MarkdownBoard({ text, t }: { readonly text: string } & PropsLocale<typeof NS>) {

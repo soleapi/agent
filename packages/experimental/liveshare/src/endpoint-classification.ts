@@ -190,6 +190,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'artifacts/comments': 'owner-only', // owner local artifact library
   'artifacts/delete': 'owner-only', // owner local artifact library
   'artifacts/follow': 'owner-only', // owner local artifact library
+  'artifacts/layout': 'owner-only', // owner local artifact library
+  'artifacts/moveBoard': 'owner-only', // owner local artifact library
   'artifacts/pin': 'owner-only', // owner local artifact library
   'artifacts/publish': 'owner-only', // owner local artifact library
   'artifacts/reportProblems': 'owner-only', // owner local artifact library

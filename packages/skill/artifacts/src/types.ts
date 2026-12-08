@@ -59,6 +59,20 @@ export interface ArtifactBoard {
   readonly y: number
 }
 
+/**
+ * Canvas position the user gave one board by moving it. It belongs to the artifact rather than to a version: it applies
+ * to the board with this id in every version, including restored ones, and wins over that board's `x` and `y` until an
+ * Agent's edit places the board explicitly.
+ */
+export interface ArtifactBoardPosition {
+  /** Board id. */
+  readonly board: string
+  /** Left edge on the canvas in CSS pixels. */
+  readonly x: number
+  /** Top edge on the canvas in CSS pixels. */
+  readonly y: number
+}
+
 /** Who produced a version. */
 export type ArtifactAuthor =
   | { readonly kind: 'agent'; readonly sessionId: string; readonly callId: string }
@@ -94,7 +108,7 @@ export interface ArtifactRecord {
   readonly openComments: number
   /** Unix epoch milliseconds. */
   readonly createdAt: number
-  /** Unix epoch milliseconds of the newest version, comment, or metadata change. */
+  /** Unix epoch milliseconds of the newest version, comment, board move, or metadata change. */
   readonly updatedAt: number
 }
 
@@ -121,6 +135,7 @@ export interface ArtifactFileContent {
 /** One version with every file's text. */
 export interface ArtifactSnapshot {
   readonly artifact: ArtifactRecord
+  /** The version, its boards at their effective positions: the user's board positions over the version's own. */
   readonly version: ArtifactVersion
   readonly files: readonly ArtifactFileContent[]
 }

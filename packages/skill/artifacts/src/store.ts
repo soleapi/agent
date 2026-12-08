@@ -1,8 +1,10 @@
 /**
  * Local artifact store. File contents are kept once per SHA-256 under `blobs/`; each artifact is a directory under
- * `items/` holding `artifact.json`, one immutable `versions/<n>.json` per version, and `storage.json` for its pages'
- * storage. A version file is written before the `artifact.json` that names it as head, so a listed head always exists.
- * Writes to one artifact are serialized; a deleted artifact's directory moves to `trash/`.
+ * `items/` holding `artifact.json`, one immutable `versions/<n>.json` per version, `storage.json` for its pages'
+ * storage, and `layout.json` for the board positions the user set by moving boards. A version file is written before
+ * the `artifact.json` that names it as head, so a listed head always exists. An artifact without `layout.json`, such as
+ * one stored before board positions existed, has no moved boards. Writes to one artifact are serialized; a deleted
+ * artifact's directory moves to `trash/`.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises'
@@ -13,8 +15,8 @@ import { z } from 'zod'
 import { checkPath } from './edit.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactComment, ArtifactCommentInput, ArtifactFileContent, ArtifactId, ArtifactRecord,
-  ArtifactSnapshot, ArtifactStorageWrite, CommentAnchor,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactFileContent, ArtifactId,
+  ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, CommentAnchor,
   ArtifactVersion, ArtifactVersionSummary, BlobHash, BoardKind,
 } from './types.ts'
 
@@ -61,6 +63,8 @@ export interface VersionInput {
   readonly files: ReadonlyMap<string, string>
   readonly author: ArtifactAuthor
   readonly note?: string
+  /** Board ids the author placed explicitly; publishing drops the user's positions of these boards. */
+  readonly placed?: readonly string[]
 }
 
 /** Where a new artifact came from. */
@@ -146,6 +150,45 @@ const commentSchema = commentInputSchema.extend({
 
 const commentsSchema = z.array(commentSchema)
 
+const positionSchema = z.object({
+  board: z.string().regex(BOARD_ID),
+  x: z.number().int().min(-MAX_COORDINATE).max(MAX_COORDINATE),
+  y: z.number().int().min(-MAX_COORDINATE).max(MAX_COORDINATE),
+}).strict()
+
+/**
+ * Validate stored board positions, keeping each well-formed entry and the last one per board.
+ * @param value - parsed `layout.json`, or undefined when absent or malformed.
+ * @returns positions by board id, empty when the file is absent or not an array.
+ */
+function parseLayout(value: unknown): Map<string, ArtifactBoardPosition> {
+  const layout = new Map<string, ArtifactBoardPosition>()
+  if (!Array.isArray(value)) return layout
+  for (const entry of value) {
+    const parsed = positionSchema.safeParse(entry)
+    if (parsed.success) layout.set(parsed.data.board, parsed.data)
+  }
+  return layout
+}
+
+/** Positions in board id order. */
+function positionsOf(layout: ReadonlyMap<string, ArtifactBoardPosition>): ArtifactBoardPosition[] {
+  return [...layout.values()].sort((left, right) => left.board.localeCompare(right.board))
+}
+
+/**
+ * Boards at their effective positions.
+ * @param boards - a version's boards.
+ * @param layout - the user's positions by board id; positions of boards absent from `boards` are ignored.
+ * @returns the boards, each moved to the user's position when it has one.
+ */
+function placeBoards(boards: readonly ArtifactBoard[], layout: ReadonlyMap<string, ArtifactBoardPosition>): ArtifactBoard[] {
+  return boards.map((board) => {
+    const position = layout.get(board.id)
+    return position === undefined ? board : { ...board, x: position.x, y: position.y }
+  })
+}
+
 /**
  * Validate stored page storage. Built with `Object.fromEntries` rather than a zod record, which assigns keys and so
  * drops a page key named `__proto__`.
@@ -219,6 +262,10 @@ export class ArtifactStore {
       const input = await change(base)
       const createdAt = Date.now()
       const version = await this.writeVersion(artifactId, base.artifact.head + 1, input, createdAt)
+      if (input.placed !== undefined && input.placed.length > 0) {
+        const layout = await this.readLayout(artifactId)
+        if (input.placed.filter(board => layout.delete(board)).length > 0) await this.writeLayout(artifactId, layout)
+      }
       const artifact: ArtifactRecord = {
         ...base.artifact, title: version.title, ...summaryOf(version), head: version.version, updatedAt: createdAt,
       }
@@ -293,17 +340,51 @@ export class ArtifactStore {
   }
 
   /**
-   * Read one version with every file's text.
+   * Read one version with every file's text, its boards at their effective positions.
    * @param id - artifact id.
    * @param version - version number; the newest when omitted.
-   * @returns the record, the version, and its files in version order.
+   * @returns the record, the version with the user's board positions applied, and its files in version order.
    */
   async snapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
+    const snapshot = await this.storedSnapshot(id, version)
+    const boards = placeBoards(snapshot.version.boards, await this.readLayout(snapshot.artifact.id))
+    return { ...snapshot, version: { ...snapshot.version, boards } }
+  }
+
+  /**
+   * Read the board positions the user set by moving boards.
+   * @param id - artifact id.
+   * @returns one position per moved board, in board id order; it may name boards the newest version no longer has.
+   */
+  async layout(id: string): Promise<ArtifactBoardPosition[]> {
     const artifact = await this.require(id)
-    const stored = await this.version(artifact.id, version)
-    const files: ArtifactFileContent[] = []
-    for (const file of stored.files) files.push({ path: file.path, text: await this.readBlob(file.hash) })
-    return { artifact, version: stored, files }
+    return positionsOf(await this.readLayout(artifact.id))
+  }
+
+  /**
+   * Keep a board's canvas position for every version without publishing one, and mark the record updated.
+   * @param id - artifact id.
+   * @param position - untrusted position from the Client, validated here; the board must be in the newest version.
+   * @returns every board position after the change.
+   */
+  async moveBoard(id: string, position: ArtifactBoardPosition): Promise<ArtifactBoardPosition[]> {
+    const parsed = positionSchema.safeParse(position)
+    if (!parsed.success) {
+      throw new ArtifactError(`Invalid board position: ${parsed.error.issues.map(issue => `${issue.path.join('.')} ${issue.message}`).join('; ')}.`, 'ARTIFACT_INVALID_REQUEST')
+    }
+    const artifactId = this.requireId(id)
+    return await this.serialize(artifactId, async () => {
+      const head = await this.version(artifactId)
+      if (!head.boards.some(board => board.id === parsed.data.board)) {
+        throw new ArtifactError(`Version ${String(head.version)} has no board "${parsed.data.board}".`, 'ARTIFACT_INVALID_REQUEST')
+      }
+      const layout = await this.readLayout(artifactId)
+      layout.set(parsed.data.board, parsed.data)
+      await this.writeLayout(artifactId, layout)
+      await this.writeRecord({ ...await this.require(artifactId), updatedAt: Date.now() })
+      this.changed(artifactId)
+      return positionsOf(layout)
+    })
   }
 
   /**
@@ -438,8 +519,26 @@ export class ArtifactStore {
   }
 
   private async base(id: ArtifactId): Promise<VersionBase> {
-    const snapshot = await this.snapshot(id)
+    const snapshot = await this.storedSnapshot(id)
     return { artifact: snapshot.artifact, version: snapshot.version, files: new Map(snapshot.files.map(file => [file.path, file.text])) }
+  }
+
+  /** One version with every file's text and its boards at the positions the version stores. */
+  private async storedSnapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
+    const artifact = await this.require(id)
+    const stored = await this.version(artifact.id, version)
+    const files: ArtifactFileContent[] = []
+    for (const file of stored.files) files.push({ path: file.path, text: await this.readBlob(file.hash) })
+    return { artifact, version: stored, files }
+  }
+
+  private async readLayout(id: ArtifactId): Promise<Map<string, ArtifactBoardPosition>> {
+    return parseLayout(await readJson(join(this.itemDir(id), 'layout.json')))
+  }
+
+  /** Runs inside the artifact's queue. */
+  private async writeLayout(id: ArtifactId, layout: ReadonlyMap<string, ArtifactBoardPosition>): Promise<void> {
+    await writeFileAtomic(join(this.itemDir(id), 'layout.json'), `${JSON.stringify(positionsOf(layout))}\n`, { mode: FILE_MODE, dirMode: DIR_MODE })
   }
 
   private async writeVersion(id: ArtifactId, number: number, input: VersionInput, createdAt: number): Promise<ArtifactVersion> {

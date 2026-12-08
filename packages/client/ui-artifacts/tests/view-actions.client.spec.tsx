@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /** The artifact view's user actions: comments, page model requests, restore, download, board moves, and code edits. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
+import type { ArtifactBoardPosition, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, hello, ID, snapshot, t } from './view-fixture.client.ts'
+import { board, fakeData, hello, ID, settled, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -32,6 +32,7 @@ const frameOf = (id: string): Promise<HTMLIFrameElement> => waitFor(() => {
 
 async function loadedFrame(title = 'MAIN'): Promise<HTMLElement> {
   const frame = await screen.findByTitle(title)
+  await settled()
   act(() => { hello(frame); fireEvent.load(frame) })
   return frame
 }
@@ -204,27 +205,100 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
 })
 
-it('moves boards of the newest version and reports a refused move', async () => {
+it('keeps moved board positions without publishing, reports a refused move, and follows moves made elsewhere', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }), 2: snapshot(2, boards, { ...page, 'a.md': 'doc' }) })
-  render(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  const view = render(<ArtifactView id={ID} head={2} updatedAt={1} data={data} t={t} />)
   const label = await screen.findByRole('button', { name: /^DOC/u })
+  const left = (): string => (label.closest('section') as HTMLElement).style.left
+  expect(data.layout).not.toHaveBeenCalled()
   const drag = (): void => {
     fireEvent.pointerDown(label, { button: 0, pointerId: 1, clientX: 0, clientY: 0 })
     fireEvent.pointerMove(label, { pointerId: 1, clientX: 400, clientY: 400 })
     fireEvent.pointerUp(label, { pointerId: 1 })
   }
+  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('no such board'))
   drag()
-  expect(await screen.findByText('Not saved: newer version exists')).toBeTruthy()
-  vi.mocked(data.publish).mockResolvedValueOnce(snapshotVersion())
+  expect(left()).not.toBe('500px')
+  expect(await screen.findByText('Not saved: no such board')).toBeTruthy()
+  await waitFor(() => { expect(left()).toBe('500px') })
+  expect(data.layout).toHaveBeenCalledTimes(1)
   drag()
   await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
-  const [, base, change] = vi.mocked(data.publish).mock.calls[1]!
-  expect(base).toBe(2)
-  expect(change.note).toBe('Moved DOC')
-  expect(change.boards?.map(entry => entry.id === 'doc' ? entry.x > 500 : entry.x === 0)).toEqual([true, true])
+  const [artifact, moved, x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  expect([artifact, moved]).toEqual([ID, 'doc'])
+  expect(x).toBeGreaterThan(500)
+  expect(y).toBeGreaterThan(0)
+  expect(left()).toBe(`${String(x)}px`)
+  expect(data.publish).not.toHaveBeenCalled()
+
+  vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 900, y: 40 }, { board: 'gone', x: 1, y: 1 }])
+  view.rerender(<ArtifactView id={ID} head={2} updatedAt={2} data={data} t={t} />)
+  await waitFor(() => { expect(left()).toBe('900px') })
+  vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
+  view.rerender(<ArtifactView id={ID} head={2} updatedAt={3} data={data} t={t} />)
+  await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(3) })
+  expect(left()).toBe('900px')
+  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  vi.mocked(data.layout).mockReturnValueOnce(late.promise)
+  view.rerender(<ArtifactView id={ID} head={2} updatedAt={4} data={data} t={t} />)
+  view.rerender(<ArtifactView id={ID} head={2} updatedAt={5} data={data} t={t} />)
+  await waitFor(() => { expect(left()).toBe('500px') })
+  await act(async () => { late.resolve([{ board: 'doc', x: 1, y: 1 }]); await late.promise })
+  expect(left()).toBe('500px')
+  vi.mocked(data.moveBoard).mockRejectedValueOnce('refused')
+  vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
+  drag()
+  expect(await screen.findByText('Not saved: refused')).toBeTruthy()
+  await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(6) })
   fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
   await waitFor(() => { expect(screen.getByRole('button', { name: /^DOC/u }).hasAttribute('data-movable')).toBe(false) })
+})
+
+it('hands errors of the newest version to the agent after sending the waiting report', async () => {
+  const { data, handlers } = fakeData({
+    1: snapshot(1, [board('main', 'html', 'index.html')], page),
+    2: snapshot(2, [board('main', 'html', 'index.html')], page, 'agent', 'Todo'),
+  })
+  const discuss = vi.fn()
+  const view = render(<ArtifactView id={ID} head={2} data={data} discuss={discuss} t={t} />)
+  await loadedFrame()
+  const fixButtons = () => screen.queryAllByRole('button', { name: en.fixWithAgent })
+  act(() => { handlers[0]!.onDiagnostic({ level: 'warning', message: 'slow' }) })
+  expect(fixButtons()).toEqual([])
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    act(() => { handlers[0]!.onDiagnostic({ level: 'error', message: 'boom', line: 4 }) })
+    expect(fixButtons()).toHaveLength(1)
+    expect(data.reportProblems).not.toHaveBeenCalled()
+    fireEvent.click(fixButtons()[0]!)
+    expect(data.reportProblems).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(data.reportProblems).mock.calls[0]).toEqual([ID, 2, 'main', [
+      { level: 'warning', message: 'slow' }, { level: 'error', message: 'boom', line: 4 },
+    ]])
+    expect(vi.mocked(data.reportProblems).mock.invocationCallOrder[0]).toBeLessThan(discuss.mock.invocationCallOrder[0]!)
+    expect(discuss).toHaveBeenCalledWith(t('fixErrors', { title: 'Todo', id: ID }))
+    act(() => { vi.advanceTimersByTime(5000) })
+    expect(data.reportProblems).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '1 errors, 1 warnings' }))
+    expect(fixButtons()).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: en.problemsTitle })).getByRole('button', { name: en.fixWithAgent })).toBeTruthy()
+    fireEvent.click(fixButtons()[0]!)
+    expect(data.reportProblems).toHaveBeenCalledTimes(1)
+    expect(discuss).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+
+  view.rerender(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  expect(fixButtons()).toEqual([])
+  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
+  view.rerender(<ArtifactView id={ID} head={2} data={data} discuss={discuss} t={t} />)
+  await waitFor(() => { expect(screen.getByText('v1 · by the agent')).toBeTruthy() })
+  act(() => { handlers.at(-1)!.onDiagnostic({ level: 'error', message: 'old' }) })
+  expect(screen.getByRole('button', { name: /errors/u }).hasAttribute('data-errors')).toBe(true)
+  expect(fixButtons()).toEqual([])
 })
 
 function snapshotVersion() {
