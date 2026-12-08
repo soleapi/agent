@@ -86,9 +86,13 @@ export interface ArtifactBoardLayout {
   readonly height?: number
 }
 
-/** Who produced a version. */
+/**
+ * Who produced a version. An Agent's version carries the number of the Session turn whose tool call published it, so
+ * the Client shows consecutive versions of one turn as one change; versions stored before turns were recorded lack
+ * `turn`, and each of them is its own change.
+ */
 export type ArtifactAuthor =
-  | { readonly kind: 'agent'; readonly sessionId: string; readonly callId: string }
+  | { readonly kind: 'agent'; readonly sessionId: string; readonly callId: string; readonly turn?: number }
   | { readonly kind: 'user' }
   | { readonly kind: 'restore'; readonly from: number }
 

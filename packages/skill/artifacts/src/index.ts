@@ -24,7 +24,7 @@ import { PageAsk } from './ask.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import { ArtifactStore, BOARD_EXTENSIONS, placeBoard, type VersionInput } from './store.ts'
 import type {
-  ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
   ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
 } from './types.ts'
 
@@ -138,6 +138,8 @@ const RESULT_OUTPUT = {
     } } },
     note: { type: 'string' },
     changedFiles: { type: 'integer' },
+    turn: { type: 'integer' },
+    addedBoards: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -196,8 +198,8 @@ interface ListArgs {
 
 /**
  * Canonical result of `artifact_create` and `artifact_edit`; also the Client card's presentation metadata, which the
- * session log keeps. `note` and `changedFiles` were added later: results recorded before them lack both, so a reader
- * treats each as optional.
+ * session log keeps. `note`, `changedFiles`, `turn`, and `addedBoards` were added later: results recorded before them
+ * lack them, so a reader treats each as optional.
  */
 export type ArtifactPublishResult = {
   id: string
@@ -209,6 +211,13 @@ export type ArtifactPublishResult = {
   note?: string
   /** Files an edit added, removed, or changed relative to its base version; absent on a creation. */
   changedFiles?: number
+  /**
+   * Number of the Session turn whose call published the version; the Client shows one card per artifact per turn.
+   * Absent when the call ran outside a turn.
+   */
+  turn?: number
+  /** Ids of the boards an edit added relative to its base version, in board order; absent when it added none. */
+  addedBoards?: string[]
 }
 
 /** Artifact tools, the store, and the `artifacts` Remote namespace. */
@@ -579,7 +588,7 @@ export default class Artifacts extends TypertRemoteService {
         note: { type: 'string', description: 'One line on what changed.' },
       },
       output: publishOutput,
-      execute: async (args, exec) => await this.edit(args, exec),
+      execute: async (args, exec) => await this.edit(ctx, args, exec),
       presentCall: args => ({ card: 'generic', title: `Edit artifact ${args.id}`, kind: 'edit' }),
     })), 'artifacts.artifact_edit')
     ctx.effect(() => tools.register(defineTool({
@@ -641,14 +650,15 @@ export default class Artifacts extends TypertRemoteService {
     const files = filesOf(args.files)
     const boards = this.boardsOf(args.boards ?? [this.defaultBoard(args.title, files)])
     const workspace = await ctx.workingDirectory.ensure(agent, signal)
+    const author = agentAuthor(ctx, agent, exec)
     const { version } = await this.store.create({
-      title: args.title, boards, files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
+      title: args.title, boards, files, author,
       ...args.note === undefined ? {} : { note: args.note },
     }, { sessionId: agent.session.id, workspace })
-    return resultOf(version)
+    return resultOf(version, author.turn)
   }
 
-  private async edit(args: EditArgs, exec: ToolExecution): Promise<ArtifactPublishResult> {
+  private async edit(ctx: Context, args: EditArgs, exec: ToolExecution): Promise<ArtifactPublishResult> {
     const { agent } = exec
     if (agent === undefined) throw new ToolContextUnavailableError('artifact_edit runs only in an Agent step')
     const changes = (args.edits?.length ?? 0) + (args.write?.length ?? 0) + (args.remove?.length ?? 0)
@@ -656,6 +666,8 @@ export default class Artifacts extends TypertRemoteService {
       throw new ArtifactError('Give at least one of edits, write, remove, boards, or title.', 'ARTIFACT_INVALID_REQUEST')
     }
     let changedFiles = 0
+    let addedBoards: string[] = []
+    const author = agentAuthor(ctx, agent, exec)
     const { version } = await this.store.publish(args.id, args.base_version, (base): VersionInput => {
       const only = base.version.boards.length === 1 ? base.version.boards[0]?.entry : undefined
       const files = applyEdits(base.files, (args.edits ?? []).map(edit => ({
@@ -666,10 +678,12 @@ export default class Artifacts extends TypertRemoteService {
         if (!files.delete(path)) throw new ArtifactError(`remove: the version has no file "${path}".`, 'ARTIFACT_INVALID_REQUEST')
       }
       changedFiles = [...new Set([...base.files.keys(), ...files.keys()])].filter(path => base.files.get(path) !== files.get(path)).length
+      const before = new Set(base.version.boards.map(board => board.id))
+      addedBoards = (args.boards ?? []).flatMap(board => before.has(board.id) ? [] : [board.id])
       return {
         title: args.title ?? base.version.title,
         boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
-        files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
+        files, author,
         ...args.note === undefined ? {} : { note: args.note },
         // A position or size the model writes replaces the one the user gave the board on the canvas.
         replaces: (args.boards ?? []).map(board => ({
@@ -680,7 +694,7 @@ export default class Artifacts extends TypertRemoteService {
         })),
       }
     })
-    return { ...resultOf(version), changedFiles }
+    return { ...resultOf(version, author.turn), changedFiles, ...addedBoards.length === 0 ? {} : { addedBoards } }
   }
 
   private async read(args: ReadArgs): Promise<string> {
@@ -799,13 +813,34 @@ const skillProvider: SkillProvider = {
   },
 }
 
-/** Tool result and presentation metadata of one published version. */
-function resultOf(version: ArtifactVersion): ArtifactPublishResult {
+/**
+ * The author of a version an Agent's tool call publishes, with the Session turn the call runs in.
+ * @param ctx - plugin Context, whose Agent registry reads the Session's turn boundaries.
+ * @param agent - the calling Agent.
+ * @param exec - the tool call.
+ * @returns the author; without `turn` when no turn is open, as for a call made outside the agent loop.
+ */
+function agentAuthor(ctx: Context, agent: Agent, exec: ToolExecution): Extract<ArtifactAuthor, { kind: 'agent' }> {
+  const boundary = ctx.agents.turnBoundaryOf(agent.session)
+  return {
+    kind: 'agent', sessionId: agent.session.id, callId: exec.callId,
+    ...boundary.openTurnStartSeq === null ? {} : { turn: boundary.lastTurn },
+  }
+}
+
+/**
+ * Tool result and presentation metadata of one version an Agent published.
+ * @param version - the published version.
+ * @param turn - the Session turn of the publishing call, when one was open.
+ * @returns the result.
+ */
+function resultOf(version: ArtifactVersion, turn: number | undefined): ArtifactPublishResult {
   return {
     id: version.artifact, version: version.version, title: version.title,
     boards: version.boards.map(board => ({ id: board.id, name: board.name, kind: board.kind })),
     files: version.files.map(file => ({ path: file.path, bytes: file.bytes })),
     ...version.note === undefined ? {} : { note: version.note },
+    ...turn === undefined ? {} : { turn },
   }
 }
 

@@ -118,9 +118,42 @@ describe('artifacts plugin', () => {
     expect((await ctx.artifacts.store.snapshot(id)).files.find(file => file.path === 'index.html')?.text).toContain('<h1>Tasks</h1>')
     const metas = agent.session.snapshotEvents().flatMap(event => event.type === 'tool/result' && event.data.meta !== undefined ? [event.data.meta] : [])
     expect(metas).toEqual([
-      { id, version: 1, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 77 }] },
-      { id, version: 2, title: 'Tasks', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 78 }], note: 'Rename', changedFiles: 2 },
+      { id, version: 1, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 77 }], turn: 1 },
+      { id, version: 2, title: 'Tasks', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 78 }], note: 'Rename', changedFiles: 2, turn: 2 },
     ])
+  })
+
+  it('records the turn of each Agent version and the boards an edit adds, and no turn for a call outside one', async () => {
+    const { ctx, agent, adapter } = await harness([
+      call('skill', { name: 'artifacts' }),
+      call('artifact_create', { title: 'Todo', files: [{ path: 'index.html', content: '<p>a</p>' }], note: 'Layout' }),
+    ])
+    let created: string | undefined
+    // The model writes the artifact in three calls of one turn; the edits need the id the creation returns.
+    ctx.artifacts.store.onChange((id) => {
+      if (created !== undefined) return
+      created = id
+      adapter.script.push(
+        call('artifact_edit', { id, base_version: 1, edits: [{ old_text: 'a', new_text: 'b' }], note: 'Copy' }),
+        call('artifact_edit', { id, base_version: 2, write: [{ path: 'phone.html', content: '<p>p</p>' }], note: 'Phone', boards: [
+          { id: 'main', name: 'Desktop', kind: 'html', entry: 'index.html' },
+          { id: 'phone', name: 'Phone', kind: 'html', entry: 'phone.html', width: 390, height: 844 },
+        ] }),
+        done,
+      )
+    })
+    await turn(agent)
+    const id = created!
+    expect((await ctx.artifacts.store.versions(id)).map(({ author }) => author.kind === 'agent' && [author.sessionId, author.turn]))
+      .toEqual([[agent.session.id, 1], [agent.session.id, 1], [agent.session.id, 1]])
+    const metas = agent.session.snapshotEvents().flatMap(event => event.type === 'tool/result' && event.data.meta !== undefined ? [event.data.meta] : [])
+    expect(metas).toMatchObject([{ version: 1, turn: 1 }, { version: 2, turn: 1 }, { version: 3, turn: 1, addedBoards: ['phone'] }])
+    expect(metas.map(meta => 'addedBoards' in (meta as object))).toEqual([false, false, true])
+    // The model-facing result still names the version to edit from.
+    expect(results(adapter.requests.at(-1)).at(-1)).toContain(`call artifact_edit with id ${id} and base_version 3.`)
+    const exec = { callId: brandString<ToolCallId>('call-direct'), signal: new AbortController().signal, agent } as ToolRunContext
+    await ctx.tools.get('artifact_edit')!.execute({ id, base_version: 3, title: 'Later' }, exec)
+    expect((await ctx.artifacts.store.version(id)).author).toEqual({ kind: 'agent', sessionId: agent.session.id, callId: 'call-direct' })
   })
 
   it('lays out boards left to right and pages long files', async () => {

@@ -4,8 +4,8 @@
  * storage, and `layout.json` for the board positions and sizes the user set on the canvas. A version file is written
  * before the `artifact.json` that names it as head, so a listed head always exists. An artifact without `layout.json`,
  * such as one stored before board positions existed, has no user layout; a `layout.json` stored before sizes existed
- * holds positions only and reads unchanged. Writes to one artifact are serialized; a deleted artifact's directory moves
- * to `trash/`.
+ * holds positions only and reads unchanged; an Agent's version stored before turns were recorded has no `turn` in its
+ * author and reads unchanged. Writes to one artifact are serialized; a deleted artifact's directory moves to `trash/`.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises'
@@ -104,7 +104,8 @@ const boardSchema = z.object({
 })
 
 const authorSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('agent'), sessionId: z.string(), callId: z.string() }),
+  // `turn` is absent on versions stored before turns were recorded.
+  z.object({ kind: z.literal('agent'), sessionId: z.string(), callId: z.string(), turn: z.number().int().min(1).optional() }),
   z.object({ kind: z.literal('user') }),
   z.object({ kind: z.literal('restore'), from: z.number().int().min(1) }),
 ])

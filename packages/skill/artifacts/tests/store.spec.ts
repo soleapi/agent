@@ -240,6 +240,28 @@ describe('artifact board layout', () => {
     expect(await s.get(id)).toMatchObject({ head: 1, updatedAt: 1, layoutRevision: 1 })
   })
 
+  it('keeps the turn of an Agent version and reads Agent versions stored before turns were recorded without one', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(input({ author: { ...AGENT, turn: 3 } }), {})
+    expect((await s.version(artifact.id, 1)).author).toEqual({ ...AGENT, turn: 3 })
+    const id = 'art_old_0123abce'
+    const dir = join(root, 'items', id)
+    await mkdir(join(dir, 'versions'), { recursive: true })
+    const blob = (await s.version(artifact.id, 1)).files[0]!
+    await writeFile(join(dir, 'artifact.json'), JSON.stringify({ id, title: 'Old', boards: 1, kinds: ['html'], head: 2, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }))
+    for (const version of [1, 2]) {
+      await writeFile(join(dir, 'versions', `${String(version)}.json`), JSON.stringify({
+        artifact: id, version, title: 'Old', boards: [board()], files: [blob], author: AGENT, createdAt: version,
+      }))
+    }
+    expect((await s.versions(id)).map(summary => summary.author)).toEqual([AGENT, AGENT])
+    // A turn that is not a positive integer makes the version unreadable, like any malformed author.
+    await writeFile(join(dir, 'versions', '2.json'), JSON.stringify({
+      artifact: id, version: 2, title: 'Old', boards: [board()], files: [blob], author: { ...AGENT, turn: 0 }, createdAt: 2,
+    }))
+    await expect(s.version(id, 2)).rejects.toThrow('is unreadable')
+  })
+
   it('keeps resized widths and heights with positions, replaces whole entries, and reads them over the version', async () => {
     const { store: s, root } = await store()
     const { artifact } = await s.create(pair(), {})
