@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** A menu trigger's tooltip stays down while its menu is open and after it closes, until the pointer or focus leaves the trigger. */
+/** A menu trigger's tooltip stays down while its menu is open and, after a keyboard close, until pointer or focus leaves the trigger. */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -71,4 +71,26 @@ it('lets the tooltip show again once the pointer leaves the trigger after the me
   act(() => { trigger.blur() })
   tabTo(trigger)
   expect(tooltip()).toBe(en.more)
+})
+
+it('shows the tooltip on the next hover after a pointer selection closed the menu', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    render(<VersionMenu history={HISTORY} version={2} head={2} disabled={false} onPick={vi.fn()} onRestore={undefined} t={t} />)
+    const trigger = screen.getByRole('button', { name: 'Version 2 (latest)' })
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+    fireEvent.pointerLeave(trigger)
+    const [row] = within(screen.getByRole('menu')).getAllByRole('menuitem')
+    fireEvent.pointerDown(row!)
+    fireEvent.click(row!)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(tooltip()).toBeNull()
+    // The pointer comes back to the trigger without having left it since the menu closed.
+    fireEvent.pointerEnter(trigger)
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(tooltip()).toBe(en.versionsTooltip)
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -83,7 +83,7 @@ export interface VersionMenuProps extends PropsLocale<typeof NS> {
  * Show the shown version's number, marked when it is the newest, as a button whose menu lists every version newest
  * first with its note, its author, and how long ago it was made. Choosing a version shows it, and choosing the newest
  * follows the newest again; while an older version is shown, the menu ends with restoring it as the newest. The
- * button's tooltip stays hidden while the menu is open and after it closes, until the pointer or focus leaves the button.
+ * button's tooltip is hidden while the menu is open and after a keyboard close, as `useMenuTooltip` describes.
  * @param props - versions, the shown and newest version, actions, and copy.
  * @returns the menu with its button.
  */
@@ -165,8 +165,8 @@ export interface MoreMenuProps extends PropsLocale<typeof NS> {
 
 /**
  * Collect the view's less frequent actions, reloading the pages, downloading the version, and popping the view out,
- * behind one icon button, whose tooltip stays hidden while the menu is open and after it closes until the pointer or
- * focus leaves the button.
+ * behind one icon button, whose tooltip is hidden while the menu is open and after a keyboard close, as
+ * `useMenuTooltip` describes.
  * @param props - the actions and copy.
  * @returns the menu with its button.
  */

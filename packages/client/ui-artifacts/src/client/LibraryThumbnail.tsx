@@ -33,8 +33,9 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
  * the thumbnail from its top edge once it holds a live slot and, while it loads, a loading slot. A page card without a
  * live slot keeps the placeholder. The miniature unmounts when the card leaves the loading margin around the view,
  * which frees its slot for the nearest waiting card, or when a waiting card nearer the view takes its live slot. The
- * placeholder returns when a preview cannot be read or shown. The whole thumbnail is hidden from assistive technology
- * and cannot take focus.
+ * placeholder returns when a preview cannot be read or shown. A card the list moves, as when the library reorders after
+ * a pin or a change, starts its miniature again: moving a frame in the document reloads it, which the frame treats as a
+ * navigation and stops. The whole thumbnail is hidden from assistive technology and cannot take focus.
  * @param props - artifact, shared previews and slots, the frame hub, the application theme, and copy.
  * @returns the thumbnail.
  */
@@ -45,6 +46,20 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, theme, t }: L
   const [near, setNear] = useState<HTMLDivElement | undefined>(undefined)
   const [shown, setShown] = useState<{ readonly head: number; readonly preview: ThumbnailPreview } | undefined>(undefined)
   const [failed, setFailed] = useState(false)
+  // Times the card was moved within its list, which remounts the miniature with a new frame.
+  const [moves, setMoves] = useState(0)
+
+  useEffect(() => {
+    if (box === null) return
+    const list = box.closest('ul')
+    if (list === null) return
+    // A card the list moves is removed and inserted again; only the insertion of this thumbnail's own card is its move.
+    const observer = new MutationObserver((records) => {
+      if (records.some(record => [...record.addedNodes].some(node => node.contains(box)))) setMoves(count => count + 1)
+    })
+    observer.observe(list, { childList: true })
+    return () => { observer.disconnect() }
+  }, [box])
 
   useEffect(() => {
     if (box === null) return
@@ -92,7 +107,7 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, theme, t }: L
         </div>
       )}
       {preview?.kind === 'html' && near !== undefined && (
-        <Miniature key={shown?.head} artifact={id} preview={preview} slots={slots} box={near} hub={hub} theme={theme} t={t} />
+        <Miniature key={`${String(shown?.head)}:${String(moves)}`} artifact={id} preview={preview} slots={slots} box={near} hub={hub} theme={theme} t={t} />
       )}
     </div>
   )

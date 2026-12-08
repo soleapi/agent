@@ -6,6 +6,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { LibraryPage, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
+import { LibraryThumbnail } from '../src/client/LibraryThumbnail.tsx'
+import { PreviewCache, ThumbnailSlots } from '../src/client/thumbnail.ts'
 import { board, fakeData, hello, observers, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
@@ -300,6 +302,34 @@ it('reads a snapshot again only when the newest version changes and keeps the pl
   expect(lib.snapshotOf.mock.calls.filter(([id]) => id === 'art_page')).toHaveLength(2)
   Observer.show([lib.thumb('art_page')])
   await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenLastCalledWith('art_page', 3) })
+})
+
+it('starts the miniature of a card the library moves again in a new frame, and leaves the cards it does not move alone', async () => {
+  const ids = ['p1', 'p2']
+  const lib = show(ids.map(id => record(id, 'html')), (_id, version) => PAGE(version))
+  const frame = (id: string) => lib.thumb(id).querySelector('iframe')
+  Observer.show(ids.map(lib.thumb))
+  await vi.waitFor(() => { expect(ids.map(frame)).not.toContain(null) })
+  await act(async () => {})
+  for (const id of ids) act(() => { fireEvent.load(frame(id)!) })
+  const [p1, p2] = ids.map(frame)
+  // Pinning p2 puts it first; the list moves p1's card after it, which in a browser reloads p1's frame.
+  lib.update([{ ...record('p2', 'html'), pinned: true }, record('p1', 'html')])
+  await act(async () => {})
+  expect(lib.card('p2').nextElementSibling).toBe(lib.card('p1'))
+  await vi.waitFor(() => { expect(frame('p1')).not.toBeNull() })
+  expect(frame('p1')).not.toBe(p1)
+  expect(frame('p2')).toBe(p2)
+  // The new frame is a fresh document: its first load counts as a first load, not a navigation.
+  act(() => { hello(frame('p1')!); fireEvent.load(frame('p1')!) })
+  expect(frame('p1')!.parentElement!.hasAttribute('data-loaded')).toBe(true)
+})
+
+it('shows a thumbnail outside a library list', () => {
+  const { data } = fakeData({})
+  const { container } = render(<LibraryThumbnail artifact={record('art_page', 'html')} previews={new PreviewCache(data.snapshot)}
+    slots={{ live: new ThumbnailSlots(1), loads: new ThumbnailSlots(1) }} hub={data.hub} theme="light" t={t} />)
+  expect(container.textContent).toBe(TILE)
 })
 
 it('renders nothing once a read-only frame stops and never reports its missing files', () => {

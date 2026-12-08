@@ -61,8 +61,8 @@ export interface ArtifactMenuProps extends PropsLocale<typeof NS> {
 
 /**
  * Offer an artifact's actions behind one icon button: opening its conversation when known, pinning or unpinning it,
- * and deleting it. The button's tooltip stays hidden while the menu is open and after it closes, until the pointer or
- * focus leaves the button.
+ * and deleting it. The button's tooltip is hidden while the menu is open and after a keyboard close, as `useMenuTooltip`
+ * describes.
  * @param props - the artifact's pin state, the actions, the trigger's name and class, and copy.
  * @returns the menu with its button.
  */
