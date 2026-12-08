@@ -195,6 +195,63 @@ describe('artifacts plugin', () => {
     await follow.return?.()
   })
 
+  it('keeps board moves out of the version history and shows the model where boards are', async () => {
+    const boards = [{ id: 'phone', name: 'Phone', kind: 'html', entry: 'a.html', width: 390, height: 844 }, { id: 'desktop', name: 'Desktop', kind: 'html', entry: 'b.html' }]
+    const { ctx, agent, adapter } = await harness([
+      call('skill', { name: 'artifacts' }),
+      call('artifact_create', { title: 'Login', files: [{ path: 'a.html', content: 'a' }, { path: 'b.html', content: 'b' }], boards }),
+      done,
+    ])
+    await turn(agent)
+    const [created] = await ctx.artifacts.store.list()
+    const id = created!.id
+    const lifetime = new AbortController()
+    const follow = ctx.artifacts.follow(lifetime.signal)[Symbol.asyncIterator]()
+    await follow.next()
+    expect(await ctx.artifacts.moveBoard(id, 'desktop', 600, 120)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    expect(((await follow.next()).value as { id: string; head: number }[])[0]).toMatchObject({ id, head: 1 })
+    lifetime.abort()
+    await follow.return?.()
+    expect(await ctx.artifacts.versions(id)).toHaveLength(1)
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    expect((await ctx.artifacts.snapshot(id)).version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', 0, 0], ['desktop', 600, 120]])
+    await expect(ctx.artifacts.moveBoard(id, 'tablet', 0, 0)).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.moveBoard(id, 'phone', 0.5, 0)).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.moveBoard('art_zz_0000000a', 'phone', 0, 0)).rejects.toMatchObject({ code: 'artifacts/not-found' })
+    await expect(ctx.artifacts.layout('art_zz_0000000a')).rejects.toMatchObject({ code: 'artifacts/not-found' })
+
+    await ctx.artifacts.moveBoard(id, 'phone', -50, 10)
+    adapter.script.push(
+      call('artifact_read', { id }),
+      call('artifact_edit', { id, base_version: 1, edits: [{ path: 'a.html', old_text: 'a', new_text: 'A' }], boards: [...boards.slice(0, 1), { ...boards[1], x: 2000 }] }),
+      call('artifact_read', { id }),
+      done,
+    )
+    await turn(agent)
+    let texts = results(adapter.requests.at(-1))
+    expect(texts.at(-3)).toContain([
+      'Boards:',
+      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
+      '- desktop "Desktop": html, b.html, 1280x800 at (600, 120), placed there by the user',
+    ].join('\n'))
+    expect(texts.at(-1)).toContain([
+      'Boards:',
+      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
+      '- desktop "Desktop": html, b.html, 1280x800 at (2000, 0)',
+    ].join('\n'))
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'phone', x: -50, y: 10 }])
+    expect((await ctx.artifacts.store.version(id, 2)).boards.map(board => board.x)).toEqual([0, 2000])
+
+    const restored = await ctx.artifacts.restore(id, 1, 2)
+    expect(restored.boards.map(board => [board.id, board.x])).toEqual([['phone', 0], ['desktop', 470]])
+    expect((await ctx.artifacts.snapshot(id)).version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', -50, 10], ['desktop', 470, 0]])
+    adapter.script.push(call('artifact_edit', { id, base_version: 3, boards: [{ ...boards[0], y: 5 }] }), call('artifact_read', { id }), done)
+    await turn(agent)
+    texts = results(adapter.requests.at(-1))
+    expect(texts.at(-1)).toContain('- phone "Phone": html, a.html, 390x844 at (0, 5)\nFiles:')
+    expect(await ctx.artifacts.layout(id)).toEqual([])
+  })
+
   it('refuses a relative root at load', async () => {
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })

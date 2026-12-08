@@ -29,7 +29,8 @@ function show(snapshot: LibrarySnapshot, overrides: Partial<LibraryPageProps> = 
   const unused = async (): Promise<never> => { throw new Error('not in this test') }
   const data: ArtifactData = {
     snapshot: unused, versions: async () => [], storage: async () => ({}), comments: async () => [], addComment: unused,
-    resolveComments: unused, reportProblems: vi.fn(), publish: unused, restore: unused, ask: unused, download: vi.fn(),
+    resolveComments: unused, reportProblems: vi.fn(), layout: async () => [], moveBoard: unused, publish: unused, restore: unused,
+    ask: unused, download: vi.fn(),
     hub: { retain: () => () => {} } as Pick<ArtifactData['hub'], 'retain'> as ArtifactData['hub'], openLink: vi.fn(),
   }
   const useLibrary = <T,>(select: (value: LibrarySnapshot) => T) => select(store.getSnapshot())

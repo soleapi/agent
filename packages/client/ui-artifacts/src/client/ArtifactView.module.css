@@ -164,19 +164,33 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.footerStart {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .meta {
   white-space: nowrap;
 }
 
 .problems {
-  max-height: 160px;
-  margin: 0;
-  padding: 6px 12px 8px 28px;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px 8px;
   border-top: 1px solid var(--dsw-alias-border-l2);
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
+}
+
+.problemList {
+  max-height: 160px;
+  margin: 0;
+  padding-left: 16px;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 

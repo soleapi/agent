@@ -66,6 +66,8 @@ export function registerArtifactsUi(ctx: Context): void {
         // Reports are advisory: a lost report leaves the agent reading the previous one or none.
       })
     },
+    layout: id => unwrap(remote.layout(id)),
+    moveBoard: (id, board, x, y) => unwrap(remote.moveBoard(id, board, x, y)),
     publish: (id, baseVersion, change) => unwrap(remote.publish(id, baseVersion, change)),
     restore: (id, version, baseVersion) => unwrap(remote.restore(id, version, baseVersion)),
     ask: (id, prompt) => unwrap(remote.ask(id, prompt)),

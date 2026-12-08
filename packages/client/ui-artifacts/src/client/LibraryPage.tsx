@@ -138,8 +138,8 @@ export function LibraryPage(props: LibraryPageProps) {
             {actions(open)}
           </header>
           <div className={css.viewer}>
-            <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} data={data} t={t}
-              discuss={startChat} />
+            <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} updatedAt={open.updatedAt}
+              data={data} t={t} discuss={startChat} />
           </div>
         </div>
       )}
