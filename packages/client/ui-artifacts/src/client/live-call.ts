@@ -47,6 +47,8 @@ type PartialObject = Record<string, unknown>
 
 /** Recursive descent over JSON text that may end anywhere or turn malformed; it stops rather than throws. */
 class PartialParser {
+  /** Objects whose closing brace was read, so none of their members can still grow. */
+  readonly closed = new WeakSet<object>()
   private at = 0
   private stopped = false
 
@@ -111,7 +113,7 @@ class PartialParser {
     this.at++
     for (;;) {
       this.space()
-      if (this.text[this.at] === '}') { this.at++; return out }
+      if (this.text[this.at] === '}') { this.at++; this.closed.add(out); return out }
       if (this.text[this.at] !== '"') { this.stopped = true; return out }
       const key = this.string()
       if (this.halted()) return out
@@ -120,7 +122,11 @@ class PartialParser {
       this.at++
       const value = this.value()
       if (value !== undefined) out[key] = value
-      if (this.halted() || !this.separator('}')) return out
+      if (this.halted()) return out
+      if (!this.separator('}')) {
+        if (!this.halted()) this.closed.add(out)
+        return out
+      }
     }
   }
 
@@ -172,12 +178,18 @@ export function parsePartialJson(text: string): unknown {
  * Items of an array argument that are objects, as far as they have streamed.
  * @param args - the call's arguments at their current length.
  * @param key - name of the array argument.
+ * @param closed - keep only the items whose closing brace streamed, so no field is a prefix of its final value.
  * @returns the object items, each with the fields parsed so far; empty when the argument has not begun.
  */
-export function items(args: ToolArgs, key: string): Readonly<Record<string, unknown>>[] {
+export function items(args: ToolArgs, key: string, closed = false): Readonly<Record<string, unknown>>[] {
   const raw = args.rawValue(key, { step: RAW_STEP })
-  const parsed = raw === undefined ? undefined : parsePartialJson(raw)
-  return Array.isArray(parsed) ? parsed.filter((item): item is PartialObject => typeof item === 'object' && item !== null && !Array.isArray(item)) : []
+  if (raw === undefined) return []
+  const parser = new PartialParser(raw)
+  const parsed = parser.value()
+  return Array.isArray(parsed)
+    ? parsed.filter((item): item is PartialObject =>
+      typeof item === 'object' && item !== null && !Array.isArray(item) && (!closed || parser.closed.has(item)))
+    : []
 }
 
 function field(item: Readonly<PartialObject>, key: string): string | undefined {

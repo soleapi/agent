@@ -38,6 +38,15 @@ describe('creations', () => {
     expect(draft.writing).toBe('placed.htm')
   })
 
+  it('drafts a named board only once its object streamed whole, so its size is never a prefix', () => {
+    const files = '"files":[{"path":"index.html","content":"<h1>Hi</h1>"}]'
+    const cut = streaming(`{"title":"Site",${files},"boards":[{"id":"phone","name":"Phone","kind":"html","entry":"index.html","width":39`)
+    // Until the phone board closes, the Host's default board stands in for it.
+    expect(callDraft('artifact_create', cut, DEFAULTS).boards.map(board => [board.id, board.width])).toEqual([['main', 1280]])
+    const whole = streaming(`{"title":"Site",${files},"boards":[{"id":"phone","name":"Phone","kind":"html","entry":"index.html","width":390}`)
+    expect(callDraft('artifact_create', whole, DEFAULTS).boards.map(board => [board.id, board.name, board.width])).toEqual([['phone', 'Phone', 390]])
+  })
+
   it('drafts the board the Host makes when the call names none, from index.html first', () => {
     const args = streaming('{"title":"Deck","files":[{"path":"a.html","content":"<p>a</p>"},{"path":"INDEX.HTML","content":"<h1>')
     expect(callDraft('artifact_create', args, DEFAULTS).boards).toEqual([

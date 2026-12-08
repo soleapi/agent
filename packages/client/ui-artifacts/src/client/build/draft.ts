@@ -57,8 +57,9 @@ function number(item: Readonly<Record<string, unknown>>, key: string): number | 
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+/** Boards whose object streamed whole, so a width such as 1280 is never read as its prefix 12. */
 function partialBoards(args: ToolArgs): PartialBoard[] {
-  return items(args, 'boards').map((item) => {
+  return items(args, 'boards', true).map((item) => {
     const values: Record<string, string | number> = {}
     for (const key of ['id', 'name', 'kind', 'entry']) {
       const value = text(item, key)
@@ -141,7 +142,7 @@ export interface CallText {
   readonly written: ReadonlyMap<string, string>
   /** Path of the file written last. */
   readonly writing: string | undefined
-  /** Boards the call names, each with the fields streamed so far. */
+  /** Boards the call names whose object streamed whole, so their size and name are final; optional fields may be absent. */
   readonly boards: readonly PartialBoard[]
   /** Whether the argument holding the files is complete, because a later argument began. */
   readonly filesEnded: boolean
