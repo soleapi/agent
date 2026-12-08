@@ -116,7 +116,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object })
     const channel = { port: undefined as MessagePort | undefined }
     const target = { postMessage: (_message: object, _origin: string, transfer: MessagePort[]) => { channel.port = transfer[0] } }
-    const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { mode: 'interactive', handlers: { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn(), onPageSize: vi.fn() } })
+    const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { mode: 'interactive', handlers: { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() } })
     channel.port!.postMessage({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
     await vi.waitFor(() => { expect(b.remote.writeStorage).toHaveBeenCalledWith('a', [{ key: 'k', value: 'v' }]) })
     link.disconnect()

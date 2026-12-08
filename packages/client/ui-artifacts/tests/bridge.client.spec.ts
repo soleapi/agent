@@ -1,23 +1,30 @@
 /** The parent side of the frame channel validates frame messages, saves page storage, and echoes it to sibling frames. */
-import { afterEach, expect, it, vi } from 'vitest'
-import { FrameHub, READ_ONLY_ASK_ERROR, safeLink, type FrameAccess, type FrameDiagnostic } from '../src/client/frame/bridge.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FrameHub, parseInput, READ_ONLY_ASK_ERROR, safeLink, type FrameAccess, type FrameDiagnostic } from '../src/client/frame/bridge.ts'
 
 const open: MessagePort[] = []
 afterEach(() => { for (const port of open.splice(0)) port.close() })
 
-/** A stand-in frame window that keeps the port the hub hands over. */
+/**
+ * A stand-in frame window that keeps the port the hub hands over. The request to forward canvas input is counted in
+ * `forwarding` rather than listed with the other messages.
+ */
 function frame() {
   const received: unknown[] = []
+  const state = { forwarding: 0 }
   let port: MessagePort | undefined
   const postMessage = vi.fn((message: unknown, _origin: string, transfer?: Transferable[]) => {
     const given = transfer?.[0] as MessagePort
     port = given
     open.push(given)
-    given.onmessage = (event) => { received.push(event.data) }
+    given.onmessage = (event: MessageEvent<{ type?: string }>) => {
+      if (event.data.type === 'forward-input') state.forwarding += 1
+      else received.push(event.data)
+    }
     expect(message).toMatchObject({ type: 'dsh-artifact-port' })
   })
   const target: Pick<Window, 'postMessage'> = { postMessage: postMessage as Window['postMessage'] }
-  return { postMessage, target: target as Window, received, send: (data: unknown) => { port!.postMessage(data) } }
+  return { postMessage, target: target as Window, received, state, send: (data: unknown) => { port!.postMessage(data) } }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -33,8 +40,9 @@ function handlers() {
     return `answer to ${prompt}`
   })
   const onPageSize = vi.fn()
-  const access: FrameAccess = { mode: 'interactive', handlers: { onDiagnostic, onOpenLink, onAsk, onPageSize } }
-  return { diagnostics, links, onAsk, onPageSize, access }
+  const onInput = vi.fn()
+  const access: FrameAccess = { mode: 'interactive', handlers: { onDiagnostic, onOpenLink, onAsk, onPageSize, onInput } }
+  return { diagnostics, links, onAsk, onPageSize, onInput, access }
 }
 
 it('passes valid content height reports to the owner and drops those of a read-only frame', async () => {
@@ -325,4 +333,93 @@ it('tells interactive and read-only frames the application theme until their cha
   link.theme('light')
   await settle()
   expect(a.received).toHaveLength(1)
+})
+
+describe('forwarded canvas input', () => {
+  const key = { key: '=', code: 'Equal', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false }
+  const wheel = { clientX: 10, clientY: 20, deltaX: 0, deltaY: -3, deltaMode: 0, ctrlKey: true, metaKey: false, shiftKey: false }
+
+  it('asks only interactive frames to forward input, and passes valid key, wheel, and pan messages to the owner', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const ha = handlers()
+    hub.connect('art_1', a.target, 'n', ha.access)
+    const preview = frame()
+    hub.connect('art_1', preview.target, 'p', { mode: 'read-only' })
+    a.send({ type: 'key', phase: 'down', ...key })
+    a.send({ type: 'key', phase: 'up', ...key, key: ' ', code: 'Space', ctrlKey: false })
+    a.send({ type: 'wheel', ...wheel })
+    a.send({ type: 'wheel', ...wheel, deltaMode: 2, deltaY: 10_000, clientX: -1_000_000 })
+    a.send({ type: 'pan', phase: 'start', screenX: 1, screenY: 2 })
+    a.send({ type: 'pan', phase: 'move', screenX: 3.5, screenY: -4 })
+    a.send({ type: 'pan', phase: 'end', screenX: 3.5, screenY: -4 })
+    await settle()
+    expect(a.state.forwarding).toBe(1)
+    expect(preview.state.forwarding).toBe(0)
+    expect(ha.onInput.mock.calls.map(([input]: unknown[]) => input)).toEqual([
+      { kind: 'key', phase: 'down', ...key },
+      { kind: 'key', phase: 'up', ...key, key: ' ', code: 'Space', ctrlKey: false },
+      { kind: 'wheel', ...wheel },
+      { kind: 'wheel', ...wheel, deltaMode: 2, deltaY: 10_000, clientX: -1_000_000 },
+      { kind: 'pan', phase: 'start', screenX: 1, screenY: 2 },
+      { kind: 'pan', phase: 'move', screenX: 3.5, screenY: -4 },
+      { kind: 'pan', phase: 'end', screenX: 3.5, screenY: -4 },
+    ])
+  })
+
+  it('drops malformed and out-of-range input, keys that are no canvas shortcut, and releases of keys other than Space', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const ha = handlers()
+    hub.connect('art_1', a.target, 'n', ha.access)
+    const malformed: unknown[] = [
+      { type: 'key', phase: 'down', ...key, key: 'a', code: 'KeyA', ctrlKey: false },
+      { type: 'key', phase: 'down', ...key, key: 'w', code: 'KeyW' },
+      { type: 'key', phase: 'up', ...key },
+      { type: 'key', phase: 'press', ...key },
+      { type: 'key', ...key },
+      { type: 'key', phase: 'down', ...key, key: 'x'.repeat(33) },
+      { type: 'key', phase: 'down', ...key, code: 'x'.repeat(33) },
+      { type: 'key', phase: 'down', ...key, key: 61 },
+      { type: 'key', phase: 'down', ...key, code: undefined },
+      { type: 'key', phase: 'down', ...key, shiftKey: 'false' },
+      { type: 'key', phase: 'down', ...key, ctrlKey: 1 },
+      { type: 'key', phase: 'down', ...key, metaKey: null },
+      { type: 'key', phase: 'down', ...key, altKey: undefined },
+      { type: 'wheel', ...wheel, clientX: Number.NaN },
+      { type: 'wheel', ...wheel, clientY: 1_000_001 },
+      { type: 'wheel', ...wheel, deltaX: Number.POSITIVE_INFINITY },
+      { type: 'wheel', ...wheel, deltaY: -10_001 },
+      { type: 'wheel', ...wheel, deltaY: '3' },
+      { type: 'wheel', ...wheel, deltaMode: 3 },
+      { type: 'wheel', ...wheel, deltaMode: '0' },
+      { type: 'wheel', ...wheel, ctrlKey: 'yes' },
+      { type: 'wheel', ...wheel, metaKey: undefined },
+      { type: 'wheel', ...wheel, shiftKey: 0 },
+      { type: 'wheel' },
+      { type: 'pan', phase: 'drag', screenX: 1, screenY: 1 },
+      { type: 'pan', phase: 'move', screenX: 2e6, screenY: 1 },
+      { type: 'pan', phase: 'move', screenX: 1 },
+      { type: 'pan' },
+    ]
+    for (const message of malformed) a.send(message)
+    await settle()
+    expect(ha.onInput).not.toHaveBeenCalled()
+    expect(ha.diagnostics).toEqual([])
+    expect(parseInput({ type: 'other' })).toBeUndefined()
+  })
+
+  it('drops input from a read-only frame, such as a library thumbnail', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const ha = handlers()
+    hub.connect('art_1', frame().target, 'n', ha.access)
+    const preview = frame()
+    hub.connect('art_1', preview.target, 'p', { mode: 'read-only' })
+    preview.send({ type: 'key', phase: 'down', ...key })
+    preview.send({ type: 'wheel', ...wheel })
+    preview.send({ type: 'pan', phase: 'start', screenX: 1, screenY: 2 })
+    await settle()
+    expect(ha.onInput).not.toHaveBeenCalled()
+    expect(preview.received).toEqual([])
+  })
 })

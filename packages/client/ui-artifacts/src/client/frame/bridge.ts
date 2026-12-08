@@ -3,10 +3,13 @@
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
  * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them; content
- * height reports go to the owner, which sizes the board. The owner announces application theme changes to every frame,
- * read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
+ * height reports go to the owner, which sizes the board; canvas keys, wheel events, and middle-button drags the page
+ * forwards go to the owner, which moves the canvas. The owner announces application theme changes to every frame,
+ * read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an owner, and is never
+ * asked to forward input.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
+import { canvasShortcut, type KeyInput, type WheelInput } from '../canvas-input.ts'
 import type { PageSize } from '../page-height.ts'
 import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
 
@@ -21,6 +24,25 @@ const MAX_SELECTOR = 500
 const MAX_SNIPPET = 200
 /** How long an inspection waits for the frame before giving up. */
 const INSPECT_TIMEOUT_MS = 1000
+/** Largest pointer or screen coordinate a forwarded event may carry, in CSS pixels. */
+const MAX_COORDINATE = 1_000_000
+/** Largest wheel distance a forwarded wheel event may carry, in its own unit. */
+const MAX_WHEEL_DELTA = 10_000
+/** Longest `key` or `code` of a forwarded key press. */
+const MAX_KEY_NAME = 32
+
+/**
+ * Input a page forwarded because it did not use it:
+ *
+ * - `key`: a canvas shortcut pressed while the page had focus outside an editable element; `up` arrives only for Space.
+ * - `wheel`: a Ctrl/⌘ wheel or pinch, or a scroll the page could not use; `clientX` and `clientY` are in the frame's CSS
+ *   pixels, and the deltas are as the page received them.
+ * - `pan`: a middle-button drag over the page, in screen coordinates.
+ */
+export type FrameInput =
+  | ({ readonly kind: 'key'; readonly phase: 'down' | 'up' } & KeyInput)
+  | ({ readonly kind: 'wheel' } & WheelInput)
+  | { readonly kind: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
 
 /** What a frame reports about the element at a point. */
 export interface FrameInspection {
@@ -66,15 +88,19 @@ export interface FrameHandlers {
   readonly onAsk: (prompt: string) => Promise<string>
   /** The document's content height and the viewport height it was measured at, both finite and not negative. */
   readonly onPageSize: (size: PageSize) => void
+  /** Input the page forwarded, validated: a canvas shortcut, coordinates and distances finite and bounded. */
+  readonly onInput: (input: FrameInput) => void
 }
 
 /**
  * What a connected frame may cause outside itself:
  *
  * - `interactive`: a frame the user works with; its storage writes are saved and echoed, and its problems, link
- *   requests, model requests, and content heights reach the owner's handlers.
+ *   requests, model requests, content heights, and forwarded input reach the owner's handlers. The hub asks it to
+ *   forward canvas input as soon as it connects.
  * - `read-only`: a preview; its storage writes are acknowledged but neither saved nor echoed, its model requests are
- *   refused, and its link requests, problems, and content heights are dropped. It still receives other frames' saved writes.
+ *   refused, and its link requests, problems, content heights, and forwarded input are dropped. It still receives other frames' saved
+ *   writes.
  */
 export type FrameAccess =
   | { readonly mode: 'interactive'; readonly handlers: FrameHandlers }
@@ -184,6 +210,8 @@ export class FrameHub {
     const handover: PortHandover = { type: 'dsh-artifact-port', nonce }
     // An opaque-origin frame has no origin to target; the nonce and the transferred port bind the channel to it.
     target.postMessage(handover, '*', [channel.port2])
+    // A page forwards canvas input only once asked, so a preview never withholds a wheel or key from its own owner.
+    if (access.mode === 'interactive') this.reply(connection, { type: 'forward-input' })
     let nextInspection = 0
     return {
       disconnect: () => {
@@ -241,6 +269,13 @@ export class FrameHub {
         const height = 'height' in data ? measure(data.height) : undefined
         const viewport = 'viewport' in data ? measure(data.viewport) : undefined
         if (height !== undefined && viewport !== undefined) handlers?.onPageSize({ height, viewport })
+        return
+      }
+      case 'key':
+      case 'wheel':
+      case 'pan': {
+        const input = parseInput(data)
+        if (input !== undefined) handlers?.onInput(input)
         return
       }
       case 'inspected': {
@@ -338,6 +373,76 @@ export class FrameHub {
 /** A page-reported length: a finite number that is not negative. */
 function measure(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** A forwarded coordinate: finite and within {@link MAX_COORDINATE}. */
+function coordinate(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_COORDINATE ? value : undefined
+}
+
+/** A forwarded wheel distance: finite and within {@link MAX_WHEEL_DELTA}. */
+function wheelDelta(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_WHEEL_DELTA ? value : undefined
+}
+
+/** A forwarded key name: a string of 0 to {@link MAX_KEY_NAME} characters. */
+function keyName(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= MAX_KEY_NAME ? value : undefined
+}
+
+/** A modifier flag: exactly `true` or `false`. */
+function flag(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
+/**
+ * Validate input a page forwarded.
+ * @param data - a `key`, `wheel`, or `pan` message.
+ * @returns the input, or undefined when a field is missing, malformed, or out of range, or a key is no canvas shortcut.
+ */
+export function parseInput(data: object & { readonly type: unknown }): FrameInput | undefined {
+  const field = (name: string): unknown => (name in data ? Reflect.get(data, name) : undefined)
+  switch (data.type) {
+    case 'key': {
+      const phase = field('phase')
+      const key = keyName(field('key'))
+      const code = keyName(field('code'))
+      const shiftKey = flag(field('shiftKey'))
+      const ctrlKey = flag(field('ctrlKey'))
+      const metaKey = flag(field('metaKey'))
+      const altKey = flag(field('altKey'))
+      if ((phase !== 'down' && phase !== 'up') || key === undefined || code === undefined || shiftKey === undefined
+        || ctrlKey === undefined || metaKey === undefined || altKey === undefined) return undefined
+      const valid = { key, code, shiftKey, ctrlKey, metaKey, altKey }
+      const shortcut = canvasShortcut(valid)
+      // Only Space is held, so only its release matters.
+      if (shortcut === undefined || (phase === 'up' && shortcut.kind !== 'space')) return undefined
+      return { kind: 'key', phase, ...valid }
+    }
+    case 'wheel': {
+      const clientX = coordinate(field('clientX'))
+      const clientY = coordinate(field('clientY'))
+      const deltaX = wheelDelta(field('deltaX'))
+      const deltaY = wheelDelta(field('deltaY'))
+      const deltaMode = field('deltaMode')
+      const ctrlKey = flag(field('ctrlKey'))
+      const metaKey = flag(field('metaKey'))
+      const shiftKey = flag(field('shiftKey'))
+      if (clientX === undefined || clientY === undefined || deltaX === undefined || deltaY === undefined
+        || (deltaMode !== 0 && deltaMode !== 1 && deltaMode !== 2) || ctrlKey === undefined || metaKey === undefined
+        || shiftKey === undefined) return undefined
+      return { kind: 'wheel', clientX, clientY, deltaX, deltaY, deltaMode, ctrlKey, metaKey, shiftKey }
+    }
+    case 'pan': {
+      const phase = field('phase')
+      const screenX = coordinate(field('screenX'))
+      const screenY = coordinate(field('screenY'))
+      if ((phase !== 'start' && phase !== 'move' && phase !== 'end') || screenX === undefined || screenY === undefined) return undefined
+      return { kind: 'pan', phase, screenX, screenY }
+    }
+    default:
+      return undefined
+  }
 }
 
 function parseInspection(data: object): FrameInspection | undefined {

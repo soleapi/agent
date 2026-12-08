@@ -325,7 +325,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  cursor: grab;
+  cursor: default;
   background-color: var(--dsw-alias-bg-document-preview);
   background-image: radial-gradient(circle, var(--dsw-alias-border-l3) 1px, transparent 1px);
   background-size: 16px 16px;
@@ -337,7 +337,13 @@
   outline-offset: -2px;
 }
 
-.canvas[data-panning] {
+.canvas[data-grab],
+.canvas[data-grab] .boardLabel {
+  cursor: grab;
+}
+
+.canvas[data-panning],
+.canvas[data-panning] .boardLabel {
   cursor: grabbing;
 }
 
@@ -392,25 +398,85 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.canvasControls {
+/* One floating pill at the bottom centre, as Figma's UI3 toolbar. */
+.toolsBar {
   position: absolute;
-  right: 12px;
   bottom: 12px;
+  left: 50%;
+  z-index: 4;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-panel);
+  transform: translateX(-50%);
 }
 
-.zoomValue {
-  min-width: 44px;
-  font-size: 12px;
-  text-align: center;
+.toolButton {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.toolButton[data-active] {
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-on-color);
+}
+
+.toolsDivider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.zoomButton {
+  flex: none;
+  gap: 2px;
+  min-width: 58px;
+  padding: 0 6px;
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.sheetList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.sheetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 28px;
+}
+
+.sheetRow dt {
+  color: var(--dsw-alias-label-primary);
+}
+
+.sheetRow dd {
+  flex: none;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.board[data-selected] {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 calc(2px / var(--artifact-zoom, 1)) var(--dsw-alias-state-business-primary);
+}
+
+.board[data-selected] .boardLabel {
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .board[data-moving] {

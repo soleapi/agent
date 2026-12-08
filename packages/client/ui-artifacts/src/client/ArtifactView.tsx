@@ -2,7 +2,7 @@
  * Full view of one artifact: its boards in sandboxed frames or on a canvas, comments on them, its code with editing
  * and comparison, versions, downloads, and the problems and requests its pages raise.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 // The bare specifier resolves to the Node build, which requires Node built-ins the Client module table lacks.
 import { strToU8, zipSync } from 'fflate/browser'
 import type {
@@ -11,12 +11,16 @@ import type {
 import { Button, MarkdownText, SegmentedControl, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ArtifactFrame } from './ArtifactFrame.tsx'
-import { BoardCanvas } from './BoardCanvas.tsx'
+import { BoardCanvas, type BoardCanvasHandle } from './BoardCanvas.tsx'
 import type { BoardView } from './board-views.ts'
+import {
+  activatedBySpace, canvasShortcut, inMenuOrDialog, isApple, isEditable, type CanvasShortcut, type CanvasTool, type KeyInput,
+} from './canvas-input.ts'
+import { CanvasToolbar, canvasKeys, ShortcutSheet, type ToolbarZoom } from './CanvasToolbar.tsx'
 import { CodePanel } from './CodePanel.tsx'
 import { BoardSurface, CommentList } from './Comments.tsx'
 import type { ArtifactData } from './data.ts'
-import type { FrameDiagnostic, FrameLink } from './frame/bridge.ts'
+import type { FrameDiagnostic, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
 import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
@@ -31,6 +35,10 @@ const REPORT_DELAY_MS = 1000
 
 /** Size handler of boards that keep their set height: svg boards, and every board filling the panel. */
 const keepHeight = (): void => {}
+
+/** Tools of the canvas and of a board filling the panel. */
+const CANVAS_TOOLS: readonly CanvasTool[] = ['move', 'hand', 'comment']
+const FILL_TOOLS: readonly CanvasTool[] = ['move', 'comment']
 
 /** Size handler of one board. */
 type OnPageSize = (board: string, base: number, size: PageSize | undefined) => void
@@ -78,8 +86,12 @@ interface PendingAsk {
  * show the boards on a canvas, where html and markdown boards grow to their page's height up to `pageHeightLimit`
  * (see {@link followPage}), or one board filling the panel; the choice is kept per artifact in `data.boardViews`. The
  * one-row header switches between preview and code, picks a version from a menu that also restores an older one,
- * toggles comment mode with the comment list (Escape leaves it), and holds reloading the frames, downloading the
- * version, and popping the view out in an overflow menu. Moving a board on the newest version keeps its position for
+ * opens the comment list, and holds reloading the frames, downloading the version, and popping the view out in an
+ * overflow menu. A floating tools bar picks the Move, Hand, or Comment tool, switches the board view, and zooms the
+ * canvas. Canvas shortcuts (see {@link canvasShortcut}) work while focus is anywhere in the view, including a board's
+ * page, which forwards them, and while the pointer is over the boards with focus outside any editable element; never
+ * while typing in an input, a textarea, a select, or editable content. Escape leaves the Comment tool and the comment
+ * list, and otherwise clears the board selection. Moving a board on the newest version keeps its position for
  * the artifact without publishing a version. The footer summarizes the problems the pages reported, which also go to
  * the Host for the agent to read; with a conversation, errors in the newest version can be handed to the agent to fix.
  * Every board frame follows `theme`.
@@ -100,7 +112,15 @@ export function ArtifactView(
   const [showProblems, setShowProblems] = useState(false)
   const [link, setLink] = useState<string | null>(null)
   const [asks, setAsks] = useState<readonly PendingAsk[]>([])
-  const [commenting, setCommenting] = useState(false)
+  const [tool, setTool] = useState<CanvasTool>('move')
+  const commenting = tool === 'comment'
+  const [space, setSpace] = useState(false)
+  const [sheet, setSheet] = useState(false)
+  const canvas = useRef<BoardCanvasHandle>(null)
+  const root = useRef<HTMLDivElement>(null)
+  // Whether the pointer is over the boards, where shortcuts work with focus outside the view.
+  const hovered = useRef(false)
+  const keys = useMemo(() => canvasKeys(isApple()), [])
   const [showComments, setShowComments] = useState(false)
   const [focused, setFocused] = useState<string | undefined>(undefined)
   const [draft, setDraft] = useState<{ readonly board: ArtifactBoard; readonly anchor: CommentAnchor; readonly text: string } | null>(null)
@@ -245,13 +265,93 @@ export function ArtifactView(
   const all = useMemo(() => [...problems.values()].flat(), [problems])
   const errors = all.filter(problem => problem.level === 'error').length
 
-  // Comment mode places comments on the boards and shows the list; pressing a pin shows only the list.
+  // The Comment tool places comments on the boards and shows the list; the header button and a pin show only the list.
   const commentMode = commenting || showComments
   const leaveComments = (): void => {
-    setCommenting(false)
+    setTool(current => current === 'comment' ? 'move' : current)
     setShowComments(false)
     setDraft(null)
   }
+  const pickTool = (next: CanvasTool): void => {
+    if (next === 'comment') {
+      setMode('preview')
+      setShowComments(true)
+    } else {
+      setDraft(null)
+    }
+    setTool(next)
+  }
+  /**
+   * Apply a canvas shortcut.
+   * @returns whether it did something, so its key press is marked handled.
+   */
+  const applyShortcut = (shortcut: CanvasShortcut, phase: 'down' | 'up'): boolean => {
+    const onCanvas = mode === 'preview' && boardView === 'canvas'
+    // Only Space is held, so a release is always Space's.
+    if (phase === 'up') {
+      setSpace(false)
+      return false
+    }
+    switch (shortcut.kind) {
+      case 'space':
+        if (!onCanvas) return false
+        setSpace(true)
+        return true
+      case 'tool':
+        if (shortcut.tool !== 'comment' && !(onCanvas ? CANVAS_TOOLS : FILL_TOOLS).includes(shortcut.tool)) return false
+        pickTool(shortcut.tool)
+        return true
+      case 'escape':
+        if (commentMode) { leaveComments(); return true }
+        return canvas.current?.clearSelection() ?? false
+      case 'shortcuts':
+        setSheet(true)
+        return true
+      case 'command':
+        if (canvas.current === null) return false
+        canvas.current.run(shortcut.command)
+        return true
+    }
+  }
+  /** Handle a key press in this window, from inside the view or, with the pointer over the boards, from outside it. */
+  const onKey = (event: KeyInput & Pick<KeyboardEvent, 'target' | 'defaultPrevented' | 'preventDefault'>): void => {
+    if (event.defaultPrevented || sheet || isEditable(event.target) || inMenuOrDialog(event.target)) return
+    const shortcut = canvasShortcut(event)
+    if (shortcut === undefined || (shortcut.kind === 'space' && activatedBySpace(event.target))) return
+    if (applyShortcut(shortcut, 'down')) event.preventDefault()
+  }
+  const onKeyRef = useRef(onKey)
+  onKeyRef.current = onKey
+  /** Apply input a board's page forwarded; its frame already checked the key's target. */
+  const onInput = (_board: string, input: FrameInput): void => {
+    switch (input.kind) {
+      case 'key': {
+        const shortcut = canvasShortcut(input)
+        if (shortcut !== undefined && !sheet) applyShortcut(shortcut, input.phase)
+        return
+      }
+      case 'wheel': canvas.current?.wheel(input); return
+      case 'pan': canvas.current?.pan(input.phase, input.screenX, input.screenY); return
+    }
+  }
+  useEffect(() => {
+    const onDocumentKey = (event: KeyboardEvent): void => {
+      // Presses inside the view reach its own listener.
+      if (!hovered.current || (event.target instanceof Node && root.current?.contains(event.target) === true)) return
+      onKeyRef.current(event)
+    }
+    const onKeyUp = (event: KeyboardEvent): void => { if (event.key === ' ') setSpace(false) }
+    // The window also blurs when focus moves into a board's page, which reports the release of Space itself.
+    const onBlur = (): void => { if (!(document.activeElement instanceof HTMLIFrameElement)) setSpace(false) }
+    document.addEventListener('keydown', onDocumentKey)
+    document.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('keydown', onDocumentKey)
+      document.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   if (loaded.state !== 'ready') return <ViewStatus state={loaded.state} t={t} />
   const { snapshot, files, texts, generation } = loaded
@@ -353,7 +453,7 @@ export function ArtifactView(
         // The Host refuses a version whose board entry is missing; an empty document stands in for an inconsistent response.
         ? <MarkdownBoard id={board.id} base={board.height} text={texts.get(board.entry) ?? ''} onPageSize={grows ? onPageSize : keepHeight} t={t} />
         : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
-          hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
+          hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onInput, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
           inert={inert || commenting} theme={theme} t={t} />}
     </BoardSurface>
   )
@@ -370,26 +470,28 @@ export function ArtifactView(
     setPicked(active ? version : undefined)
   }
   const [ask] = asks
+  const hover = {
+    onPointerEnter: () => { hovered.current = true },
+    onPointerLeave: () => { hovered.current = false },
+  }
   const restore = !latest && !editing && head !== undefined
     ? (): void => { attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason })) }
     : undefined
   const toggleComments = (): void => {
-    if (commentMode) { leaveComments(); return }
-    setMode('preview')
-    setCommenting(true)
-    setShowComments(true)
+    if (showComments) leaveComments()
+    else setShowComments(true)
   }
+  const toolbar = (tools: readonly CanvasTool[], extra?: ReactNode, zoom?: ToolbarZoom) => (
+    <CanvasToolbar tools={tools} tool={tools.includes(tool) ? tool : 'move'} onTool={pickTool} view={switchView} extra={extra} zoom={zoom}
+      onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
+  )
 
   return (
-    <div className={css.view} onKeyDown={(event) => {
-      // An open menu handles its own Escape first and marks it handled; leaving comment mode marks it handled too, so
-      // the application's Escape shortcuts ignore it.
-      if (event.key !== 'Escape' || !commentMode || event.defaultPrevented) return
-      event.preventDefault()
-      leaveComments()
-    }}>
+    // An open menu handles its own keys first and marks them handled; a handled shortcut is marked too, so the
+    // application's shortcuts ignore it.
+    <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event) }}>
       <header className={css.toolbar}>
-        <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setCommenting(false) }} className={css.modes} items={[
+        <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setTool(current => current === 'comment' ? 'move' : current) }} className={css.modes} items={[
           { value: 'preview', label: <span className={css.tabLabel}>{t('preview')}</span>, id: `${id}-preview`, panelId: `${id}-body` },
           { value: 'code', label: <span className={css.tabLabel}>{t('code')}</span>, id: `${id}-code`, panelId: `${id}-body` },
         ]} />
@@ -437,23 +539,21 @@ export function ArtifactView(
             )
             : boardView === 'canvas'
               ? (
-                <div id={`${id}-boards-canvas-panel`} role="tabpanel" aria-labelledby={`${id}-boards-canvas`} className={css.boardPanel}>
-                  <BoardCanvas boards={boards} heights={new Map([...heights].map(([board, height]) => [board, height.shown]))}
-                    renderBoard={(board, inert) => renderBoard(board, inert, true)} onMove={move} controls={switchView} t={t} />
+                <div id={`${id}-boards-canvas-panel`} role="tabpanel" aria-labelledby={`${id}-boards-canvas`} className={css.boardPanel} {...hover}>
+                  <BoardCanvas ref={canvas} boards={boards} heights={new Map([...heights].map(([board, height]) => [board, height.shown]))}
+                    renderBoard={(board, inert) => renderBoard(board, inert, true)} onMove={move} tool={tool} space={space}
+                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, undefined, { value: zoom, run })} t={t} />
                 </div>
               )
               : (
-                <div id={`${id}-boards-fill-panel`} role="tabpanel" aria-labelledby={`${id}-boards-fill`} className={css.boardPanel}>
+                <div id={`${id}-boards-fill-panel`} role="tabpanel" aria-labelledby={`${id}-boards-fill`} className={css.boardPanel} {...hover}>
                   <div className={css.single}>{filled !== undefined && renderBoard(filled, false, false)}</div>
-                  <div className={css.canvasControls} role="toolbar" aria-label={t('canvasControls')}>
-                    {switchView}
-                    {boards.length > 1 && (
-                      <select className={css.boardPick} aria-label={t('boardPick')} value={filled?.id}
-                        onChange={(event) => { setFillBoard(event.target.value) }}>
-                        {boards.map(board => <option key={board.id} value={board.id}>{t('boardLabel', { name: board.name, width: board.width })}</option>)}
-                      </select>
-                    )}
-                  </div>
+                  {toolbar(FILL_TOOLS, boards.length > 1 && (
+                    <select className={css.boardPick} aria-label={t('boardPick')} value={filled?.id}
+                      onChange={(event) => { setFillBoard(event.target.value) }}>
+                      {boards.map(board => <option key={board.id} value={board.id}>{t('boardLabel', { name: board.name, width: board.width })}</option>)}
+                    </select>
+                  ))}
                 </div>
               )}
         </div>
@@ -477,7 +577,13 @@ export function ArtifactView(
             {draft.anchor.selector === undefined ? t('commentOn', { board: draft.board.name }) : t('commentOnElement', { board: draft.board.name, element: draft.anchor.snippet ?? draft.anchor.selector })}
           </span>
           <textarea className={css.draftText} aria-label={t('commentTitle')} value={draft.text} rows={2} autoFocus
-            onChange={(event) => { setDraft({ ...draft, text: event.target.value }) }} />
+            onChange={(event) => { setDraft({ ...draft, text: event.target.value }) }}
+            onKeyDown={(event) => {
+              // Escape drops the unsent comment and keeps the Comment tool; a second Escape leaves the tool.
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              setDraft(null)
+            }} />
           <Button size="sm" variant="primary" type="submit" disabled={draft.text.trim() === ''}>{t('commentPost')}</Button>
           <Button size="sm" variant="ghost" onClick={() => { setDraft(null) }}>{t('cancel')}</Button>
         </form>
@@ -493,6 +599,7 @@ export function ArtifactView(
         </div>
         <span className={css.meta}>{t('versionShort', { version })} · {authorLabel(author, t)}</span>
       </footer>
+      <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
       {showProblems && all.length > 0 && (
         <section className={css.problems} aria-label={t('problemsTitle')}>
           <ul className={css.problemList}>

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { FrameAccess, FrameDiagnostic, FrameHub, FrameLink } from './frame/bridge.ts'
+import type { FrameAccess, FrameDiagnostic, FrameHub, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildFrameDocument } from './frame/document.ts'
 import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
 import type { FrameTheme } from './frame/runtime.ts'
@@ -34,6 +34,13 @@ export interface InteractiveFrameAccess {
    * @param size - the report, or undefined once the channel closed.
    */
   readonly onPageSize: (board: string, base: number, size: PageSize | undefined) => void
+  /**
+   * Input the page forwarded to the canvas; a wheel event's pointer is converted from the frame's CSS pixels to this
+   * window's client coordinates, whatever the canvas scale.
+   * @param board - board id.
+   * @param input - the validated input.
+   */
+  readonly onInput: (board: string, input: FrameInput) => void
 }
 
 /**
@@ -206,6 +213,14 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
           onOpenLink: (url) => { owner().onOpenLink(url) },
           onAsk: async prompt => await owner().onAsk(prompt),
           onPageSize: (size) => { owner().onPageSize(board.id, board.height, size) },
+          onInput: (input) => {
+            const element = frame.current
+            if (input.kind !== 'wheel' || element === null) { owner().onInput(board.id, input); return }
+            const rect = element.getBoundingClientRect()
+            // The canvas scales the frame with a transform; the drawn width over the layout width is that scale.
+            const scale = element.offsetWidth === 0 ? 1 : rect.width / element.offsetWidth
+            owner().onInput(board.id, { ...input, clientX: rect.left + input.clientX * scale, clientY: rect.top + input.clientY * scale })
+          },
         },
       }
       current.link = hub.connect(artifact, target, built.nonce, channel)

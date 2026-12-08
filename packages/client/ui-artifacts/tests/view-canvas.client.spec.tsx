@@ -158,7 +158,7 @@ it('anchors a comment at the page point on a grown board and adds the page scrol
     fireEvent.click(screen.getByRole('button', { name: en.commentPost }))
     await screen.findByRole('button', { name: new RegExp(`: ${text}$`, 'u') })
   }
-  fireEvent.click(screen.getByRole('button', { name: 'Comment (0 open)' }))
+  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
   // The grown frame does not scroll, so the page point is the board point.
   inspect.mockResolvedValueOnce({ selector: 'footer', scrollX: 0, scrollY: 0 })
   await place(40, 1100, 'Grown')

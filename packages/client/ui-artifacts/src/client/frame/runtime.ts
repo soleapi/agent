@@ -8,7 +8,11 @@
  * alternative. It answers `fetch` of the artifact's own files from embedded text, reports errors and CSP violations,
  * reports the document's content height, asks the parent to open outbound links, answers the parent's questions about
  * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
- * element to the application theme the parent announces. Messages travel only over the `MessagePort` the parent
+ * element to the application theme the parent announces. Once the parent asks, it forwards to the parent the input the
+ * page leaves to the canvas: key presses that may be canvas shortcuts, outside editable elements and not handled by
+ * the page; Ctrl/⌘ wheel events and pinches, which it cancels so the browser never zooms the application; wheel
+ * events that no scroll container under the pointer can use in their main direction, which it cancels so the scroll
+ * does not chain to the application; and middle-button drags. Messages travel only over the `MessagePort` the parent
  * transfers with the matching nonce; until it arrives, outgoing messages queue.
  */
 
@@ -51,6 +55,31 @@ export type FrameMessage =
     readonly scrollY: number
   }
   | { readonly type: 'ask'; readonly id: number; readonly prompt: string }
+  /** A key press the page left alone that may be a canvas shortcut; `up` is sent only for Space. */
+  | {
+    readonly type: 'key'
+    readonly phase: 'down' | 'up'
+    readonly key: string
+    readonly code: string
+    readonly shiftKey: boolean
+    readonly ctrlKey: boolean
+    readonly metaKey: boolean
+    readonly altKey: boolean
+  }
+  /** A wheel event the page left to the canvas, its pointer in the frame's CSS pixels. */
+  | {
+    readonly type: 'wheel'
+    readonly clientX: number
+    readonly clientY: number
+    readonly deltaX: number
+    readonly deltaY: number
+    readonly deltaMode: number
+    readonly ctrlKey: boolean
+    readonly metaKey: boolean
+    readonly shiftKey: boolean
+  }
+  /** One step of a middle-button drag over the page, in screen coordinates. */
+  | { readonly type: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
 
 /** One message the parent sends to the frame. */
 export type ParentMessage =
@@ -63,6 +92,8 @@ export type ParentMessage =
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: false; readonly error: string }
   /** The application theme changed; the frame sets it as `data-theme` on its root element. */
   | { readonly type: 'theme'; readonly theme: FrameTheme }
+  /** Forward the input the page leaves to the canvas from now on; sent only to frames shown on a canvas. */
+  | { readonly type: 'forward-input' }
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -207,6 +238,9 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       case 'theme':
         win.document.documentElement.setAttribute('data-theme', message.theme)
         return
+      case 'forward-input':
+        forwardInput()
+        return
     }
   }
 
@@ -276,6 +310,86 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       if (url.origin !== base.origin) send({ type: 'open-link', url: url.href })
     }
   }, true)
+
+  /**
+   * Forward the input the page leaves to the canvas. The listeners are added when the parent asks, after the page's
+   * scripts ran, so the page's own listeners, on its window too, see each event first; a preview, which is never asked,
+   * keeps passive scrolling.
+   */
+  const forwardInput = (): void => {
+    const textless = ['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']
+    const editable = (target: EventTarget | null): boolean => {
+      if (target instanceof win.HTMLInputElement) return !textless.includes(target.type)
+      return target instanceof win.HTMLTextAreaElement || target instanceof win.HTMLSelectElement
+        || (target instanceof win.HTMLElement && target.isContentEditable)
+    }
+    // A loose match of the canvas shortcuts; the parent checks each press exactly.
+    const canvasKey = (event: KeyboardEvent): boolean => {
+      if (event.altKey) return false
+      if (/^[+=_-]$/u.test(event.key) || event.code === 'NumpadAdd' || event.code === 'NumpadSubtract') return true
+      if (event.ctrlKey || event.metaKey) return false
+      if (event.shiftKey) return /^Digit[012]$/u.test(event.code) || event.key === '?'
+      return event.key === 'Escape' || event.key === ' ' || /^[vhc]$/iu.test(event.key) || /^Key[VHC]$/u.test(event.code)
+    }
+    const keyMessage = (event: KeyboardEvent, phase: 'down' | 'up') => ({
+      type: 'key', phase, key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
+    })
+    win.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || editable(event.target) || !canvasKey(event)) return
+      // Ctrl/⌘ with + or - would zoom the whole application.
+      if (event.ctrlKey || event.metaKey) event.preventDefault()
+      send(keyMessage(event, 'down'))
+    })
+    win.addEventListener('keyup', (event) => {
+      if (event.key === ' ') send(keyMessage(event, 'up'))
+    })
+    /** Whether an element can scroll further along an axis in the direction of a distance. */
+    const scrollsFurther = (element: Element, vertical: boolean, distance: number): boolean => {
+      const root = element === win.document.scrollingElement
+      const overflow = vertical ? win.getComputedStyle(element).overflowY : win.getComputedStyle(element).overflowX
+      const scrollable = root ? overflow !== 'hidden' && overflow !== 'clip' : overflow === 'auto' || overflow === 'scroll'
+      if (!scrollable) return false
+      const position = vertical ? element.scrollTop : Math.abs(element.scrollLeft)
+      const end = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth
+      return distance > 0 ? position < end - 1 : position > 0
+    }
+    win.addEventListener('wheel', (event) => {
+      if (event.defaultPrevented) return
+      if (!event.ctrlKey && !event.metaKey) {
+        const sideways = event.shiftKey && event.deltaX === 0
+        const vertical = !sideways && Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+        const distance = sideways || vertical ? event.deltaY : event.deltaX
+        for (let node = event.target instanceof win.Element ? event.target : null; node !== null; node = node.parentElement) {
+          if (scrollsFurther(node, vertical, distance)) return
+        }
+      }
+      event.preventDefault()
+      send({
+        type: 'wheel', clientX: event.clientX, clientY: event.clientY, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
+        ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey,
+      })
+    }, { passive: false })
+    let panPointer: number | undefined
+    const panMessage = (event: PointerEvent, phase: 'start' | 'move' | 'end') => ({ type: 'pan', phase, screenX: event.screenX, screenY: event.screenY })
+    win.addEventListener('pointerdown', (event) => {
+      if (event.button !== 1 || event.defaultPrevented) return
+      // Cancelling the press keeps the browser from starting its middle-button autoscroll.
+      event.preventDefault()
+      panPointer = event.pointerId
+      win.document.documentElement.setPointerCapture(event.pointerId)
+      send(panMessage(event, 'start'))
+    })
+    win.addEventListener('pointermove', (event) => {
+      if (event.pointerId === panPointer) send(panMessage(event, 'move'))
+    })
+    const endPan = (event: PointerEvent): void => {
+      if (event.pointerId !== panPointer) return
+      panPointer = undefined
+      send(panMessage(event, 'end'))
+    }
+    win.addEventListener('pointerup', endPan)
+    win.addEventListener('pointercancel', endPan)
+  }
 
   win.addEventListener('message', (event) => {
     const data = event.data as Partial<PortHandover> | null
