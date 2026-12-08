@@ -124,7 +124,7 @@ export function VersionMenu({ history, version, head, disabled, onPick, onRestor
 
 /** Inputs of the comment button. */
 export interface CommentButtonProps extends PropsLocale<typeof NS> {
-  /** Whether comment mode is on. */
+  /** Whether the comment list is open. */
   readonly active: boolean
   /** Open comment count shown on the badge. */
   readonly open: number
@@ -132,13 +132,14 @@ export interface CommentButtonProps extends PropsLocale<typeof NS> {
 }
 
 /**
- * Toggle comment mode with an icon button that carries the open comment count as a badge.
- * @param props - the mode, the count, the toggle, and copy.
+ * Open or close the comment list with an icon button that carries the open comment count as a badge. Placing comments
+ * is the Comment tool of the canvas tools bar.
+ * @param props - whether the list is open, the count, the toggle, and copy.
  * @returns the button with its tooltip.
  */
 export function CommentButton({ active, open, onToggle, t }: CommentButtonProps) {
   return (
-    <Tooltip label={t('commentMode')} shortcutKeys={active ? ['Esc'] : undefined} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal>
+    <Tooltip label={t('commentsTitle')} shortcutKeys={active ? ['Esc'] : undefined} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal>
       <Button size="sm" className={css.iconButton} aria-pressed={active} aria-label={t('commentButton', { count: open })}
         data-active={active || undefined} onClick={onToggle}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">

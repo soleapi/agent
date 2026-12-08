@@ -325,7 +325,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  cursor: grab;
+  cursor: default;
   background-color: var(--dsw-alias-bg-document-preview);
   background-image: radial-gradient(circle, var(--dsw-alias-border-l3) 1px, transparent 1px);
   background-size: 16px 16px;
@@ -337,7 +337,13 @@
   outline-offset: -2px;
 }
 
-.canvas[data-panning] {
+.canvas[data-grab],
+.canvas[data-grab] .boardLabel {
+  cursor: grab;
+}
+
+.canvas[data-panning],
+.canvas[data-panning] .boardLabel {
   cursor: grabbing;
 }
 
@@ -350,6 +356,8 @@
 
 .board {
   position: absolute;
+  /* Each board stacks its layer, pins, and handles by itself. */
+  isolation: isolate;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--dsw-alias-border-l2);
   background: #fff;
 }
@@ -392,30 +400,261 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.canvasControls {
+/* One floating pill at the bottom centre, as Figma's UI3 toolbar. */
+.toolsBar {
   position: absolute;
-  right: 12px;
   bottom: 12px;
+  left: 50%;
+  z-index: 4;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-panel);
+  transform: translateX(-50%);
 }
 
-.zoomValue {
-  min-width: 44px;
-  font-size: 12px;
-  text-align: center;
+.toolButton {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.toolButton[data-active] {
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-on-color);
+}
+
+.toolsDivider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.zoomButton {
+  flex: none;
+  gap: 2px;
+  min-width: 58px;
+  padding: 0 6px;
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
 }
 
+.sheetList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.sheetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 28px;
+}
+
+.sheetRow dt {
+  color: var(--dsw-alias-label-primary);
+}
+
+.sheetRow dd {
+  flex: none;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.board[data-selected] {
+  z-index: 1;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 calc(1.5px / var(--artifact-zoom, 1)) var(--dsw-alias-state-business-primary);
+}
+
+.board[data-selected] .boardLabel {
+  color: var(--dsw-alias-state-business-primary);
+}
+
 .board[data-moving] {
   z-index: 1;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--dsw-alias-state-business-primary);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), 0 0 0 calc(1.5px / var(--artifact-zoom, 1)) var(--dsw-alias-state-business-primary);
+}
+
+/* A board the user interacts with: a heavier outline with a soft ring, so it reads as live rather than selected. */
+.board[data-interacting] {
+  z-index: 1;
+  box-shadow:
+    0 0 0 calc(2px / var(--artifact-zoom, 1)) var(--dsw-alias-state-business-primary),
+    0 0 0 calc(6px / var(--artifact-zoom, 1)) color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+}
+
+/* The Move tool's layer over a board's page: it takes the pointer so the page stays inert, and outlines on hover. */
+.boardHit {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.boardHit:hover,
+.boardLabel:hover ~ .boardHit {
+  outline: calc(1px / var(--artifact-zoom, 1)) solid var(--dsw-alias-state-business-primary);
+}
+
+.canvas[data-gesture] .boardHit:hover,
+.canvas[data-gesture] .boardLabel:hover ~ .boardHit,
+.canvas[data-grab] .boardHit:hover {
+  outline: none;
+}
+
+.canvas[data-grab] .boardHit {
+  cursor: grab;
+}
+
+.canvas[data-panning] .boardHit {
+  cursor: grabbing;
+}
+
+.canvas[data-tool='comment'] .boardHit {
+  cursor: crosshair;
+}
+
+/* Screen-sized marks on the scaled canvas: each divides its size by the zoom. */
+.interactChip,
+.sizeBadge {
+  position: absolute;
+  z-index: 5;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-on-color);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.interactChip {
+  right: 0;
+  bottom: calc(100% + 4px / var(--artifact-zoom, 1));
+  transform: scale(calc(1 / var(--artifact-zoom, 1)));
+  transform-origin: 100% 100%;
+}
+
+.sizeBadge {
+  top: calc(100% + 6px / var(--artifact-zoom, 1));
+  left: 50%;
+  transform: translateX(-50%) scale(calc(1 / var(--artifact-zoom, 1)));
+  transform-origin: 50% 0;
+}
+
+.handle {
+  --handle: calc(8px / var(--artifact-zoom, 1));
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+
+.handle[data-handle='n'],
+.handle[data-handle='s'] {
+  right: 0;
+  left: 0;
+  height: var(--handle);
+  cursor: ns-resize;
+}
+
+.handle[data-handle='e'],
+.handle[data-handle='w'] {
+  top: 0;
+  bottom: 0;
+  width: var(--handle);
+  cursor: ew-resize;
+}
+
+.handle[data-handle='n'],
+.handle[data-handle='nw'],
+.handle[data-handle='ne'] {
+  top: calc(var(--handle) / -2);
+}
+
+.handle[data-handle='s'],
+.handle[data-handle='sw'],
+.handle[data-handle='se'] {
+  bottom: calc(var(--handle) / -2);
+}
+
+.handle[data-handle='w'],
+.handle[data-handle='nw'],
+.handle[data-handle='sw'] {
+  left: calc(var(--handle) / -2);
+}
+
+.handle[data-handle='e'],
+.handle[data-handle='ne'],
+.handle[data-handle='se'] {
+  right: calc(var(--handle) / -2);
+}
+
+.handle[data-handle='nw'],
+.handle[data-handle='ne'],
+.handle[data-handle='sw'],
+.handle[data-handle='se'] {
+  z-index: 5;
+  box-sizing: border-box;
+  width: var(--handle);
+  height: var(--handle);
+  border: calc(1px / var(--artifact-zoom, 1)) solid var(--dsw-alias-state-business-primary);
+  background: #fff;
+}
+
+.handle[data-handle='nw'],
+.handle[data-handle='se'] {
+  cursor: nwse-resize;
+}
+
+.handle[data-handle='ne'],
+.handle[data-handle='sw'] {
+  cursor: nesw-resize;
+}
+
+/* Marquee, snap guides, and distances, drawn in screen pixels over the canvas. */
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.marquee {
+  fill: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
+  stroke: var(--dsw-alias-state-business-primary);
+  stroke-width: 1px;
+}
+
+.guide,
+.gap line {
+  stroke: var(--dsw-alias-state-error-primary);
+  stroke-width: 1px;
+}
+
+.gap text {
+  fill: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: var(--dsw-alias-bg-document-preview);
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
 
 .boardLabel[data-movable] {

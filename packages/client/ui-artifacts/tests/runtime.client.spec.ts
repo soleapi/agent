@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The frame runtime replaces browser storage, answers local fetches offline, and talks only over the handed-over port. */
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { artifactFrameRuntime } from '../src/client/frame/runtime.ts'
 
 const sent: unknown[] = []
@@ -271,4 +271,159 @@ it('sets the application theme the parent announces on the root element', async 
   channel.port1.postMessage({ type: 'theme', theme: 'light' })
   await settle()
   expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+})
+
+describe('canvas input', () => {
+  const press = (target: EventTarget, init: KeyboardEventInit, type = 'keydown'): boolean =>
+    target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }))
+  const roll = (target: EventTarget, init: WheelEventInit): boolean =>
+    target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }))
+  const point = (target: EventTarget, type: string, init: PointerEventInit): boolean =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...init }))
+  const keyMessage = (key: string, code: string, modifiers: Partial<Record<'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey', boolean>> = {}, phase = 'down') =>
+    ({ type: 'key', phase, key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...modifiers })
+
+  beforeAll(() => {
+    Element.prototype.setPointerCapture = () => {}
+  })
+
+  it('forwards nothing and cancels nothing until the parent asks', async () => {
+    await settle()
+    sent.length = 0
+    expect(press(document.body, { key: '=', code: 'Equal', ctrlKey: true })).toBe(true)
+    expect(roll(document.body, { deltaY: -3, ctrlKey: true })).toBe(true)
+    expect(point(document.body, 'pointerdown', { button: 1, pointerId: 1 })).toBe(true)
+    await settle()
+    expect(sent).toEqual([])
+    channel.port1.postMessage({ type: 'forward-input' })
+    await settle()
+  })
+
+  it('forwards key presses that may be canvas shortcuts outside editable elements and unhandled by the page', async () => {
+    sent.length = 0
+    document.body.innerHTML = `
+      <input id="text"><input id="box" type="checkbox"><textarea id="area"></textarea><select id="pick"></select>
+      <div id="rich" contenteditable="true"></div><button id="handled"></button><a id="link" href="#x">Link</a>`
+    const byId = (id: string) => document.getElementById(id)!
+    // jsdom does not compute isContentEditable.
+    Object.defineProperty(byId('rich'), 'isContentEditable', { value: true })
+    byId('handled').addEventListener('keydown', (event) => { event.preventDefault() })
+    expect(press(document.body, { key: 'v', code: 'KeyV' })).toBe(true)
+    // Ctrl/⌘ with + or - is cancelled so the browser does not zoom the application.
+    expect(press(document.body, { key: '=', code: 'Equal', ctrlKey: true })).toBe(false)
+    expect(press(document.body, { key: '-', code: 'Minus', metaKey: true })).toBe(false)
+    press(document.body, { key: '+', code: 'NumpadAdd' })
+    press(document.body, { key: '-', code: 'NumpadSubtract' })
+    press(document.body, { key: '!', code: 'Digit1', shiftKey: true })
+    press(document.body, { key: '?', code: 'Slash', shiftKey: true })
+    press(document.body, { key: 'Escape', code: 'Escape' })
+    press(document.body, { key: 'с', code: 'KeyC' })
+    press(byId('box'), { key: 'h', code: 'KeyH' })
+    press(document.body, { key: ' ', code: 'Space' })
+    press(document.body, { key: ' ', code: 'Space' }, 'keyup')
+    press(window, { key: ' ', code: 'Space' })
+    // Not forwarded: other keys, Alt, other Ctrl/⌘ presses, other Shift presses, releases of other keys, typing, IME
+    // composition, and presses the page handled.
+    press(document.body, { key: 'a', code: 'KeyA' })
+    press(document.body, { key: '=', code: 'Equal', altKey: true })
+    press(document.body, { key: 'v', code: 'KeyV', metaKey: true })
+    press(document.body, { key: 'A', code: 'KeyA', shiftKey: true })
+    press(document.body, { key: 'v', code: 'KeyV' }, 'keyup')
+    for (const id of ['text', 'area', 'pick', 'rich']) press(byId(id), { key: 'v', code: 'KeyV' })
+    press(document.body, { key: 'v', code: 'KeyV', isComposing: true })
+    press(byId('handled'), { key: 'v', code: 'KeyV' })
+    // Space on a focused control activates the control instead of starting a pan.
+    press(byId('link'), { key: ' ', code: 'Space' })
+    await settle()
+    expect(sent).toEqual([
+      keyMessage('v', 'KeyV'), keyMessage('=', 'Equal', { ctrlKey: true }), keyMessage('-', 'Minus', { metaKey: true }),
+      keyMessage('+', 'NumpadAdd'), keyMessage('-', 'NumpadSubtract'), keyMessage('!', 'Digit1', { shiftKey: true }),
+      keyMessage('?', 'Slash', { shiftKey: true }), keyMessage('Escape', 'Escape'), keyMessage('с', 'KeyC'), keyMessage('h', 'KeyH'),
+      keyMessage(' ', 'Space'), keyMessage(' ', 'Space', {}, 'up'), keyMessage(' ', 'Space'),
+    ])
+  })
+
+  it('forwards Ctrl/⌘ wheels and wheels no scroll container can use, and cancels them', async () => {
+    sent.length = 0
+    document.body.innerHTML = '<div id="list" style="overflow-y:auto"><p id="row"></p></div><div id="strip" style="overflow-x:scroll"></div><div id="clip" style="overflow:hidden"></div>'
+    const list = document.getElementById('list')!
+    const strip = document.getElementById('strip')!
+    const root = document.documentElement
+    const box = (element: Element, sizes: Record<string, number>) => {
+      for (const [name, value] of Object.entries(sizes)) Object.defineProperty(element, name, { configurable: true, writable: true, value })
+    }
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: root })
+    box(root, { scrollHeight: 900, clientHeight: 900, scrollTop: 0, scrollWidth: 800, clientWidth: 800, scrollLeft: 0 })
+    box(list, { scrollHeight: 500, clientHeight: 100, scrollTop: 0 })
+    box(strip, { scrollWidth: 500, clientWidth: 100, scrollLeft: 0 })
+    const row = document.getElementById('row')!
+    try {
+      // The page zooms nothing itself, so Ctrl/⌘ wheels and pinches go to the canvas, even over a scroll container.
+      expect(roll(row, { deltaY: -3, ctrlKey: true, clientX: 5, clientY: 6 })).toBe(false)
+      expect(roll(row, { deltaY: 2, metaKey: true })).toBe(false)
+      // A list with room below scrolls itself; at its end the wheel goes to the canvas.
+      expect(roll(row, { deltaY: 40 })).toBe(true)
+      expect(roll(row, { deltaY: -40 })).toBe(false)
+      list.scrollTop = 400
+      expect(roll(row, { deltaY: 40 })).toBe(false)
+      expect(roll(row, { deltaY: -40 })).toBe(true)
+      // A sideways strip scrolls itself sideways, from a trackpad or Shift + wheel, but not vertically.
+      expect(roll(strip, { deltaX: 30, deltaY: 2 })).toBe(true)
+      expect(roll(strip, { deltaY: 30, shiftKey: true })).toBe(true)
+      expect(roll(strip, { deltaY: 30 })).toBe(false)
+      // A root that can scroll keeps the wheel unless its overflow is hidden.
+      box(root, { scrollHeight: 2000 })
+      expect(roll(document.getElementById('clip')!, { deltaY: 30 })).toBe(true)
+      root.style.overflowY = 'hidden'
+      expect(roll(document.getElementById('clip')!, { deltaY: 30 })).toBe(false)
+      root.style.overflowY = 'clip'
+      expect(roll(document.body, { deltaY: 30, deltaMode: 1 })).toBe(false)
+      root.style.overflowY = ''
+      // A wheel the page handled stays the page's, and a wheel aimed at no element goes to the canvas.
+      list.addEventListener('wheel', (event) => { event.preventDefault() }, { once: true })
+      expect(roll(row, { deltaY: -3, ctrlKey: true })).toBe(false)
+      expect(roll(window, { deltaY: 5 })).toBe(false)
+    } finally {
+      Reflect.deleteProperty(document, 'scrollingElement')
+    }
+    await settle()
+    const wheel = (fields: Record<string, unknown>) => ({
+      type: 'wheel', clientX: 0, clientY: 0, deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, metaKey: false, shiftKey: false, ...fields,
+    })
+    expect(sent).toEqual([
+      wheel({ deltaY: -3, ctrlKey: true, clientX: 5, clientY: 6 }), wheel({ deltaY: 2, metaKey: true }), wheel({ deltaY: -40 }),
+      wheel({ deltaY: 40 }), wheel({ deltaY: 30 }), wheel({ deltaY: 30 }), wheel({ deltaY: 30, deltaMode: 1 }), wheel({ deltaY: 5 }),
+    ])
+  })
+
+  it('cancels Safari pinch gestures so they never zoom the application', () => {
+    for (const type of ['gesturestart', 'gesturechange']) {
+      expect(document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })), type).toBe(false)
+    }
+  })
+
+  it('forwards middle-button drags, cancelling the press so the browser does not autoscroll', async () => {
+    sent.length = 0
+    const handled = document.createElement('div')
+    document.body.replaceChildren(handled)
+    handled.addEventListener('pointerdown', (event) => { event.preventDefault() })
+    point(document.body, 'pointerdown', { button: 0, pointerId: 1 })
+    point(handled, 'pointerdown', { button: 1, pointerId: 2 })
+    expect(point(document.body, 'pointerdown', { button: 1, pointerId: 3, screenX: 10, screenY: 20 })).toBe(false)
+    point(document.body, 'pointermove', { pointerId: 1, screenX: 99, screenY: 99 })
+    point(document.body, 'pointermove', { pointerId: 3, screenX: 15, screenY: 18 })
+    point(document.body, 'pointerup', { pointerId: 1 })
+    point(document.body, 'pointerup', { pointerId: 3, screenX: 16, screenY: 18 })
+    point(document.body, 'pointermove', { pointerId: 3, screenX: 50, screenY: 50 })
+    point(document.body, 'pointerdown', { button: 1, pointerId: 4, screenX: 1, screenY: 1 })
+    point(document.body, 'pointercancel', { pointerId: 4, screenX: 1, screenY: 1 })
+    await settle()
+    expect(sent).toEqual([
+      { type: 'pan', phase: 'start', screenX: 10, screenY: 20 },
+      { type: 'pan', phase: 'move', screenX: 15, screenY: 18 },
+      { type: 'pan', phase: 'end', screenX: 16, screenY: 18 },
+      { type: 'pan', phase: 'start', screenX: 1, screenY: 1 },
+      { type: 'pan', phase: 'end', screenX: 1, screenY: 1 },
+    ])
+  })
 })

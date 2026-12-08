@@ -182,7 +182,7 @@ it('connects a frame whose document asks for its channel before React runs passi
     root.render(
       <ArtifactFrame artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }} files={new Map([['index.html', '<p>hi</p>']])}
         hub={data.hub} inert={false} theme="light" t={t}
-        access={{ mode: 'interactive', onDiagnostics: effects, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn() }} />,
+        access={{ mode: 'interactive', onDiagnostics: effects, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() }} />,
     )
     await asked
     expect(connect).toHaveBeenCalledTimes(1)
@@ -237,7 +237,7 @@ it('titles and fills the sidebar tab from the library', async () => {
   chooseMore(en.popOut)
   expect(openResource).toHaveBeenCalledWith(`dsh-resource://artifact/${ID}`, { destination: 'float' })
   expect(close).toHaveBeenCalled()
-  fireEvent.click(await screen.findByRole('button', { name: 'Comment (1 open)' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Comments (1 open)' }))
   fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to address 1' }))
   expect(discuss).toHaveBeenCalledWith('s1', t('discussComments', { count: 1, title: 'Todo', id: ID }))
   cleanup()

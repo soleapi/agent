@@ -50,7 +50,7 @@ it('lays the header out as mode tabs, the version menu, the comment button, and 
   expect(version.getAttribute('aria-haspopup')).toBe('menu')
   expect(version.getAttribute('aria-label')).toBe('Version 2 (latest)')
   const end = within(controls[2] as HTMLElement).getAllByRole('button')
-  expect(end.map(button => button.getAttribute('aria-label'))).toEqual(['Comment (1 open)', en.more])
+  expect(end.map(button => button.getAttribute('aria-label'))).toEqual(['Comments (1 open)', en.more])
   expect(end[0]!.textContent).toBe('1')
   expect(end[1]!.getAttribute('aria-haspopup')).toBe('menu')
   fireEvent.click(end[1]!)
@@ -73,9 +73,9 @@ it('summarizes problems, authors, and version ages in the words of each count', 
 
 it('caps the comment badge and shows none without open comments', () => {
   const view = render(<CommentButton active={false} open={120} onToggle={vi.fn()} t={t} />)
-  expect(screen.getByRole('button', { name: 'Comment (120 open)' }).textContent).toBe('99+')
+  expect(screen.getByRole('button', { name: 'Comments (120 open)' }).textContent).toBe('99+')
   view.rerender(<CommentButton active open={0} onToggle={vi.fn()} t={t} />)
-  expect(screen.getByRole('button', { name: 'Comment (0 open)' }).textContent).toBe('')
+  expect(screen.getByRole('button', { name: 'Comments (0 open)' }).textContent).toBe('')
 })
 
 it('translates every header and footer string in every locale', () => {

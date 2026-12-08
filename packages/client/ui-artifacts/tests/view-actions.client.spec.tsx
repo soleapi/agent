@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The artifact view's user actions: comments, page model requests, restore, download, board moves, and code edits. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ArtifactBoardPosition, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
+import type { ArtifactBoardLayout, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
@@ -49,7 +49,7 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   const discuss = vi.fn()
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={2} data={data} discuss={discuss} t={t} />)
   await loadedFrame()
-  const toggle = await screen.findByRole('button', { name: 'Comment (2 open)' })
+  const toggle = await screen.findByRole('button', { name: 'Comments (2 open)' })
   expect(toggle.textContent).toBe('2')
   expect(toggle.getAttribute('aria-pressed')).toBe('false')
   fireEvent.click(screen.getByRole('button', { name: 'Comment 1: text c_00000000' }))
@@ -66,13 +66,15 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   fireEvent.click(within(list).getByRole('button', { name: 'Ask the agent to address 3' }))
   expect(discuss).toHaveBeenCalledWith(t('discussComments', { count: 3, title: 'Todo', id: ID }))
   // The list opened from a pin closes with the comment button.
-  fireEvent.click(screen.getByRole('button', { name: 'Comment (3 open)' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Comments (3 open)' }))
   expect(screen.queryByRole('complementary')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
 
-  fireEvent.click(screen.getByRole('button', { name: 'Comment (3 open)' }))
+  // The Comment tool places comments and opens the list.
+  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
   list = screen.getByRole('complementary', { name: en.commentsTitle })
-  expect(screen.getByRole('button', { name: 'Comment (3 open)' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Comments (3 open)' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: en.commentMode }).getAttribute('aria-pressed')).toBe('true')
   expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('none')
   fireEvent.click(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { clientX: 30, clientY: 40 })
   expect(inspect).toHaveBeenCalledWith(30, 40)
@@ -110,41 +112,52 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   fireEvent.click(screen.getByRole('button', { name: en.commentPost }))
   await waitFor(() => { expect(data.addComment).toHaveBeenLastCalledWith(ID, expect.objectContaining({ anchor: { x: 3, y: 4 } })) })
   fireEvent.click(within(list).getAllByRole('button', { name: en.resolve })[0]!)
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Comment (4 open)' })).toBeTruthy() })
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Comments (4 open)' })).toBeTruthy() })
 
-  // Escape leaves comment mode unless an open menu took it first.
+  // Escape leaves the Comment tool and the list unless an open menu took it first.
   fireEvent.click(screen.getByRole('button', { name: en.more }))
   fireEvent.keyDown(screen.getByRole('menuitem', { name: en.reload }), { key: 'Escape' })
   expect(screen.queryByRole('menu')).toBeNull()
   expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
   fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Enter' })
   expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
-  // Leaving comment mode marks the Escape handled, so the application's Escape shortcuts ignore it.
+  // Leaving the Comment tool marks the Escape handled, so the application's Escape shortcuts ignore it.
   expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Escape' })).toBe(false)
   expect(screen.queryByRole('complementary')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
-  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('')
-  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Comment (4 open)' }), { key: 'Escape' })).toBe(true)
-  expect(screen.getByRole('button', { name: 'Comment (4 open)' }).getAttribute('aria-pressed')).toBe('false')
+  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('none')
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Comments (4 open)' }), { key: 'Escape' })).toBe(true)
+  expect(screen.getByRole('button', { name: 'Comments (4 open)' }).getAttribute('aria-pressed')).toBe('false')
+  expect(screen.getByRole('button', { name: en.toolMove }).getAttribute('aria-pressed')).toBe('true')
 })
 
-it('enters comment mode from the code view and drops an unsent comment when it leaves', async () => {
+it('picks the Comment tool from the code view with C, drops an unsent comment on Escape, and leaves the tool on the next', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) })
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   fireEvent.click(await screen.findByRole('tab', { name: en.code }))
-  fireEvent.click(screen.getByRole('button', { name: 'Comment (0 open)' }))
+  // Zoom keys do nothing without the canvas, so the browser keeps them.
+  expect(fireEvent.keyDown(screen.getByRole('tab', { name: en.code }), { key: '!', code: 'Digit1', shiftKey: true })).toBe(true)
+  expect(fireEvent.keyDown(screen.getByRole('tab', { name: en.code }), { key: ' ', code: 'Space' })).toBe(true)
+  expect(fireEvent.keyDown(screen.getByRole('tab', { name: en.code }), { key: 'c', code: 'KeyC' })).toBe(false)
   expect(screen.getByRole('tab', { name: en.preview }).getAttribute('aria-selected')).toBe('true')
   expect(screen.getByText(en.commentsEmpty)).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Place a comment on DOC' }), { clientX: 5, clientY: 6 })
-  fireEvent.keyDown(await screen.findByRole('textbox', { name: en.commentTitle }), { key: 'Escape' })
+  const draft = await screen.findByRole('textbox', { name: en.commentTitle })
+  // Typing in the draft never picks a tool.
+  expect(fireEvent.keyDown(draft, { key: 'v', code: 'KeyV' })).toBe(true)
+  fireEvent.keyDown(draft, { key: 'Enter' })
+  expect(fireEvent.keyDown(draft, { key: 'Escape' })).toBe(false)
   expect(screen.queryByRole('textbox', { name: en.commentTitle })).toBeNull()
+  expect(screen.getByText(en.commentsEmpty)).toBeTruthy()
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on DOC' }), { key: 'Escape' })).toBe(false)
   expect(screen.queryByText(en.commentsEmpty)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Place a comment on DOC' })).toBeNull()
 })
 
 it('reports a failed resolve and keeps the last list when comments cannot be read', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) }, [comment('c_broken00', 'doc')])
   const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={1} data={data} t={t} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Comment (1 open)' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Comments (1 open)' }))
   expect(screen.queryByRole('button', { name: /Ask the agent/u })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en.resolve }))
   expect(await screen.findByText('The comment was not saved: offline')).toBeTruthy()
@@ -152,12 +165,14 @@ it('reports a failed resolve and keeps the last list when comments cannot be rea
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={0} data={data} t={t} />)
   await waitFor(() => { expect(data.comments).toHaveBeenCalledTimes(2) })
   expect(screen.getByText('text c_broken00')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Place a comment on DOC' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
   fireEvent.click(screen.getByRole('button', { name: 'Place a comment on DOC' }), { clientX: 5, clientY: 6 })
   expect(await screen.findByText('On DOC')).toBeTruthy()
   view.unmount()
   const empty = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) })
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={empty.data} t={t} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Comment (0 open)' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Comments (0 open)' }))
   expect(screen.getByText(en.commentsEmpty)).toBeTruthy()
 })
 
@@ -254,7 +269,7 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   expect(data.layout).not.toHaveBeenCalled()
   const drag = (): void => { dragBy400(label) }
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('no such board'))
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('no such board'))
   drag()
   expect(left()).not.toBe('500px')
   expect(await screen.findByText('Not saved: no such board')).toBeTruthy()
@@ -262,7 +277,8 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   expect(data.layout).toHaveBeenCalledTimes(1)
   drag()
   await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
-  const [artifact, moved, x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  const [artifact, entries] = vi.mocked(data.arrangeBoards).mock.calls[1]!
+  const { board: moved, x = 0, y = 0 } = entries[0]!
   expect([artifact, moved]).toEqual([ID, 'doc'])
   expect(x).toBeGreaterThan(500)
   expect(y).toBeGreaterThan(0)
@@ -276,20 +292,36 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(3) })
   expect(left()).toBe('900px')
-  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const late = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={4} data={data} t={t} />)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={5} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('500px') })
   await act(async () => { late.resolve([{ board: 'doc', x: 1, y: 1 }]); await late.promise })
   expect(left()).toBe('500px')
-  vi.mocked(data.moveBoard).mockRejectedValueOnce('refused')
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce('refused')
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
   drag()
   expect(await screen.findByText('Not saved: refused')).toBeTruthy()
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(6) })
   pickVersion(1)
   await waitFor(() => { expect(screen.getByRole('button', { name: /^DOC/u }).hasAttribute('data-movable')).toBe(false) })
+})
+
+it('keeps a layout change that saves while the version loads again over the loaded snapshot\'s layout', async () => {
+  const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
+  const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={1} data={data} t={t} />)
+  const label = await screen.findByRole('button', { name: /^DOC/u })
+  const left = (): string => (screen.getByRole('button', { name: /^DOC/u }).closest('section') as HTMLElement).style.left
+  const saving = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(saving.promise)
+  dragBy400(label)
+  const dropped = left()
+  chooseMore(en.reload)
+  await waitFor(() => { expect(data.snapshot).toHaveBeenCalledTimes(2) })
+  await act(async () => { await Promise.resolve() })
+  expect(left()).toBe(dropped)
 })
 
 it('shows only the newest move\'s result and returns a refused board to its saved position', async () => {
@@ -299,15 +331,15 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   const drag = (): void => { dragBy400(label) }
-  const first = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  const second = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  vi.mocked(data.moveBoard).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const first = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  const second = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
   drag()
   const dropped = left()
   drag()
   const latest = left()
   expect(latest).not.toBe(dropped)
-  const [, , x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  const { x = 0, y = 0 } = vi.mocked(data.arrangeBoards).mock.calls[1]![1][0]!
   // A reading taken while the moves save, and the first move's result, are older than the second drop.
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 1, y: 1 }])
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={2} data={data} t={t} />)
@@ -318,7 +350,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   expect(left()).toBe(`${String(x)}px`)
 
   // A reading that began before a drop does not undo it.
-  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const late = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(2) })
@@ -326,18 +358,18 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const third = left()
   await act(async () => { late.resolve([]); await late.promise })
   expect(left()).toBe(third)
-  await waitFor(() => { expect(data.moveBoard).toHaveBeenCalledTimes(3) })
+  await waitFor(() => { expect(data.arrangeBoards).toHaveBeenCalledTimes(3) })
 
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('disk full'))
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('disk full'))
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
   drag()
   expect(await screen.findByText('Not saved: disk full')).toBeTruthy()
   await waitFor(() => { expect(left()).toBe(third) })
 
   // Positions read back after a refusal, and a refusal, change nothing once a newer drop has started.
-  const reread = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  const unsettled = (): Promise<readonly ArtifactBoardPosition[]> => Promise.withResolvers<readonly ArtifactBoardPosition[]>().promise
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(unsettled())
+  const reread = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  const unsettled = (): Promise<readonly ArtifactBoardLayout[]> => Promise.withResolvers<readonly ArtifactBoardLayout[]>().promise
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(unsettled())
   vi.mocked(data.layout).mockReturnValueOnce(reread.promise)
   drag()
   expect(await screen.findByText('Not saved: busy')).toBeTruthy()
@@ -346,8 +378,8 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const fourth = left()
   await act(async () => { reread.resolve([{ board: 'doc', x: 1, y: 1 }]); await reread.promise })
   expect(left()).toBe(fourth)
-  const refused = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  vi.mocked(data.moveBoard).mockReturnValueOnce(refused.promise).mockReturnValueOnce(unsettled())
+  const refused = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(refused.promise).mockReturnValueOnce(unsettled())
   drag()
   drag()
   const fifth = left()

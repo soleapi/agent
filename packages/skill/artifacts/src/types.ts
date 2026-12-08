@@ -64,17 +64,26 @@ export interface ArtifactBoard {
 }
 
 /**
- * Canvas position the user gave one board by moving it. It belongs to the artifact rather than to a version: it applies
- * to the board with this id in every version, including restored ones, and wins over that board's `x` and `y` until an
- * Agent's edit places the board explicitly.
+ * How the user laid out one board on the canvas: where they moved it, and the width or height they resized it to for
+ * viewing, such as a page tried at 768 pixels wide. It belongs to the artifact rather than to a version: it applies to
+ * the board with this id in every version, including restored ones, and each value wins over the version's own until
+ * an Agent's edit gives that value explicitly. An entry holds at least one value; entries stored before sizes existed
+ * hold only a position.
  */
-export interface ArtifactBoardPosition {
+export interface ArtifactBoardLayout {
   /** Board id. */
   readonly board: string
-  /** Left edge on the canvas in CSS pixels. */
-  readonly x: number
-  /** Top edge on the canvas in CSS pixels. */
-  readonly y: number
+  /** Left edge on the canvas in CSS pixels; present exactly when `y` is. */
+  readonly x?: number
+  /** Top edge on the canvas in CSS pixels; present exactly when `x` is. */
+  readonly y?: number
+  /** Viewport width in CSS pixels, 120 to 4096. */
+  readonly width?: number
+  /**
+   * Viewport height in CSS pixels, 120 to 4096. On the canvas a board with this height keeps it, its page scrolling
+   * inside, instead of growing to the page's height.
+   */
+  readonly height?: number
 }
 
 /** Who produced a version. */
@@ -112,11 +121,11 @@ export interface ArtifactRecord {
   readonly openComments: number
   /** Unix epoch milliseconds. */
   readonly createdAt: number
-  /** Unix epoch milliseconds of the newest version, comment, or metadata change; moving a board leaves it unchanged. */
+  /** Unix epoch milliseconds of the newest version, comment, or metadata change; a board layout change leaves it unchanged. */
   readonly updatedAt: number
   /**
-   * Count of changes to the board positions the user set: each board move and each version that drops such a position
-   * adds one. Records stored before the count existed read as 0.
+   * Count of changes to the board layout the user set: each layout change the user saves and each version that drops
+   * one of the user's values adds one. Records stored before the count existed read as 0.
    */
   readonly layoutRevision: number
 }
@@ -144,9 +153,14 @@ export interface ArtifactFileContent {
 /** One version with every file's text. */
 export interface ArtifactSnapshot {
   readonly artifact: ArtifactRecord
-  /** The version, its boards at their effective positions: the user's board positions over the version's own. */
+  /** The version as stored, its boards at their own positions and sizes. */
   readonly version: ArtifactVersion
   readonly files: readonly ArtifactFileContent[]
+  /**
+   * The user's board layout read with the version, in board id order; it may name boards the version lacks. A board's
+   * effective position and size are these values over the version's own.
+   */
+  readonly layout: readonly ArtifactBoardLayout[]
 }
 
 /** One entry of a version history listing. */

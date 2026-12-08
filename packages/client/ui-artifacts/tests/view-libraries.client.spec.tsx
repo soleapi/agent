@@ -102,7 +102,7 @@ it('shows the board prepared from its newest files and reports a library failure
   const onDiagnostics = vi.fn()
   const props = {
     artifact: ID, board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, hub: data.hub,
-    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn() }, inert: false, theme: 'light' as const, t,
+    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() }, inert: false, theme: 'light' as const, t,
   }
   const view = render(<ArtifactFrame {...props} files={new Map(Object.entries(reactBoard))} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)

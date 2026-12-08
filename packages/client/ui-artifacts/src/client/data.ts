@@ -1,6 +1,6 @@
 /** Client-side access to artifact versions, comments, page storage, and user changes, shared by the panel and the library page. */
 import type {
-  ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactProblem, ArtifactSnapshot, ArtifactUserChange, ArtifactVersion,
+  ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactProblem, ArtifactSnapshot, ArtifactUserChange, ArtifactVersion,
   ArtifactVersionSummary,
 } from '@deepseek-ai/dsh-artifacts/types'
 import type { BoardViews } from './board-views.ts'
@@ -21,10 +21,13 @@ export interface ArtifactData {
   readonly resolveComments: (id: string, commentIds: readonly string[], resolved: boolean) => Promise<readonly ArtifactComment[]>
   /** Replace one board's reported problems for one version; failures are dropped because reports are advisory. */
   readonly reportProblems: (id: string, version: number, board: string, problems: readonly ArtifactProblem[]) => void
-  /** Board positions the user set by moving boards, one per moved board; they apply to every version. */
-  readonly layout: (id: string) => Promise<readonly ArtifactBoardPosition[]>
-  /** Keep a board's position without publishing a version; resolves with every position, rejects with the Host's reason. */
-  readonly moveBoard: (id: string, board: string, x: number, y: number) => Promise<readonly ArtifactBoardPosition[]>
+  /** Board positions and sizes the user set on the canvas, one entry per changed board; they apply to every version. */
+  readonly layout: (id: string) => Promise<readonly ArtifactBoardLayout[]>
+  /**
+   * Replace some boards' layout entries without publishing a version; an entry with only its board id drops it.
+   * Resolves with the whole layout, rejects with the Host's reason.
+   */
+  readonly arrangeBoards: (id: string, entries: readonly ArtifactBoardLayout[]) => Promise<readonly ArtifactBoardLayout[]>
   /** Publish a version the user changed; rejects with the Host's reason, such as a newer version existing. */
   readonly publish: (id: string, baseVersion: number, change: ArtifactUserChange) => Promise<ArtifactVersion>
   /** Publish an earlier version again as the newest. */
