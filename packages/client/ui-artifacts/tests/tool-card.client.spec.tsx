@@ -8,6 +8,7 @@ import type { ToolResultNode } from '@deepseek-ai/dsh-client-ui-conversation/cli
 import { ArtifactToolCard, cardMeta, type ArtifactToolCardProps } from '../src/client/ArtifactToolCard.tsx'
 import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
+import { themeSource } from './view-fixture.client.ts'
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
 afterEach(() => {
@@ -23,7 +24,7 @@ interface Stage {
 }
 
 function cardProps(stage: Stage, open: (id: string) => void): ArtifactToolCardProps {
-  return { t: makeTranslate(en), open, toolName: 'artifact_create', block: { args: PartialArguments.EMPTY }, ...stage } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
+  return { t: makeTranslate(en), open, useTheme: themeSource('light'), toolName: 'artifact_create', block: { args: PartialArguments.EMPTY }, ...stage } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps
 }
 
 function show(stage: Stage, open = vi.fn()) {

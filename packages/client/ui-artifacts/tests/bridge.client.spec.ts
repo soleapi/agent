@@ -32,9 +32,29 @@ function handlers() {
     if (prompt === 'odd') throw 'odd' as string | Error
     return `answer to ${prompt}`
   })
-  const access: FrameAccess = { mode: 'interactive', handlers: { onDiagnostic, onOpenLink, onAsk } }
-  return { diagnostics, links, onAsk, access }
+  const onPageSize = vi.fn()
+  const access: FrameAccess = { mode: 'interactive', handlers: { onDiagnostic, onOpenLink, onAsk, onPageSize } }
+  return { diagnostics, links, onAsk, onPageSize, access }
 }
+
+it('passes valid content height reports to the owner and drops those of a read-only frame', async () => {
+  const hub = new FrameHub({ writeStorage: async () => {} })
+  const a = frame()
+  const ha = handlers()
+  hub.connect('art_1', a.target, 'n', ha.access)
+  a.send({ type: 'size', height: 2400, viewport: 800 })
+  a.send({ type: 'size', height: -1, viewport: 800 })
+  a.send({ type: 'size', height: 2400, viewport: Number.POSITIVE_INFINITY })
+  a.send({ type: 'size', height: '2400', viewport: 800 })
+  a.send({ type: 'size', viewport: 800 })
+  a.send({ type: 'size', height: 2400 })
+  const b = frame()
+  hub.connect('art_1', b.target, 'm', { mode: 'read-only' })
+  b.send({ type: 'size', height: 10, viewport: 5 })
+  await settle()
+  expect(ha.onPageSize.mock.calls).toEqual([[{ height: 2400, viewport: 800 }]])
+  expect(b.received).toEqual([])
+})
 
 it('hands the nonce and a port to the frame, saves storage writes, and echoes them to the other frames of the artifact', async () => {
   const writeStorage = vi.fn(async () => {})
@@ -289,4 +309,20 @@ it('keeps storage while a save runs after every view released it, and forgets se
   hub.retain('art_2')()
   expect(hub.storage('art_1')).toEqual({ k: 'v' })
   again()
+})
+
+it('tells interactive and read-only frames the application theme until their channel closes', async () => {
+  const hub = new FrameHub({ writeStorage: vi.fn(async () => {}) })
+  const a = frame(); const preview = frame()
+  const link = hub.connect('art_1', a.target, 'n1', handlers().access)
+  const previewLink = hub.connect('art_1', preview.target, 'n2', { mode: 'read-only' })
+  link.theme('dark')
+  previewLink.theme('light')
+  await settle()
+  expect(a.received).toEqual([{ type: 'theme', theme: 'dark' }])
+  expect(preview.received).toEqual([{ type: 'theme', theme: 'light' }])
+  link.disconnect()
+  link.theme('light')
+  await settle()
+  expect(a.received).toHaveLength(1)
 })

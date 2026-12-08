@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest'
 import { buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
 
-const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1' }
+const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1', theme: 'light' as const }
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html')
@@ -19,6 +19,7 @@ it('puts the policy and the runtime first and inlines relative references', () =
   ])
   const built = buildFrameDocument({ ...base, kind: 'html', entry: 'pages/index.html', files })
   expect(built.missing).toEqual(['pages/gone.js', 'pages/none.css', 'pages/photo.png'])
+  expect(parse(built.html).documentElement.getAttribute('data-theme')).toBe('light')
   const doc = parse(built.html)
   const head = [...doc.head.children]
   expect(head[0]?.getAttribute('charset')).toBe('utf-8')
@@ -97,6 +98,7 @@ it('builds a standalone page without the policy or the runtime', () => {
   expect(built.missing).toEqual([])
   expect(built.html).not.toContain('Content-Security-Policy')
   expect(built.html).not.toContain('dsh-artifact-port')
+  expect(parse(built.html).documentElement.hasAttribute('data-theme')).toBe(false)
   expect(parse(built.html).querySelector('script')?.textContent).toBe('go()')
 })
 
@@ -157,7 +159,8 @@ it('builds a preview without scripts, links, refreshes, or a base URL, behind th
     ['a.css', 'h1{color:red}'],
     ['m.js', 'export {}'],
   ])
-  const page = parse(buildPreviewDocument({ entry: 'index.html', files }))
+  const page = parse(buildPreviewDocument({ entry: 'index.html', files, theme: 'dark' }))
+  expect(page.documentElement.getAttribute('data-theme')).toBe('dark')
   expect([...page.querySelectorAll('meta[http-equiv]')].map(meta => meta.getAttribute('content'))).toEqual([FRAME_CSP])
   expect(page.head.firstElementChild?.getAttribute('charset')).toBe('utf-8')
   expect(page.querySelectorAll('script, link, base')).toHaveLength(0)
@@ -179,6 +182,6 @@ it('treats references and paths that are not valid URLs as unresolvable, and tex
   expect(images[1]?.getAttribute('src')).toBe('data:image/svg+xml;charset=utf-8,%3Csvg%3E%EF%BF%BD')
   expect(page.querySelector('body script')?.textContent).toContain('%EF%BF%BD')
   const odd = new Map([['/\\[.html', '<img src="cut.svg">'], ['cut.svg', '<svg/>']])
-  const preview = parse(buildPreviewDocument({ entry: '/\\[.html', files: odd }))
+  const preview = parse(buildPreviewDocument({ entry: '/\\[.html', files: odd, theme: 'light' }))
   expect(preview.querySelector('img')?.getAttribute('src')).toBe('cut.svg')
 })

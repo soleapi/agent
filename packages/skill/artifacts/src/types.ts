@@ -37,8 +37,8 @@ export type BlobHash = Branded<'ArtifactBlobHash'>
 export type BoardKind = 'html' | 'svg' | 'markdown'
 
 /**
- * One rendered surface of a version. A version with one board is shown as a single page; a version with several is
- * shown as a canvas with each board at its position, for example a phone and a desktop layout side by side. Boards
+ * One rendered surface of a version. The Client shows a version's boards on a canvas, each at its position, for example
+ * a phone and a desktop layout side by side; html and markdown boards grow there to their page's full height. Boards
  * may share files, such as one stylesheet.
  */
 export interface ArtifactBoard {
@@ -51,7 +51,11 @@ export interface ArtifactBoard {
   readonly entry: string
   /** Viewport width in CSS pixels. */
   readonly width: number
-  /** Viewport height in CSS pixels; the page scrolls inside it. */
+  /**
+   * First-screen height in CSS pixels: the smallest height the board is shown at. On the canvas an html or markdown
+   * board grows to its page's height, up to the Client's limit; an svg board and a page whose height follows the
+   * frame's keep this height. A board the user shows filling the panel takes the panel's size instead.
+   */
   readonly height: number
   /** Left edge on the canvas in CSS pixels. */
   readonly x: number

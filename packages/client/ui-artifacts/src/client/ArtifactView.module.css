@@ -6,20 +6,114 @@
   background: var(--dsw-alias-bg-layer-1);
 }
 
+/* One row at every panel width: the mode tabs shrink and ellipsize their labels, every other control keeps its size. */
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
 .modes {
-  width: 160px;
+  flex: 0 1 168px;
+  min-width: 96px;
 }
 
-.versions {
+.tabLabel {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbarEnd {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.versionButton {
+  flex: none;
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.versionButton > svg {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.versionList {
+  width: 280px;
+  max-width: calc(100vw - 16px);
+}
+
+.versionEntry {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.versionTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.versionLine,
+.versionMeta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.versionLine {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.versionMeta {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.iconButton {
+  position: relative;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.iconButton[data-active] {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+
+.badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-on-color);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.boardPick {
   min-width: 0;
   max-width: 240px;
   height: 28px;
@@ -31,10 +125,6 @@
   font: inherit;
   font-size: 12px;
   text-overflow: ellipsis;
-}
-
-.toolbar .versions {
-  margin-left: auto;
 }
 
 .linkAsk {
@@ -74,6 +164,11 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.boardPanel {
+  position: absolute;
+  inset: 0;
 }
 
 .single {
@@ -124,11 +219,22 @@
 }
 
 .status {
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   height: 100%;
-  color: var(--dsw-alias-label-tertiary);
+  padding: 24px;
+  color: var(--dsw-alias-label-secondary);
   font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.status[data-state='missing'] > svg {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .footer {
@@ -136,20 +242,32 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
+  min-height: 28px;
+  padding: 2px 8px;
   border-top: 1px solid var(--dsw-alias-border-l2);
   font-size: 12px;
+  line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .health {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   padding: 2px 6px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.footerAction {
+  height: 22px;
+  padding: 0 6px;
 }
 
 .health:disabled {
@@ -214,6 +332,11 @@
   touch-action: none;
 }
 
+.canvas:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
 .canvas[data-panning] {
   cursor: grabbing;
 }
@@ -258,7 +381,14 @@
   cursor: default;
 }
 
+.boardName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .boardSize {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
 }
 

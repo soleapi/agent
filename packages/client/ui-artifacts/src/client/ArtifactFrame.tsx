@@ -6,8 +6,11 @@ import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/
 import type { FrameAccess, FrameDiagnostic, FrameHub, FrameLink } from './frame/bridge.ts'
 import { buildFrameDocument } from './frame/document.ts'
 import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
+import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources, type FrameSources, type SourceProblem } from './frame/sources.ts'
 import type { NS } from './locales.ts'
+import type { PageSize } from './page-height.ts'
+import { ViewStatus } from './ViewStatus.tsx'
 import css from './ArtifactView.module.css'
 
 /** Wait after the frame's first load for its document to ask for the port before treating it as navigated. */
@@ -23,6 +26,14 @@ export interface InteractiveFrameAccess {
   readonly onAsk: (prompt: string) => Promise<string>
   /** The board's frame link once connected, and undefined when it closes. */
   readonly onLink: (board: string, link: FrameLink | undefined) => void
+  /**
+   * The page's content and viewport height after each change it reports, and undefined when its channel closes, after
+   * which a new frame of the board reports from its set height again.
+   * @param board - board id.
+   * @param base - the board's set height.
+   * @param size - the report, or undefined once the channel closed.
+   */
+  readonly onPageSize: (board: string, base: number, size: PageSize | undefined) => void
 }
 
 /**
@@ -48,6 +59,8 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
   readonly access: InteractiveFrameAccess | ReadOnlyFrameAccess
   /** Whether pointer input should pass through to the canvas, for example while it pans. */
   readonly inert: boolean
+  /** Resolved application theme, which the frame follows without reloading. */
+  readonly theme: FrameTheme
 }
 
 /** Channel state of the frame built for one document. */
@@ -107,7 +120,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     return () => { current = false }
   }, [prepared])
   const sources = prepared instanceof Promise ? settled?.from === prepared ? settled.sources : undefined : prepared
-  if (sources === undefined) return props.access.mode === 'read-only' ? null : <div className={css.status} role="status">{t('loading')}</div>
+  if (sources === undefined) return props.access.mode === 'read-only' ? null : <ViewStatus state="loading" t={t} />
   return <PreparedFrame {...props} sources={sources} />
 }
 
@@ -117,17 +130,25 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  * never gets the channel; a second load, or a first load without that request, means the page navigated itself,
  * possibly to send data out, so the frame is removed and a notice replaces it until the artifact is reloaded. A
  * read-only frame reports its first load and its removal to its owner and renders nothing once removed.
+ *
+ * The application theme reaches the page two ways: the frame element's `color-scheme`, which the page sees as
+ * `prefers-color-scheme`, and `data-theme` on the page's root element, built into the document and updated over the
+ * channel. A theme change updates both without reloading the page.
  */
 function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSources | FailedSources }) {
-  const { artifact, board, files, hub, access, inert, t, sources } = props
+  const { artifact, board, files, hub, access, inert, theme, t, sources } = props
   const { mode } = access
   const [navigated, setNavigated] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
+  // A document is built with the theme of its build; a change afterwards reaches it over the channel, not by a rebuild.
+  const shownTheme = useRef(theme)
+  shownTheme.current = theme
   const built = useMemo(() => {
     const nonce = randomUUID()
     const ready = 'failed' in sources ? { files, libraries: undefined } : sources
     const document = buildFrameDocument({
       kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, storage: hub.storage(artifact), nonce,
+      theme: shownTheme.current,
     })
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }
   }, [artifact, board.kind, board.entry, files, hub, sources])
@@ -140,7 +161,9 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
     if (latest.current.mode === 'interactive') latest.current.onDiagnostics(board.id, problems)
   }
   const announce = (link: FrameLink | undefined): void => {
-    if (latest.current.mode === 'interactive') latest.current.onLink(board.id, link)
+    if (latest.current.mode !== 'interactive') return
+    latest.current.onLink(board.id, link)
+    if (link === undefined) latest.current.onPageSize(board.id, board.height, undefined)
   }
   const connection = useRef<FrameConnection>({ loads: 0, problems: [], stopped: false })
 
@@ -161,9 +184,12 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
           },
           onOpenLink: (url) => { owner().onOpenLink(url) },
           onAsk: async prompt => await owner().onAsk(prompt),
+          onPageSize: (size) => { owner().onPageSize(board.id, board.height, size) },
         },
       }
       current.link = hub.connect(artifact, target, built.nonce, channel)
+      // The theme may have changed between the build and the connection.
+      current.link.theme(shownTheme.current)
       announce(current.link)
     }
     window.addEventListener('message', onMessage)
@@ -177,6 +203,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
       }
     }
   }, [artifact, board.id, built, hub, mode])
+  useEffect(() => { connection.current.link?.theme(theme) }, [theme])
   useEffect(() => {
     const found = 'failed' in sources
       ? [{ level: 'error' as const, message: t('librariesFailed', { reason: sources.failed }) }]
@@ -212,7 +239,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
       title={board.name}
       // The desktop application recognizes artifact frames by this name and cancels their navigations to the network.
       name="dsh-artifact"
-      style={{ pointerEvents: inert ? 'none' : undefined }}
+      style={{ pointerEvents: inert ? 'none' : undefined, colorScheme: theme }}
       tabIndex={mode === 'read-only' ? -1 : undefined}
       data-artifact-board={board.id}
       data-read-only={mode === 'read-only' || undefined}

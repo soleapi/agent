@@ -1,14 +1,15 @@
-/** Host Loader entry declaring the library page limits; the artifact panel and library belong to the Client. */
+/** Host Loader entry declaring the library page and board limits; the artifact panel and library belong to the Client. */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ArtifactsUiConfig } from './types.ts'
 
-/** Library page limits; the browser receives them through its synced Config. */
+/** Library page and board limits; the browser receives them through its synced Config. */
 export type Config = ArtifactsUiConfig
 
-/** Library page limits synced to the browser. */
+/** Library page and board limits synced to the browser. */
 export const Config = z.object({
   thumbnailLoads: z.natural().max(16).default(4).volatile(),
+  pageHeightLimit: z.natural().min(1000).max(100_000).default(20_000).volatile(),
 })
 
 /**

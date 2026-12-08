@@ -5,10 +5,12 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { createBoardViews } from '../src/client/board-views.ts'
 import type { ArtifactData } from '../src/client/data.ts'
 import { LibraryPage, libraryOrder, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { en } from '../src/client/locales.ts'
+import { themeSource } from './view-fixture.client.ts'
 
 afterEach(cleanup)
 
@@ -32,10 +34,14 @@ function show(snapshot: LibrarySnapshot, overrides: Partial<LibraryPageProps> = 
     resolveComments: unused, reportProblems: vi.fn(), layout: async () => [], moveBoard: unused, publish: unused, restore: unused,
     ask: unused, download: vi.fn(),
     hub: { retain: () => () => {} } as Pick<ArtifactData['hub'], 'retain'> as ArtifactData['hub'], openLink: vi.fn(),
+    boardViews: createBoardViews(createSnapshotStore<unknown>({})),
   }
   const useLibrary = <T,>(select: (value: LibrarySnapshot) => T) => select(store.getSnapshot())
   const useThumbnailLoads = <T,>(select: (value: number | undefined) => T) => select(undefined)
-  const props = { t: makeTranslate(en), useLibrary, useThumbnailLoads, data, pin, remove, openSession: undefined, ...overrides }
+  const usePageHeightLimit = <T,>(select: (value: number | undefined) => T) => select(undefined)
+  const props = {
+    t: makeTranslate(en), useLibrary, useThumbnailLoads, usePageHeightLimit, useTheme: themeSource('light'), data, pin, remove, openSession: undefined, ...overrides,
+  }
   render(<LibraryPage {...props as Partial<LibraryPageProps> as LibraryPageProps} />)
   return { pin, remove }
 }

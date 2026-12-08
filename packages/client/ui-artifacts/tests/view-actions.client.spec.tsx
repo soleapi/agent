@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, hello, ID, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, hello, ID, LIMIT, pickVersion, settled, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -48,11 +48,14 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   const existing = [comment('c_00000000', 'main', false, 'body > p'), comment('c_00000001', 'gone', false, 'p', 'snip'), comment('c_00000002', 'main', true)]
   const { data, inspect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], page) }, existing)
   const discuss = vi.fn()
-  render(<ArtifactView id={ID} head={1} openComments={2} data={data} discuss={discuss} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={2} data={data} discuss={discuss} t={t} />)
   await loadedFrame()
-  expect(await screen.findByRole('button', { name: 'Comments (2)' })).toBeTruthy()
+  const toggle = await screen.findByRole('button', { name: 'Comment (2 open)' })
+  expect(toggle.textContent).toBe('2')
+  expect(toggle.getAttribute('aria-pressed')).toBe('false')
   fireEvent.click(screen.getByRole('button', { name: 'Comment 1: text c_00000000' }))
-  const list = screen.getByRole('complementary', { name: en.commentsTitle })
+  expect(toggle.getAttribute('aria-pressed')).toBe('true')
+  let list = screen.getByRole('complementary', { name: en.commentsTitle })
   expect(list.querySelector('[data-focused]')!.textContent).toContain('text c_00000000')
   expect(within(list).getByText('body > p')).toBeTruthy()
   expect(within(list).getByText('gone · v1')).toBeTruthy()
@@ -63,8 +66,14 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   expect(await within(list).findByRole('button', { name: 'Ask the agent to address 3' })).toBeTruthy()
   fireEvent.click(within(list).getByRole('button', { name: 'Ask the agent to address 3' }))
   expect(discuss).toHaveBeenCalledWith(t('discussComments', { count: 3, title: 'Todo', id: ID }))
+  // The list opened from a pin closes with the comment button.
+  fireEvent.click(screen.getByRole('button', { name: 'Comment (3 open)' }))
+  expect(screen.queryByRole('complementary')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
 
-  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
+  fireEvent.click(screen.getByRole('button', { name: 'Comment (3 open)' }))
+  list = screen.getByRole('complementary', { name: en.commentsTitle })
+  expect(screen.getByRole('button', { name: 'Comment (3 open)' }).getAttribute('aria-pressed')).toBe('true')
   expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('none')
   fireEvent.click(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { clientX: 30, clientY: 40 })
   expect(inspect).toHaveBeenCalledWith(30, 40)
@@ -101,39 +110,61 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   fireEvent.change(await screen.findByRole('textbox', { name: en.commentTitle }), { target: { value: 'Plain' } })
   fireEvent.click(screen.getByRole('button', { name: en.commentPost }))
   await waitFor(() => { expect(data.addComment).toHaveBeenLastCalledWith(ID, expect.objectContaining({ anchor: { x: 3, y: 4 } })) })
-  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
-  expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
-
   fireEvent.click(within(list).getAllByRole('button', { name: en.resolve })[0]!)
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Comments (4)' })).toBeTruthy() })
-  fireEvent.click(screen.getByRole('button', { name: 'Comments (4)' }))
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Comment (4 open)' })).toBeTruthy() })
+
+  // Escape leaves comment mode unless an open menu took it first.
+  fireEvent.click(screen.getByRole('button', { name: en.more }))
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: en.reload }), { key: 'Escape' })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Enter' })
+  expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
+  // Leaving comment mode marks the Escape handled, so the application's Escape shortcuts ignore it.
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Escape' })).toBe(false)
   expect(screen.queryByRole('complementary')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
+  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('')
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Comment (4 open)' }), { key: 'Escape' })).toBe(true)
+  expect(screen.getByRole('button', { name: 'Comment (4 open)' }).getAttribute('aria-pressed')).toBe('false')
+})
+
+it('enters comment mode from the code view and drops an unsent comment when it leaves', async () => {
+  const { data } = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  fireEvent.click(await screen.findByRole('tab', { name: en.code }))
+  fireEvent.click(screen.getByRole('button', { name: 'Comment (0 open)' }))
+  expect(screen.getByRole('tab', { name: en.preview }).getAttribute('aria-selected')).toBe('true')
+  expect(screen.getByText(en.commentsEmpty)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Place a comment on DOC' }), { clientX: 5, clientY: 6 })
+  fireEvent.keyDown(await screen.findByRole('textbox', { name: en.commentTitle }), { key: 'Escape' })
+  expect(screen.queryByRole('textbox', { name: en.commentTitle })).toBeNull()
+  expect(screen.queryByText(en.commentsEmpty)).toBeNull()
 })
 
 it('reports a failed resolve and keeps the last list when comments cannot be read', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) }, [comment('c_broken00', 'doc')])
-  const view = render(<ArtifactView id={ID} head={1} openComments={1} data={data} t={t} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Comments (1)' }))
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={1} data={data} t={t} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Comment (1 open)' }))
   expect(screen.queryByRole('button', { name: /Ask the agent/u })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en.resolve }))
   expect(await screen.findByText('The comment was not saved: offline')).toBeTruthy()
   vi.mocked(data.comments).mockRejectedValueOnce(new Error('gone'))
-  view.rerender(<ArtifactView id={ID} head={1} openComments={0} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} openComments={0} data={data} t={t} />)
   await waitFor(() => { expect(data.comments).toHaveBeenCalledTimes(2) })
   expect(screen.getByText('text c_broken00')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
   fireEvent.click(screen.getByRole('button', { name: 'Place a comment on DOC' }), { clientX: 5, clientY: 6 })
   expect(await screen.findByText('On DOC')).toBeTruthy()
   view.unmount()
   const empty = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'doc' }) })
-  render(<ArtifactView id={ID} head={1} data={empty.data} t={t} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Comments (0)' }))
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={empty.data} t={t} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Comment (0 open)' }))
   expect(screen.getByText(en.commentsEmpty)).toBeTruthy()
 })
 
 it('asks the user before a page reaches the model, once, for the view, or not at all', async () => {
   const { data, handlers } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], page) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await loadedFrame()
   const [frame] = handlers
   let once!: Promise<string>
@@ -158,19 +189,19 @@ it('asks the user before a page reaches the model, once, for the view, or not at
 it('asks again for a newer version and drops requests of frames that reload', async () => {
   const one = { 1: snapshot(1, [board('main', 'html', 'index.html')], page) }
   const { data, handlers } = fakeData({ ...one, 2: snapshot(2, [board('main', 'html', 'index.html')], page) })
-  const view = render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await loadedFrame()
   let allowed!: Promise<string>
   act(() => { allowed = handlers[0]!.onAsk('first') })
   fireEvent.click(screen.getByRole('button', { name: en.askAlways }))
   expect(await allowed).toBe('answer: first')
-  view.rerender(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
   await loadedFrame()
   let dropped!: Promise<string>
   act(() => { dropped = handlers.at(-1)!.onAsk('second') })
   expect(screen.getByRole('alertdialog', { name: en.askTitle })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.reload }))
+  chooseMore(en.reload)
   await expect(dropped).rejects.toThrow('The page was reloaded.')
   await waitFor(() => { expect(screen.queryByRole('alertdialog', { name: en.askTitle })).toBeNull() })
 })
@@ -183,33 +214,35 @@ it('restores an earlier version, downloads the files with standalone pages, and 
   }
   const { data } = fakeData(versions)
   const popOut = vi.fn()
-  const view = render(<ArtifactView id={ID} head={2} data={data} popOut={popOut} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} popOut={popOut} t={t} />)
   await frameOf('main')
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: en.download }))
+  chooseMore(en.download)
   await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(1) })
   const [name, blob] = vi.mocked(data.download).mock.calls[0]!
   expect(name).toBe('Todo-app-v2-v2.zip')
   const zip = unzipSync(new Uint8Array(await blob.arrayBuffer()))
   expect(Object.keys(zip).sort()).toEqual(['a.md', 'index.html', 'standalone/main.html'])
   expect(strFromU8(zip['standalone/main.html']!)).toContain('<h1>Todo</h1>')
-  fireEvent.click(screen.getByRole('button', { name: en.popOut }))
+  chooseMore(en.popOut)
   expect(popOut).toHaveBeenCalled()
 
-  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
+  pickVersion(1)
   expect(await screen.findByText('v1 · restored from v1')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.download }))
+  chooseMore(en.download)
   await waitFor(() => { expect(data.download).toHaveBeenCalledTimes(2) })
   expect(vi.mocked(data.download).mock.calls[1]![0]).toBe('artifact-v1.zip')
   vi.mocked(data.restore).mockRejectedValueOnce(new Error('conflict'))
   fireEvent.click(screen.getByRole('button', { name: en.restore }))
   expect(await screen.findByText('Not saved: conflict')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.restore }))
+  fireEvent.click(screen.getByRole('button', { name: 'Version 1' }))
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent?.slice(0, 2))).toEqual(['v2', 'v1', en.restore.slice(0, 2)])
+  fireEvent.click(screen.getByRole('menuitem', { name: en.restore }))
   await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
   expect(data.restore).toHaveBeenLastCalledWith(ID, 1, 2)
   expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
   view.unmount()
-  render(<ArtifactView id={ID} head={undefined} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={undefined} data={data} t={t} />)
   await frameOf('main')
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
 })
@@ -217,7 +250,7 @@ it('restores an earlier version, downloads the files with standalone pages, and 
 it('keeps moved board positions without publishing, reports a refused move, and follows moves made elsewhere', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }), 2: snapshot(2, boards, { ...page, 'a.md': 'doc' }) })
-  const view = render(<ArtifactView id={ID} head={2} updatedAt={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={1} data={data} t={t} />)
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   expect(data.layout).not.toHaveBeenCalled()
@@ -238,16 +271,16 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   expect(data.publish).not.toHaveBeenCalled()
 
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 900, y: 40 }, { board: 'gone', x: 1, y: 1 }])
-  view.rerender(<ArtifactView id={ID} head={2} updatedAt={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={2} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('900px') })
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
-  view.rerender(<ArtifactView id={ID} head={2} updatedAt={3} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(3) })
   expect(left()).toBe('900px')
   const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
-  view.rerender(<ArtifactView id={ID} head={2} updatedAt={4} data={data} t={t} />)
-  view.rerender(<ArtifactView id={ID} head={2} updatedAt={5} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={4} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={5} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('500px') })
   await act(async () => { late.resolve([{ board: 'doc', x: 1, y: 1 }]); await late.promise })
   expect(left()).toBe('500px')
@@ -256,14 +289,14 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   drag()
   expect(await screen.findByText('Not saved: refused')).toBeTruthy()
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(6) })
-  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
+  pickVersion(1)
   await waitFor(() => { expect(screen.getByRole('button', { name: /^DOC/u }).hasAttribute('data-movable')).toBe(false) })
 })
 
 it('shows only the newest move\'s result and returns a refused board to its saved position', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })
-  const view = render(<ArtifactView id={ID} head={1} updatedAt={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={1} data={data} t={t} />)
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   const drag = (): void => { dragBy400(label) }
@@ -278,7 +311,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const [, , x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
   // A reading taken while the moves save, and the first move's result, are older than the second drop.
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 1, y: 1 }])
-  view.rerender(<ArtifactView id={ID} head={1} updatedAt={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={2} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(1) })
   await act(async () => { first.resolve([{ board: 'doc', x: 2, y: 2 }]); await first.promise })
   expect(left()).toBe(latest)
@@ -288,7 +321,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   // A reading that began before a drop does not undo it.
   const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
-  view.rerender(<ArtifactView id={ID} head={1} updatedAt={3} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(2) })
   drag()
   const third = left()
@@ -330,7 +363,7 @@ it('hands errors of the newest version to the agent after sending the waiting re
     2: snapshot(2, [board('main', 'html', 'index.html')], page, 'agent', 'Todo'),
   })
   const discuss = vi.fn()
-  const view = render(<ArtifactView id={ID} head={2} data={data} discuss={discuss} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} discuss={discuss} t={t} />)
   await loadedFrame()
   const fixButtons = () => screen.queryAllByRole('button', { name: en.fixWithAgent })
   act(() => { handlers[0]!.onDiagnostic({ level: 'warning', message: 'slow' }) })
@@ -350,7 +383,7 @@ it('hands errors of the newest version to the agent after sending the waiting re
     act(() => { vi.advanceTimersByTime(5000) })
     expect(data.reportProblems).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole('button', { name: '1 errors, 1 warnings' }))
+    fireEvent.click(screen.getByRole('button', { name: '1 error, 1 warning' }))
     expect(fixButtons()).toHaveLength(1)
     expect(within(screen.getByRole('region', { name: en.problemsTitle })).getByRole('button', { name: en.fixWithAgent })).toBeTruthy()
     fireEvent.click(fixButtons()[0]!)
@@ -360,10 +393,10 @@ it('hands errors of the newest version to the agent after sending the waiting re
     vi.useRealTimers()
   }
 
-  view.rerender(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   expect(fixButtons()).toEqual([])
-  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
-  view.rerender(<ArtifactView id={ID} head={2} data={data} discuss={discuss} t={t} />)
+  pickVersion(1)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} discuss={discuss} t={t} />)
   await waitFor(() => { expect(screen.getByText('v1 · by the agent')).toBeTruthy() })
   act(() => { handlers.at(-1)!.onDiagnostic({ level: 'error', message: 'old' }) })
   expect(screen.getByRole('button', { name: /errors/u }).hasAttribute('data-errors')).toBe(true)
@@ -376,7 +409,7 @@ function snapshotVersion() {
 
 it('reports each board\'s problems for the shown version after they settle', async () => {
   const { data, handlers } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<script src="gone.js"></script>' }) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await loadedFrame()
   act(() => { handlers[0]!.onDiagnostic({ level: 'error', message: 'boom', line: 4 }) })
   await waitFor(() => { expect(data.reportProblems).toHaveBeenCalled() }, { timeout: 3000 })
@@ -394,7 +427,7 @@ it('edits a file of the newest version and compares it with another version', as
     4: snapshot(4, [board('main', 'html', 'index.html')], { 'index.html': '<h1>Todo</h1>', 'app.js': 'go()', 'long.txt': Array.from({ length: 600 }, (_, i) => `line ${String(i)}`).join('\n') }),
   }
   const { data } = fakeData(versions)
-  render(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   await screen.findByTitle('MAIN')
   fireEvent.click(screen.getByRole('tab', { name: en.code }))
   fireEvent.click(screen.getByRole('button', { name: en.edit }))
@@ -431,7 +464,7 @@ it('edits a file of the newest version and compares it with another version', as
   fireEvent.change(compare, { target: { value: '' } })
   expect(screen.getByRole('button', { name: en.edit })).toBeTruthy()
 
-  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
+  pickVersion(1)
   expect(await screen.findByText('v1 · by the agent')).toBeTruthy()
   expect(screen.queryByRole('button', { name: en.edit })).toBeNull()
 })
@@ -442,19 +475,19 @@ it('keeps an open file edit on its version when the agent publishes, then follow
     2: snapshot(2, [board('main', 'html', 'index.html')], { 'index.html': '<h1>Two</h1>' }),
   }
   const { data } = fakeData(versions)
-  const view = render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await frameOf('main')
   fireEvent.click(screen.getByRole('tab', { name: en.code }))
   fireEvent.click(screen.getByRole('button', { name: en.edit }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Contents of index.html' }), { target: { value: 'draft' } })
-  expect(screen.getByRole('combobox', { name: en.versionLabel })).toHaveProperty('disabled', true)
-  view.rerender(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  expect(screen.getByRole('button', { name: 'Version 1 (latest)' })).toHaveProperty('disabled', true)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   await waitFor(() => { expect(screen.queryByRole('button', { name: en.save })).toBeNull() })
   expect(screen.getByRole('textbox', { name: 'Contents of index.html' })).toHaveProperty('value', 'draft')
   expect(screen.queryByRole('button', { name: en.restore })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en.cancel }))
   expect(await screen.findByText('v2 · by the agent')).toBeTruthy()
-  fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
+  pickVersion(1)
   expect(await screen.findByText('v1 · by the agent')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.restore }))
   expect(data.restore).toHaveBeenCalled()

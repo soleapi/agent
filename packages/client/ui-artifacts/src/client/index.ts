@@ -9,7 +9,7 @@ export { inject } from './mount.ts'
 /**
  * Activate the artifacts Client contribution.
  * @param ctx - Client Context with the declared `inject` services available.
- * @param config - Host-synced library limits.
+ * @param config - Host-synced library and board limits.
  */
 export function apply(ctx: Context, config: SyncedConfig<ArtifactsUiConfig>): void {
   registerArtifactsUi(ctx, config)

@@ -1,17 +1,50 @@
 /** Shared fixtures of the artifact view specs: versions, boards, comments, and an in-memory data layer. */
-import { act } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
   ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
   ArtifactVersion,
 } from '@deepseek-ai/dsh-artifacts/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { vi } from 'vitest'
+import { createBoardViews } from '../src/client/board-views.ts'
 import type { ArtifactData } from '../src/client/data.ts'
 import type { FrameAccess, FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
 import { en } from '../src/client/locales.ts'
 
 export const t = makeTranslate(en)
 export const ID = 'art_k1_0123abcd' as ArtifactId
+/** Board height limit the view specs pass. */
+export const LIMIT = 20_000
+
+/**
+ * Stand-in for the application's `useTheme` prop, over a snapshot whose active theme has one color scheme.
+ * @param colorScheme - the resolved scheme the snapshot carries.
+ * @returns the selector hook.
+ */
+export function themeSource(colorScheme: 'light' | 'dark') {
+  const snapshot = { active: { id: colorScheme, colorScheme, tokens: {} } } as Partial<ThemeSnapshot> as ThemeSnapshot
+  return <T>(select: (value: ThemeSnapshot) => T): T => select(snapshot)
+}
+
+/** Every observer the stand-in `ResizeObserver` created, with the elements it watches. */
+export const observers: { readonly callback: () => void; readonly targets: Set<Element> }[] = []
+
+// jsdom has no ResizeObserver; this one runs its callback once per observed element, like the browser's first report.
+globalThis.ResizeObserver = class {
+  private readonly entry: { readonly callback: () => void; readonly targets: Set<Element> }
+  constructor(callback: ResizeObserverCallback) {
+    this.entry = { callback: () => { callback([], this) }, targets: new Set() }
+    observers.push(this.entry)
+  }
+  observe(target: Element): void {
+    this.entry.targets.add(target)
+    this.entry.callback()
+  }
+  unobserve(target: Element): void { this.entry.targets.delete(target) }
+  disconnect(): void { this.entry.targets.clear() }
+}
 
 /** Nonce every frame gets while the spec mocks `randomUUID` to return it. */
 export const NONCE = 'nonce-fixed'
@@ -55,9 +88,10 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
   const handlers: FrameHandlers[] = []
   const inspect = vi.fn(async (): Promise<FrameInspection | undefined> => ({ selector: 'body > h1', snippet: 'Todo', scrollX: 0, scrollY: 10 }))
   const disconnect = vi.fn()
+  const theme = vi.fn()
   const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, access: FrameAccess) => {
     if (access.mode === 'interactive') handlers.push(access.handlers)
-    return { disconnect, inspect }
+    return { disconnect, inspect, theme }
   })
   const openLink = vi.fn()
   let stored = [...comments]
@@ -91,6 +125,27 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
     storage: async () => ({ k: 'v' }),
     hub: { connect, retain: vi.fn(() => vi.fn()), seed: vi.fn(), storage: vi.fn(() => ({ k: 'v' })) } as Pick<ArtifactData['hub'], 'connect' | 'retain' | 'seed' | 'storage'> as ArtifactData['hub'],
     openLink,
+    boardViews: createBoardViews(createSnapshotStore<unknown>({})),
   }
-  return { data, handlers, connect, openLink, inspect, disconnect }
+  return { data, handlers, connect, openLink, inspect, disconnect, theme }
+}
+
+/**
+ * Open the version menu and choose one version.
+ * @param version - the version number the row starts with.
+ */
+export function pickVersion(version: number): void {
+  fireEvent.click(screen.getByRole('button', { name: /^Version \d+/u }))
+  const row = screen.getAllByRole('menuitem').find(item => item.textContent.startsWith(`v${String(version)}`))
+  if (row === undefined) throw new Error(`no menu row for v${String(version)}`)
+  fireEvent.click(row)
+}
+
+/**
+ * Open the overflow menu and choose one action.
+ * @param name - the action's label.
+ */
+export function chooseMore(name: string): void {
+  fireEvent.click(screen.getByRole('button', { name: en.more }))
+  fireEvent.click(screen.getByRole('menuitem', { name }))
 }

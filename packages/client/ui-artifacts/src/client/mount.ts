@@ -12,11 +12,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ArtifactsUiConfig } from '../types.ts'
 import { ARTIFACT_PATTERN, artifactAddress, parseArtifactAddress } from './address.ts'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
 import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
+import { BOARD_VIEWS_KEY, createBoardViews } from './board-views.ts'
 import type { ArtifactData } from './data.ts'
 import { FrameHub, safeLink } from './frame/bridge.ts'
 import { LibraryIcon } from './LibraryIcon.tsx'
@@ -24,8 +26,8 @@ import { LibraryPage, type LibraryInjected } from './LibraryPage.tsx'
 import { observeLibrary } from './library-source.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 
-/** Required Client services. */
-export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
+/** Required Client services; `theme` publishes the `useTheme` prop the panel, cards, and library read. */
+export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'theme']
 
 /** Main panel and sidebar entry id of the library. */
 export const LIBRARY_PANEL = 'artifacts' as MainPanelId
@@ -49,7 +51,7 @@ async function unwrap<T>(call: Promise<Outcome<T>>): Promise<T> {
  * Register the panel tab, the tool cards, the library page and its sidebar entry, and their dictionaries, and follow
  * the Host library.
  * @param ctx - Client Context with the declared `inject` services available.
- * @param config - Host-synced library limits, read while the library page renders.
+ * @param config - Host-synced library and board limits, read while the library page and artifact views render.
  */
 export function registerArtifactsUi(ctx: Context, config: SyncedConfig<ArtifactsUiConfig>): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'artifacts: dictionaries')
@@ -84,6 +86,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
       setTimeout(() => { URL.revokeObjectURL(url) }, 60_000)
     },
     hub: new FrameHub({ writeStorage: async (id, writes) => { await unwrap(remote.writeStorage(id, [...writes])) } }),
+    boardViews: createBoardViews(createSnapshotStore<unknown>({}, { persist: { name: BOARD_VIEWS_KEY } })),
     openLink: (url) => {
       const safe = safeLink(url)
       if (safe !== undefined) window.open(safe, '_blank', 'noopener,noreferrer')
@@ -107,7 +110,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS,
     // The composer hand-off appears only while the conversation input is present.
-    inject: (): ArtifactTabInjected => ({ hooks, data, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
+    inject: (): ArtifactTabInjected => ({ hooks: { ...hooks, pageHeightLimit: config.pageHeightLimit }, data, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
   }, ArtifactTab))
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks }),
@@ -121,7 +124,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   }
 
   const page: LibraryInjected = {
-    hooks: { ...hooks, thumbnailLoads: config.thumbnailLoads }, data,
+    hooks: { ...hooks, thumbnailLoads: config.thumbnailLoads, pageHeightLimit: config.pageHeightLimit }, data,
     pin: async (id, pinned) => {
       try { return (await remote.pin(id, pinned)).ok }
       catch (_error) {

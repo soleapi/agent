@@ -6,10 +6,14 @@
  * `document.cookie`. The runtime replaces them: `localStorage` reads a snapshot the parent embedded and sends each
  * write to the parent; `sessionStorage` and cookies live in memory; `indexedDB` throws an error that names the
  * alternative. It answers `fetch` of the artifact's own files from embedded text, reports errors and CSP violations,
- * asks the parent to open outbound links, answers the parent's questions about the element at a point, and forwards
- * `window.dsh.ask` model requests. Messages travel only over the `MessagePort` the parent transfers with
- * the matching nonce; until it arrives, outgoing messages queue.
+ * reports the document's content height, asks the parent to open outbound links, answers the parent's questions about
+ * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
+ * element to the application theme the parent announces. Messages travel only over the `MessagePort` the parent
+ * transfers with the matching nonce; until it arrives, outgoing messages queue.
  */
+
+/** Light or dark application theme a frame follows. */
+export type FrameTheme = 'light' | 'dark'
 
 /** Values the parent embeds for one frame. */
 export interface FrameRuntimeInit {
@@ -30,6 +34,12 @@ export type FrameMessage =
   | { readonly type: 'storage'; readonly seq: number; readonly writes: readonly { readonly key: string; readonly value: string | null }[] }
   | { readonly type: 'diagnostic'; readonly level: 'error' | 'warning'; readonly message: string; readonly source?: string; readonly line?: number }
   | { readonly type: 'open-link'; readonly url: string }
+  /**
+   * The larger scroll height of the root and body elements, and the viewport height it was measured at, in CSS pixels.
+   * Sent after the document parses and loads, and whenever the root, the body, or the viewport resizes and either value
+   * changed; changes within one task are sent once.
+   */
+  | { readonly type: 'size'; readonly height: number; readonly viewport: number }
   | {
     readonly type: 'inspected'
     readonly id: number
@@ -51,6 +61,8 @@ export type ParentMessage =
   | { readonly type: 'inspect'; readonly id: number; readonly x: number; readonly y: number }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: true; readonly text: string }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: false; readonly error: string }
+  /** The application theme changed; the frame sets it as `data-theme` on its root element. */
+  | { readonly type: 'theme'; readonly theme: FrameTheme }
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -192,6 +204,9 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         else pending?.reject(new Error(message.error))
         return
       }
+      case 'theme':
+        win.document.documentElement.setAttribute('data-theme', message.theme)
+        return
     }
   }
 
@@ -223,6 +238,33 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
   win.document.addEventListener('securitypolicyviolation', (event) => {
     report('warning', `Blocked by the artifact sandbox: ${event.effectiveDirective} ${event.blockedURI || ''}`.trim())
   })
+  let measuring = false
+  let measured = ''
+  const measure = (): void => {
+    measuring = false
+    // The body is absent while the head parses and after a page removes it.
+    const body = win.document.body as HTMLElement | null
+    const height = Math.max(win.document.documentElement.scrollHeight, body?.scrollHeight ?? 0)
+    const viewport = win.innerHeight
+    const key = `${String(height)}:${String(viewport)}`
+    if (key === measured) return
+    measured = key
+    send({ type: 'size', height, viewport })
+  }
+  const remeasure = (): void => {
+    if (measuring) return
+    measuring = true
+    win.setTimeout(measure, 0)
+  }
+  const resized = new win.ResizeObserver(remeasure)
+  resized.observe(win.document.documentElement)
+  win.document.addEventListener('DOMContentLoaded', () => {
+    const body = win.document.body as HTMLElement | null
+    if (body !== null) resized.observe(body)
+    remeasure()
+  })
+  win.addEventListener('load', remeasure)
+  win.addEventListener('resize', remeasure)
   win.document.addEventListener('click', (event) => {
     const target = event.target
     const anchor = target instanceof win.Element ? target.closest('a[href]') : null

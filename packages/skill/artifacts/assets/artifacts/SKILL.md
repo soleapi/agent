@@ -17,8 +17,11 @@ Before writing a new page, or restyling one, read `references/design.md` with th
 
 ## Boards
 
-- One board is shown as a single page beside the conversation. Omit `boards` and include an `index.html`, an `.svg`, or an `.md` file.
-- Several boards are shown side by side on a canvas. Use them for variants the user compares: a phone and a desktop layout, light and dark themes, or alternative designs. Give each board an `id`, a `name`, its `kind`, its `entry` file, and a `width` and `height` that match the device (390x844 for a phone, 1280x800 for a desktop).
+- Boards are shown on a design canvas beside the conversation. A page or a Markdown document is shown as one full-length board at its width: the whole page is visible, not only its first screen. An SVG keeps its size.
+- For a single page, omit `boards` and include an `index.html`, an `.svg`, or an `.md` file; it is shown 1280 wide, for a desktop. For a phone-only design, give one board with `width` 390 and `height` 844.
+- Add variants the user compares as extra boards, which appear beside the first: a phone and a desktop layout, light and dark themes, or alternative designs. Give each board an `id`, a `name`, its `kind`, its `entry` file, and a `width` and `height` that match the device (390x844 for a phone, 1280x800 for a desktop). `height` is the first screen; the page grows below it.
+- A page that sizes itself to the window, such as sections of `height: 100vh`, is not grown: it stays at the board's `height` and scrolls inside it. Let a long page take its natural height so it shows whole.
+- The user can also show one board filling the panel, at the panel's width, so pages must also read well narrow.
 - Boards can share files. Put shared CSS or JavaScript in its own file and load it from each board's HTML by relative path.
 - The library shows the first board as the artifact's thumbnail, so put the most representative board first. A page in the thumbnail runs without saved data, its `localStorage` writes are discarded, and `window.dsh.ask` rejects, so its first screen should show meaningful content without them.
 - The user can edit files; their edits become new versions, so always start from the newest one. The user can also move boards on the canvas without making a version: `artifact_read` shows where each board is and which ones the user placed. A moved board stays where the user put it until you give its `x` or `y` in `artifact_edit`, so give a position only when you mean to move it.
@@ -31,7 +34,7 @@ Before writing a new page, or restyling one, read `references/design.md` with th
 - To remember data between visits, use `localStorage`; DSH keeps it on this computer for this artifact. `sessionStorage` lasts only while the page is open. IndexedDB and cookies do not work.
 - `alert`, `confirm`, `prompt`, downloads, and popups are blocked. Build dialogs into the page. Ordinary links to `http` and `https` sites open in the user's browser after they confirm.
 - A page that needs the model, such as a writing helper or a quiz generator, can call `await window.dsh.ask(prompt)`, which resolves with the answer text or rejects with the reason. The user approves each page's requests, and the feature may be turned off, so handle a rejection in the page.
-- Pages must read well at the board's width, in both light and dark color schemes.
+- Pages must read well at the board's width, in both light and dark color schemes. Pages follow the user's light or dark appearance: `prefers-color-scheme` and `light-dark()` match it, and `<html>` carries `data-theme="light"` or `data-theme="dark"`, which changes while the page stays open. Script that picks colors itself, such as a canvas or a chart, reads `document.documentElement.dataset.theme` and redraws when a `MutationObserver` sees it change.
 
 ## Libraries
 

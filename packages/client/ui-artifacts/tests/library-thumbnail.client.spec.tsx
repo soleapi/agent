@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { LibraryPage, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
-import { board, fakeData, hello, snapshot, t } from './view-fixture.client.ts'
+import { board, fakeData, hello, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -70,6 +70,7 @@ function show(artifacts: readonly ArtifactRecord[], versions: (id: string, versi
       t, data, pin: vi.fn(), remove: vi.fn(), openSession: undefined, startChat: undefined,
       useLibrary: <T,>(select: (value: LibrarySnapshot) => T) => select(state),
       useThumbnailLoads: <T,>(select: (value: number | undefined) => T) => select(loads),
+      usePageHeightLimit: <T,>(select: (value: number | undefined) => T) => select(undefined), useTheme: themeSource('light'),
     } as Partial<LibraryPageProps> as LibraryPageProps
   }
   const view = render(<LibraryPage {...props(artifacts)} />)
@@ -113,6 +114,7 @@ it('renders a page as an inert, scaled, read-only miniature that reports nothing
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
   expect(frame.getAttribute('tabindex')).toBe('-1')
   expect(frame.getAttribute('data-read-only')).toBe('true')
+  expect(frame.style.colorScheme).toBe('light')
   expect(frame.style.pointerEvents).toBe('none')
   const box = frame.parentElement!
   expect(box.style.width).toBe('1280px')
@@ -177,7 +179,7 @@ it('renders nothing once a read-only frame stops and never reports its missing f
   const { data } = fakeData({})
   const onLoaded = vi.fn()
   const onStopped = vi.fn()
-  const { container } = render(<ArtifactFrame artifact="art_page" board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
+  const { container } = render(<ArtifactFrame theme="light" artifact="art_page" board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
     files={new Map([['index.html', '<script src="gone.js"></script>']])} hub={data.hub} inert t={t}
     access={{ mode: 'read-only', onLoaded, onStopped }} />)
   const frame = container.querySelector('iframe')!
