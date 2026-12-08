@@ -70,6 +70,7 @@ function show(artifacts: readonly ArtifactRecord[], versions: (id: string, versi
       t, data, pin: vi.fn(), remove: vi.fn(), openSession: undefined, startChat: undefined,
       useLibrary: <T,>(select: (value: LibrarySnapshot) => T) => select(state),
       useThumbnailLoads: <T,>(select: (value: number | undefined) => T) => select(loads),
+      usePageHeightLimit: <T,>(select: (value: number | undefined) => T) => select(undefined),
     } as Partial<LibraryPageProps> as LibraryPageProps
   }
   const view = render(<LibraryPage {...props(artifacts)} />)

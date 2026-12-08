@@ -9,7 +9,7 @@ import { ArtifactTab, ArtifactTabTitle, type ArtifactTabProps, type ArtifactTabT
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, hello, ID, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, fakeData, hello, ID, LIMIT, settled, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -21,7 +21,7 @@ afterEach(cleanup)
 
 it('shows one html board in a sandbox without navigation or storage access and reports its problems and link requests', async () => {
   const { data, handlers, connect, openLink } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<script src="gone.js"></script><p>hi</p>' }) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)
   const frame = await screen.findByTitle('MAIN')
   await settled()
@@ -51,8 +51,8 @@ it('shows one html board in a sandbox without navigation or storage access and r
 
 it('lays several boards on a canvas, renders Markdown boards, and shows the code of each file', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('phone', 'svg', 'c.svg'), board('doc', 'markdown', 'notes.md', 500), board('page', 'html', 'p.html', 1000)], { 'c.svg': '<svg/>', 'p.html': '<p>p</p>', 'notes.md': '# Notes', 'x.css': 'a```b', 'rows.csv': 'a,b' }, 'user') })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
-  expect(await screen.findByRole('toolbar', { name: en.viewLabel })).toBeTruthy()
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  expect(await screen.findByRole('toolbar', { name: en.canvasControls })).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'Notes' })).toBeTruthy()
   expect(screen.getByText('v1 · edited by you')).toBeTruthy()
   fireEvent.click(screen.getByRole('tab', { name: en.code }))
@@ -75,10 +75,10 @@ it('follows the newest version until the user picks another, and reports a missi
     2: snapshot(2, [board('main', 'markdown', 'a.md')], { 'a.md': 'second', 'only-2.md': 'extra' }),
   }
   const { data } = fakeData(versions)
-  const view = render(<ArtifactView id={ID} head={2} data={data} t={t} />)
-  view.rerender(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  const view = render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
+  view.rerender(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect(await screen.findByText('first')).toBeTruthy()
-  view.rerender(<ArtifactView id={ID} head={2} data={data} t={t} />)
+  view.rerender(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={2} data={data} t={t} />)
   expect(await screen.findByText('second')).toBeTruthy()
   const select = screen.getByRole('combobox', { name: en.versionLabel })
   expect([...select.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Version 2 (latest) · Rename', 'Version 1'])
@@ -91,15 +91,15 @@ it('follows the newest version until the user picks another, and reports a missi
   expect(await screen.findByText('first')).toBeTruthy()
   fireEvent.change(select, { target: { value: '2' } })
   expect(await screen.findByText('second')).toBeTruthy()
-  view.rerender(<ArtifactView id={ID} head={3} data={data} t={t} />)
+  view.rerender(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={3} data={data} t={t} />)
   expect(await screen.findByText(en.missing)).toBeTruthy()
 })
 
 it('does not load again when the library first reports the version the view already shows', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'markdown', 'a.md')], { 'a.md': 'first' }) })
-  const view = render(<ArtifactView id={ID} head={undefined} data={data} t={t} />)
+  const view = render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={undefined} data={data} t={t} />)
   expect(await screen.findByText('first')).toBeTruthy()
-  view.rerender(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  view.rerender(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   fireEvent.click(screen.getByRole('button', { name: en.reload }))
   await waitFor(() => { expect(data.snapshot).toHaveBeenCalledTimes(2) })
   expect(vi.mocked(data.snapshot).mock.calls).toEqual([[ID, undefined], [ID, 1]])
@@ -107,18 +107,18 @@ it('does not load again when the library first reports the version the view alre
 
 it('treats a version without files as missing and an absent Markdown entry as an empty document', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'markdown', 'a.md')], {}) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect(await screen.findByText(en.missing)).toBeTruthy()
   cleanup()
   const other = fakeData({ 1: snapshot(1, [board('main', 'markdown', 'a.md')], { 'b.md': 'b' }) })
-  render(<ArtifactView id={ID} head={1} data={other.data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={other.data} t={t} />)
   expect(await screen.findByRole('tab', { name: en.code })).toBeTruthy()
-  expect(document.querySelector('[role="tabpanel"]')!.textContent).toBe('')
+  expect(screen.getByRole('region', { name: 'MAIN' }).lastElementChild!.textContent).toBe('')
 })
 
 it('hands the channel only to the frame\'s own document holding the nonce, and stops a frame that never asks', async () => {
   const { data, connect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
   await settled()
   act(() => {
@@ -143,7 +143,7 @@ it('hands the channel only to the frame\'s own document holding the nonce, and s
 
 it('keeps the first channel when the document asks again, and closes it when the frame goes away', async () => {
   const { data, connect, disconnect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
-  const view = render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  const view = render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
   await settled()
   act(() => { hello(frame); hello(frame); fireEvent.load(frame) })
@@ -154,7 +154,7 @@ it('keeps the first channel when the document asks again, and closes it when the
 
 it('hands the channel to a frame whose document asks after it loaded', async () => {
   const { data, connect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<p>hi</p>' }) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
   await settled()
   act(() => { fireEvent.load(frame); hello(frame) })
@@ -170,6 +170,7 @@ it('titles and fills the sidebar tab from the library', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'markdown', 'a.md')], { 'a.md': 'body' }) }, [open])
   const library = createSnapshotStore<LibrarySnapshot>({ artifacts: [snapshot(1, [], {}).artifact], connected: true })
   const useLibrary = <T,>(select: (value: LibrarySnapshot) => T): T => select(library.getSnapshot())
+  const usePageHeightLimit = <T,>(select: (value: number | undefined) => T): T => select(undefined)
   const openResource = vi.fn()
   const close = vi.fn()
   const actions = { openResource, close } as Partial<SidebarRightTabActions> as SidebarRightTabActions
@@ -177,7 +178,7 @@ it('titles and fills the sidebar tab from the library', async () => {
   const tabInfo = (address: string, isFloating = false) => (): SidebarRightTabInfo =>
     ({ panel: { id: 'pane' as PaneId, isFloating }, tab: { id: 'tab' as TabId, kind: 'artifact', contentId: 'content', title: 'Artifact', visible: true, signal: new AbortController().signal, navigation: { address, params: undefined, revision: 1 }, actions } }) as Partial<SidebarRightTabInfo> as SidebarRightTabInfo
   const discuss = vi.fn()
-  render(<ArtifactTab {...{ useTabInfo: tabInfo(`dsh-resource://artifact/${ID}`), useLibrary, data, discuss, sessionId: 's1' as SessionId, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
+  render(<ArtifactTab {...{ useTabInfo: tabInfo(`dsh-resource://artifact/${ID}`), useLibrary, usePageHeightLimit, data, discuss, sessionId: 's1' as SessionId, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
   expect(await screen.findByText('body')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.popOut }))
   expect(openResource).toHaveBeenCalledWith(`dsh-resource://artifact/${ID}`, { destination: 'float' })
@@ -186,11 +187,11 @@ it('titles and fills the sidebar tab from the library', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to address 1' }))
   expect(discuss).toHaveBeenCalledWith('s1', t('discussComments', { count: 1, title: 'Todo', id: ID }))
   cleanup()
-  render(<ArtifactTab {...{ useTabInfo: tabInfo(`dsh-resource://artifact/${ID}`, true), useLibrary, data, discuss: undefined, sessionId: 's1' as SessionId, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
+  render(<ArtifactTab {...{ useTabInfo: tabInfo(`dsh-resource://artifact/${ID}`, true), useLibrary, usePageHeightLimit: () => 5000, data, discuss: undefined, sessionId: 's1' as SessionId, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
   expect(await screen.findByText('body')).toBeTruthy()
   expect(screen.queryByRole('button', { name: en.popOut })).toBeNull()
   cleanup()
-  render(<ArtifactTab {...{ useTabInfo: tabInfo('dsh-resource://artifact/x'), useLibrary, data, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
+  render(<ArtifactTab {...{ useTabInfo: tabInfo('dsh-resource://artifact/x'), useLibrary, usePageHeightLimit, data, t } as Partial<ArtifactTabProps> as ArtifactTabProps} />)
   expect(screen.getByText(en.missing)).toBeTruthy()
   cleanup()
   render(<ArtifactTabTitle {...{ useTabInfo: tabInfo(`dsh-resource://artifact/${ID}`), useLibrary } as Partial<ArtifactTabTitleProps> as ArtifactTabTitleProps} />)

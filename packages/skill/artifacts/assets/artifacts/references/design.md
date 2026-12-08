@@ -48,7 +48,8 @@ Use four sizes. Titles of tools and dashboards are 28 to 44px; only one result n
 ## Layout
 
 - The first screen is one balanced composition: columns end at about the same depth, related things sit close, nothing important is below 800px.
-- The page must work at three widths: about 390px (phone), the side panel beside the conversation (often 500 to 700px), and 1280px. Keep two columns where they fit above 600px; stack below. No sideways scroll at any width.
+- The page must work at three widths: about 390px (phone), the side panel beside the conversation (often 500 to 700px), and 1280px. The canvas shows it whole at its board width, 1280px unless set, and the user can switch to the panel's width. Keep two columns where they fit above 600px; stack below. No sideways scroll at any width.
+- Let a scrolling page take its natural height so the canvas shows it whole: size sections with padding or `min-height` in pixels, not `height: 100vh`. A page sized to the window keeps the board's first-screen height and scrolls inside it; reserve that for a one-screen tool that fills the window with `html,body{height:100%}`.
 - Avoid the reflex layouts: the half-and-half title/picture split, three identical cards in a row, everything centred. Prefer a modest title across the top with the picture full width beneath it, or a dense grid of panels that share edges and baselines.
 - Group by space and alignment first. When panels are needed, use one style: a flat tinted surface or a 1px rule, small radius (4 to 8px), no shadow or a barely visible one.
 - Content sits in at most 1240px; colour bands run full width.

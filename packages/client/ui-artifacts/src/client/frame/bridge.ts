@@ -2,10 +2,12 @@
  * Parent side of the artifact frame channel. Each frame gets its own `MessageChannel`; the parent listens only on its
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
- * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them. A
- * read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
+ * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them; content
+ * height reports go to the owner, which sizes the board. A read-only frame, such as a library thumbnail, reaches neither
+ * the Host nor an owner.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
+import type { PageSize } from '../page-height.ts'
 import type { ParentMessage, PortHandover } from './runtime.ts'
 
 /** Largest batch of storage writes one message may carry. */
@@ -57,15 +59,17 @@ export interface FrameHandlers {
   readonly onOpenLink: (url: string) => void
   /** A model request the page made; the owner asks the user before sending it and rejects when refused. */
   readonly onAsk: (prompt: string) => Promise<string>
+  /** The document's content height and the viewport height it was measured at, both finite and not negative. */
+  readonly onPageSize: (size: PageSize) => void
 }
 
 /**
  * What a connected frame may cause outside itself:
  *
  * - `interactive`: a frame the user works with; its storage writes are saved and echoed, and its problems, link
- *   requests, and model requests reach the owner's handlers.
+ *   requests, model requests, and content heights reach the owner's handlers.
  * - `read-only`: a preview; its storage writes are acknowledged but neither saved nor echoed, its model requests are
- *   refused, and its link requests and problems are dropped. It still receives other frames' saved writes.
+ *   refused, and its link requests, problems, and content heights are dropped. It still receives other frames' saved writes.
  */
 export type FrameAccess =
   | { readonly mode: 'interactive'; readonly handlers: FrameHandlers }
@@ -227,6 +231,12 @@ export class FrameHub {
         if (url !== undefined) handlers?.onOpenLink(url)
         return
       }
+      case 'size': {
+        const height = 'height' in data ? measure(data.height) : undefined
+        const viewport = 'viewport' in data ? measure(data.viewport) : undefined
+        if (height !== undefined && viewport !== undefined) handlers?.onPageSize({ height, viewport })
+        return
+      }
       case 'inspected': {
         const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
         const settle = id === undefined ? undefined : from.inspections.get(id)
@@ -317,6 +327,11 @@ export class FrameHub {
     lane.saving = false
     this.drop(artifact, lane)
   }
+}
+
+/** A page-reported length: a finite number that is not negative. */
+function measure(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
 function parseInspection(data: object): FrameInspection | undefined {

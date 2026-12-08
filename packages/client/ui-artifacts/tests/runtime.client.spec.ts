@@ -8,8 +8,18 @@ let channel: MessageChannel
 
 const hello = vi.spyOn(window, 'postMessage')
 
+/** The runtime's resize observer: its callback and the elements it watches. */
+const resized = { callback: () => {}, targets: [] as Element[] }
+
 beforeAll(() => {
   window.fetch = async () => new Response('native')
+  // jsdom has no ResizeObserver.
+  window.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) { resized.callback = () => { callback([], this) } }
+    observe(target: Element): void { resized.targets.push(target) }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
   artifactFrameRuntime({
     nonce: 'right', storage: { saved: '1' }, entry: 'pages/index.html',
     files: { 'pages/data.json': '{"ok":true}', 'pages/a b.txt': 'spaced', 'style.css': 'p{}', 'app.mjs': '', 'pic.svg': '<svg/>' },
@@ -219,4 +229,37 @@ it('sends page model requests to the parent and settles them with its answers', 
   channel.port1.postMessage({ type: 'ask-result', id: 2, ok: false, error: 'declined' })
   expect(await answered).toBe('hi')
   await expect(refused).rejects.toThrow('declined')
+})
+
+it('reports the content height and the viewport height once per change, after resizes, the parse, and the load', async () => {
+  await settle()
+  sent.length = 0
+  expect(resized.targets).toEqual([document.documentElement])
+  Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 900 })
+  Object.defineProperty(document.body, 'scrollHeight', { configurable: true, value: 2400 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+  resized.callback()
+  resized.callback()
+  await settle()
+  expect(sent).toEqual([{ type: 'size', height: 2400, viewport: 800 }])
+  window.dispatchEvent(new Event('resize'))
+  await settle()
+  expect(sent).toHaveLength(1)
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 2400 })
+  window.dispatchEvent(new Event('load'))
+  await settle()
+  expect(sent.at(-1)).toEqual({ type: 'size', height: 2400, viewport: 2400 })
+  document.dispatchEvent(new Event('DOMContentLoaded'))
+  expect(resized.targets).toEqual([document.documentElement, document.body])
+  // A page may remove its body.
+  Object.defineProperty(document, 'body', { configurable: true, get: () => null })
+  try {
+    document.dispatchEvent(new Event('DOMContentLoaded'))
+    await settle()
+  } finally {
+    Reflect.deleteProperty(document, 'body')
+  }
+  expect(resized.targets).toHaveLength(2)
+  expect(sent.at(-1)).toEqual({ type: 'size', height: 900, viewport: 2400 })
+  expect(sent).toHaveLength(3)
 })

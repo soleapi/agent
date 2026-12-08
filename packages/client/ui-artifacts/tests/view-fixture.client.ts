@@ -5,13 +5,35 @@ import type {
   ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
   ArtifactVersion,
 } from '@deepseek-ai/dsh-artifacts/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { vi } from 'vitest'
+import { createBoardViews } from '../src/client/board-views.ts'
 import type { ArtifactData } from '../src/client/data.ts'
 import type { FrameAccess, FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
 import { en } from '../src/client/locales.ts'
 
 export const t = makeTranslate(en)
 export const ID = 'art_k1_0123abcd' as ArtifactId
+/** Board height limit the view specs pass. */
+export const LIMIT = 20_000
+
+/** Every observer the stand-in `ResizeObserver` created, with the elements it watches. */
+export const observers: { readonly callback: () => void; readonly targets: Set<Element> }[] = []
+
+// jsdom has no ResizeObserver; this one runs its callback once per observed element, like the browser's first report.
+globalThis.ResizeObserver = class {
+  private readonly entry: { readonly callback: () => void; readonly targets: Set<Element> }
+  constructor(callback: ResizeObserverCallback) {
+    this.entry = { callback: () => { callback([], this) }, targets: new Set() }
+    observers.push(this.entry)
+  }
+  observe(target: Element): void {
+    this.entry.targets.add(target)
+    this.entry.callback()
+  }
+  unobserve(target: Element): void { this.entry.targets.delete(target) }
+  disconnect(): void { this.entry.targets.clear() }
+}
 
 /** Nonce every frame gets while the spec mocks `randomUUID` to return it. */
 export const NONCE = 'nonce-fixed'
@@ -91,6 +113,7 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
     storage: async () => ({ k: 'v' }),
     hub: { connect, retain: vi.fn(() => vi.fn()), seed: vi.fn(), storage: vi.fn(() => ({ k: 'v' })) } as Pick<ArtifactData['hub'], 'connect' | 'retain' | 'seed' | 'storage'> as ArtifactData['hub'],
     openLink,
+    boardViews: createBoardViews(createSnapshotStore<unknown>({})),
   }
   return { data, handlers, connect, openLink, inspect, disconnect }
 }

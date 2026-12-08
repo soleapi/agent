@@ -3,9 +3,10 @@ import type {
   ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactProblem, ArtifactSnapshot, ArtifactUserChange, ArtifactVersion,
   ArtifactVersionSummary,
 } from '@deepseek-ai/dsh-artifacts/types'
+import type { BoardViews } from './board-views.ts'
 import type { FrameHub } from './frame/bridge.ts'
 
-/** What an artifact view reads from and writes to the Host, and the frame channels it shares. */
+/** What an artifact view reads from and writes to the Host, the frame channels it shares, and the Client's board views. */
 export interface ArtifactData {
   /** One version with its files; the newest when `version` is omitted. Rejects when it cannot be read. */
   readonly snapshot: (id: string, version?: number) => Promise<ArtifactSnapshot>
@@ -33,6 +34,8 @@ export interface ArtifactData {
   /** Offer a file to the user as a download. */
   readonly download: (name: string, content: Blob) => void
   readonly hub: FrameHub
+  /** Whether each artifact shows its boards on the canvas or one board filling the panel, kept in this browser. */
+  readonly boardViews: BoardViews
   /** Open an `http:` or `https:` URL in the system browser after the user confirmed it. */
   readonly openLink: (url: string) => void
 }

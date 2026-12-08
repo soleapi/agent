@@ -19,7 +19,8 @@
   width: 160px;
 }
 
-.versions {
+.versions,
+.boardPick {
   min-width: 0;
   max-width: 240px;
   height: 28px;
@@ -74,6 +75,11 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.boardPanel {
+  position: absolute;
+  inset: 0;
 }
 
 .single {
@@ -214,6 +220,11 @@
   touch-action: none;
 }
 
+.canvas:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
 .canvas[data-panning] {
   cursor: grabbing;
 }
@@ -258,7 +269,14 @@
   cursor: default;
 }
 
+.boardName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .boardSize {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
 }
 

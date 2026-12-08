@@ -10,6 +10,7 @@ import type { ArtifactData } from './data.ts'
 import type { LibrarySnapshot } from './library-source.ts'
 import { LibraryThumbnail } from './LibraryThumbnail.tsx'
 import type { NS } from './locales.ts'
+import { ABSENT_PAGE_HEIGHT_LIMIT } from './page-height.ts'
 import { LoadSlots, PreviewCache } from './thumbnail.ts'
 import css from './LibraryPage.module.css'
 
@@ -22,6 +23,8 @@ export interface LibraryInjected {
     readonly library: HostObservable<LibrarySnapshot>
     /** Most page thumbnails that load their live miniature at once; undefined while the Host sends none. */
     readonly thumbnailLoads: HostObservable<number | undefined>
+    /** Tallest an html or markdown board grows to on the canvas; undefined while the Host sends none. */
+    readonly pageHeightLimit: HostObservable<number | undefined>
   }
   readonly data: ArtifactData
   /** Pin or unpin one artifact; resolves whether the Host accepted it. */
@@ -56,9 +59,10 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
  * @returns the page.
  */
 export function LibraryPage(props: LibraryPageProps) {
-  const { useLibrary, useThumbnailLoads, data, pin, remove, openSession, startChat, t } = props
+  const { useLibrary, useThumbnailLoads, usePageHeightLimit, data, pin, remove, openSession, startChat, t } = props
   const { artifacts, connected } = useLibrary(snapshot => snapshot)
   const thumbnailLoads = useThumbnailLoads(value => value) ?? ABSENT_THUMBNAIL_LOADS
+  const pageHeightLimit = usePageHeightLimit(value => value) ?? ABSENT_PAGE_HEIGHT_LIMIT
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<KindFilter>('all')
   const [workspace, setWorkspace] = useState('')
@@ -154,7 +158,7 @@ export function LibraryPage(props: LibraryPageProps) {
           </header>
           <div className={css.viewer}>
             <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} updatedAt={open.updatedAt}
-              data={data} t={t} discuss={startChat} />
+              data={data} pageHeightLimit={pageHeightLimit} t={t} discuss={startChat} />
           </div>
         </div>
       )}

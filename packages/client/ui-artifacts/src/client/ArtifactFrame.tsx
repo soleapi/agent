@@ -8,6 +8,7 @@ import { buildFrameDocument } from './frame/document.ts'
 import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
 import { prepareFrameSources, type FrameSources, type SourceProblem } from './frame/sources.ts'
 import type { NS } from './locales.ts'
+import type { PageSize } from './page-height.ts'
 import css from './ArtifactView.module.css'
 
 /** Wait after the frame's first load for its document to ask for the port before treating it as navigated. */
@@ -23,6 +24,14 @@ export interface InteractiveFrameAccess {
   readonly onAsk: (prompt: string) => Promise<string>
   /** The board's frame link once connected, and undefined when it closes. */
   readonly onLink: (board: string, link: FrameLink | undefined) => void
+  /**
+   * The page's content and viewport height after each change it reports, and undefined when its channel closes, after
+   * which a new frame of the board reports from its set height again.
+   * @param board - board id.
+   * @param base - the board's set height.
+   * @param size - the report, or undefined once the channel closed.
+   */
+  readonly onPageSize: (board: string, base: number, size: PageSize | undefined) => void
 }
 
 /**
@@ -140,7 +149,9 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
     if (latest.current.mode === 'interactive') latest.current.onDiagnostics(board.id, problems)
   }
   const announce = (link: FrameLink | undefined): void => {
-    if (latest.current.mode === 'interactive') latest.current.onLink(board.id, link)
+    if (latest.current.mode !== 'interactive') return
+    latest.current.onLink(board.id, link)
+    if (link === undefined) latest.current.onPageSize(board.id, board.height, undefined)
   }
   const connection = useRef<FrameConnection>({ loads: 0, problems: [], stopped: false })
 
@@ -161,6 +172,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: FrameSour
           },
           onOpenLink: (url) => { owner().onOpenLink(url) },
           onAsk: async prompt => await owner().onAsk(prompt),
+          onPageSize: (size) => { owner().onPageSize(board.id, board.height, size) },
         },
       }
       current.link = hub.connect(artifact, target, built.nonce, channel)

@@ -7,7 +7,7 @@ import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, ID, snapshot, t } from './view-fixture.client.ts'
+import { board, fakeData, ID, LIMIT, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 vi.mock('../src/client/frame/libraries/library-react.ts', () => ({
@@ -39,7 +39,7 @@ const reactBoard = {
 
 it('renders a JSX board with React from the import map under the unchanged frame policy', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], reactBoard) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
   const page = new DOMParser().parseFromString(await documents.at(-1)!.text(), 'text/html')
@@ -60,7 +60,7 @@ it('reports a JSX syntax error with its file and line, and an unsupported or unl
       'charts.html': '<script type="module">import * as d3 from \'d3\'</script>',
     }),
   })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect(await screen.findByRole('status')).toBeTruthy()
   await waitFor(() => { expect(screen.getByRole('button', { name: '3 errors, 0 warnings' })).toBeTruthy() })
   await waitFor(() => { expect(data.reportProblems).toHaveBeenCalledTimes(2) }, { timeout: 3000 })
@@ -76,7 +76,7 @@ it('reports a JSX syntax error with its file and line, and an unsupported or unl
 
 it('downloads a JSX board as a standalone page with its compiled modules and libraries', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], reactBoard) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await screen.findByTitle('MAIN')
   fireEvent.click(screen.getByRole('button', { name: en.download }))
   await waitFor(() => { expect(data.download).toHaveBeenCalled() })
@@ -90,7 +90,7 @@ it('downloads a JSX board as a standalone page with its compiled modules and lib
 
 it('reports a download that cannot include its libraries', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<script type="module">import \'three\'</script>' }) })
-  render(<ArtifactView id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await screen.findByRole('button', { name: en.download })
   fireEvent.click(screen.getByRole('button', { name: en.download }))
   expect(await screen.findByText('The download was not created: artifacts: frame libraries exist only in the built Client package')).toBeTruthy()
@@ -102,7 +102,7 @@ it('shows the board prepared from its newest files and reports a library failure
   const onDiagnostics = vi.fn()
   const props = {
     artifact: ID, board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, hub: data.hub,
-    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn() }, inert: false, t,
+    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn() }, inert: false, t,
   }
   const view = render(<ArtifactFrame {...props} files={new Map(Object.entries(reactBoard))} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)

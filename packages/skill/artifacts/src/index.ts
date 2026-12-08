@@ -2,7 +2,7 @@
  * Local artifacts: versioned pages, images, and documents an Agent makes for the user to look at beside the
  * conversation. The `artifact_create`, `artifact_edit`, `artifact_read`, and `artifact_list` tools are added for an
  * Agent after the bundled `artifacts` skill loads. Every change publishes a new immutable version; a version holds one
- * or more boards, shown as a single page or side by side on a canvas. Board positions the user sets by moving boards
+ * or more boards, shown side by side on a canvas. Board positions the user sets by moving boards
  * are kept per artifact instead of as versions. The `artifacts` Remote namespace follows the library and reads
  * versions and page storage for the Client, which renders boards in a sandbox.
  * @module @deepseek-ai/dsh-artifacts
@@ -113,7 +113,7 @@ const BOARD_ITEM = {
     kind: { type: 'string', enum: BOARD_KINDS, required: true },
     entry: { type: 'string', required: true, description: 'File this board renders: .html for html, .svg for svg, .md for markdown.' },
     width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop.' },
-    height: { type: 'integer', description: 'Viewport height in CSS pixels, 120 to 4096; the page scrolls inside it.' },
+    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it.' },
     x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
     y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
   },

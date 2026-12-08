@@ -19,27 +19,63 @@ const boards: ArtifactBoard[] = [
   { id: 'b', name: 'Desktop', kind: 'html', entry: 'b.html', width: 1280, height: 800, x: 470, y: 0 },
 ]
 
+/** The Desktop board grew with its page. */
+const heights = new Map([['b', 5000]])
+
 function setup() {
   const inert: boolean[] = []
   const renderBoard = (board: ArtifactBoard, isInert: boolean) => { inert.push(isInert); return <p>{board.id}</p> }
-  render(<BoardCanvas boards={boards} t={makeTranslate(en)} renderBoard={renderBoard} />)
+  render(<BoardCanvas boards={boards} heights={heights} t={makeTranslate(en)} renderBoard={renderBoard} controls={<span>extra</span>} />)
   const plane = () => document.querySelector<HTMLElement>('[style*="translate"]')!
-  const zoom = () => screen.getByText(/%$/u).textContent
+  const zoom = () => document.querySelector('[aria-live]')!.textContent
   return { inert, plane, zoom, canvas: plane().parentElement! }
 }
 
-it('fits the boards, zooms with the controls, and refits', () => {
-  const { zoom } = setup()
+it('fits the boards\' width with their top near the top, zooms with the controls, and refits', () => {
+  const { zoom, plane } = setup()
+  // (1000 - 2 × 32) / 1750 wide; the top sits under the margin and the label.
   expect(zoom()).toBe('53%')
+  expect(plane().style.transform).toMatch(/^translate\(32(?:\.0+\d*)?px, 56px\) scale\(0\.53/u)
+  expect(screen.getByRole('toolbar', { name: en.canvasControls }).textContent).toMatch(/^extra/u)
   fireEvent.click(screen.getByRole('button', { name: en.zoomIn }))
   expect(zoom()).toBe('67%')
   fireEvent.click(screen.getByRole('button', { name: en.zoomOut }))
   fireEvent.click(screen.getByRole('button', { name: en.zoomOut }))
   expect(zoom()).toBe('43%')
+  fireEvent.click(screen.getByRole('button', { name: en.actualHint }))
+  expect(zoom()).toBe('100%')
   fireEvent.click(screen.getByRole('button', { name: en.fit }))
   expect(zoom()).toBe('53%')
-  fireEvent.doubleClick(screen.getByRole('button', { name: /Phone/u }))
-  expect(zoom()).toBe('61%')
+  fireEvent.doubleClick(screen.getByRole('button', { name: 'Phone · 390' }))
+  expect(zoom()).toBe('100%')
+})
+
+it('labels each board with its name and width and shows a grown board at its displayed height', () => {
+  setup()
+  const desktop = screen.getByRole('button', { name: 'Desktop · 1280' })
+  expect(desktop.textContent).toBe('Desktop· 1280')
+  expect(desktop.title).toBe('Desktop · 1280')
+  expect(screen.getByRole('region', { name: 'Desktop' }).style.height).toBe('5000px')
+  expect(screen.getByRole('region', { name: 'Phone' }).style.height).toBe('844px')
+})
+
+it('takes focus from a press on the background and zooms with Shift+1, Shift+0, +, and -', () => {
+  const { zoom, canvas } = setup()
+  expect(canvas.getAttribute('aria-keyshortcuts')).toBe('Shift+1 Shift+0 + -')
+  fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 0, clientY: 0 })
+  fireEvent.pointerUp(canvas, { pointerId: 1 })
+  expect(document.activeElement).toBe(canvas)
+  const press = (key: string, code: string, shiftKey = false) => fireEvent.keyDown(canvas, { key, code, shiftKey })
+  expect(press(')', 'Digit0', true)).toBe(false)
+  expect(zoom()).toBe('100%')
+  press('-', 'Minus')
+  expect(zoom()).toBe('80%')
+  press('+', 'Equal', true)
+  expect(zoom()).toBe('100%')
+  press('!', 'Digit1', true)
+  expect(zoom()).toBe('53%')
+  expect(press('a', 'KeyA')).toBe(true)
+  expect(zoom()).toBe('53%')
 })
 
 it('pans by dragging the background and scrolling, and zooms with Ctrl or ⌘ + scroll', () => {
@@ -73,8 +109,8 @@ it('moves a board by its name past a small threshold and keeps the view', () => 
   const moves: [string, number, number][] = []
   const renderBoard = (board: ArtifactBoard) => <p>{board.id}</p>
   const onMove = (board: ArtifactBoard, x: number, y: number): void => { moves.push([board.id, x, y]) }
-  render(<BoardCanvas boards={boards} t={makeTranslate(en)} renderBoard={renderBoard} onMove={onMove} />)
-  const zoom = () => screen.getByText(/%$/u).textContent
+  render(<BoardCanvas boards={boards} heights={new Map()} t={makeTranslate(en)} renderBoard={renderBoard} onMove={onMove} />)
+  const zoom = () => document.querySelector('[aria-live]')!.textContent
   const label = screen.getByRole('button', { name: /Desktop/u })
   expect(label.hasAttribute('data-movable')).toBe(true)
   fireEvent.pointerDown(label, { button: 2, pointerId: 1 })
