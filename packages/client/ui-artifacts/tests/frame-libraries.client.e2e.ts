@@ -59,7 +59,7 @@ async function prepare(input: StandaloneDocumentInput): Promise<FrameSources> {
 async function openFrame(input: StandaloneDocumentInput): Promise<{ frame: Frame; html: string }> {
   const sources = await prepare(input)
   expect(sources.problems).toEqual([])
-  const { html, missing } = buildFrameDocument({ ...input, files: sources.files, libraries: sources.libraries, storage: {}, nonce: 'n', theme: 'light' })
+  const { html, missing } = buildFrameDocument({ ...input, files: sources.files, libraries: sources.libraries, storage: {}, nonce: 'n', theme: 'light', viewport: null })
   expect(missing).toEqual([])
   const page = await context.newPage()
   await page.setContent('<iframe id="board" sandbox="allow-scripts allow-forms" style="width:800px;height:600px"></iframe>')

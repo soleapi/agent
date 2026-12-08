@@ -3,12 +3,13 @@
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
  * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them; content
- * height reports go to the owner, which sizes the board. The owner announces application theme changes to every frame,
- * read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
+ * height reports go to the owner, which sizes the board. The owner announces application theme and board viewport
+ * changes to every frame, read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
 import type { PageSize } from '../page-height.ts'
 import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
+import type { FrameViewport } from './viewport.ts'
 
 /** Largest batch of storage writes one message may carry. */
 const MAX_WRITES = 1000
@@ -47,6 +48,12 @@ export interface FrameLink {
    * @param theme - the resolved light or dark application theme.
    */
   readonly theme: (theme: FrameTheme) => void
+  /**
+   * Tell the frame the viewport size its page is laid out for, which viewport-relative lengths, `innerWidth`,
+   * `innerHeight`, and the visual viewport then report however tall the frame grows.
+   * @param viewport - the board's set size, or null for a page that follows its frame's own size.
+   */
+  readonly viewport: (viewport: FrameViewport | null) => void
 }
 
 /** One problem a frame reported. */
@@ -203,6 +210,7 @@ export class FrameHub {
         channel.port1.postMessage(message)
       }),
       theme: (theme) => { this.reply(connection, { type: 'theme', theme }) },
+      viewport: (viewport) => { this.reply(connection, { type: 'viewport', viewport }) },
     }
   }
 

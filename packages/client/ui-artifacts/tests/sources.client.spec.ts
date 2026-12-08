@@ -5,7 +5,7 @@ import type { StandaloneDocumentInput } from '../src/client/frame/document.ts'
 import { moduleSpecifiers } from '../src/client/frame/imports.ts'
 import { compileJsx } from '../src/client/frame/jsx.ts'
 import type { FrameLibraryBundle, FrameLibraryName } from '../src/client/frame/libraries.ts'
-import { prepareFrameSources, type SourceLoaders } from '../src/client/frame/sources.ts'
+import { prepareFrameSources, unresolvedSpecifier, type SourceLoaders } from '../src/client/frame/sources.ts'
 
 const BUNDLES: Readonly<Record<FrameLibraryName, FrameLibraryBundle>> = {
   react: { modules: { 'dsh-frame-library/react': 'core', react: 'react', 'react/jsx-runtime': 'jsx', 'react-dom/client': 'client' }, scripts: {} },
@@ -129,4 +129,13 @@ it('rejects when a chunk fails to load, as the source chunks do', async () => {
   await expect(prepareFrameSources(html('<script type="module">import \'d3\'</script>'), load)).rejects.toThrow('offline')
   await expect(prepareFrameSources(html('<script type="module" src="a.jsx"></script>', { 'a.jsx': '<p />' })))
     .rejects.toThrow('frame libraries exist only in the built Client package')
+})
+
+it('reads the specifier from each browser\'s module resolution error', () => {
+  expect([
+    'Uncaught TypeError: Failed to resolve module specifier "lodash". Relative references must start with either "/", "./", or "../".',
+    'TypeError: The specifier “lodash/fp” was a bare specifier, but was not remapped to anything.',
+    'TypeError: Module name, \'@scope/pkg\' does not resolve to a valid URL.',
+    'Uncaught ReferenceError: lodash is not defined',
+  ].map(unresolvedSpecifier)).toEqual(['lodash', 'lodash/fp', '@scope/pkg', undefined])
 })

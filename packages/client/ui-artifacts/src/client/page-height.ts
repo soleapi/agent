@@ -1,12 +1,13 @@
 /**
  * Height of a whole-page board on the canvas. An html or markdown board grows from its set height to the height of its
- * page, so the canvas shows the whole page as one long board. Growing a frame also grows the page's viewport, which
- * pages sized in viewport units follow, such as sections of `height: 100vh`: such a page would grow without end. The
- * board grows one step and reads the page's next report. Content that grew at least half as much as the frame follows
- * the frame height, and the board returns to its set height with the page scrolling inside it. Content that grew less,
- * such as a margin that collapses through a `min-height: 100vh` body, gets one more step to the height where it meets
- * the frame at that rate, and whatever still overflows then scrolls inside the board. A grown board does not shrink
- * while its frame stays open, because a document's scroll height never drops below its viewport.
+ * page, so the canvas shows the whole page as one long board. Growing a frame also grows the page's viewport. The frame
+ * runtime keeps viewport-relative lengths at the board's set size, so sections of `height: 100vh` do not follow the
+ * frame; a page whose height follows the frame by other means, such as `html, body { height: 100% }`, would grow
+ * without end. The board grows one step and reads the page's next report. Content that grew at least half as much as
+ * the frame follows the frame height, and the board returns to its set height with the page scrolling inside it.
+ * Content that grew less, such as a margin that collapses through a body of `min-height: 100%`, gets one more step to
+ * the height where it meets the frame at that rate, and whatever still overflows then scrolls inside the board. A grown
+ * board does not shrink while its frame stays open, because a document's scroll height never drops below its viewport.
  */
 
 /** Content and viewport height of a board's document, in CSS pixels, measured together. */
@@ -40,8 +41,8 @@ export const ABSENT_PAGE_HEIGHT_LIMIT = 20_000
 const TOLERANCE = 1
 
 /**
- * Content growth per pixel of frame growth from which a page counts as following the frame height. A full-viewport
- * section grows by the whole frame growth; a margin around a `min-height: 100vh` body adds a constant.
+ * Content growth per pixel of frame growth from which a page counts as following the frame height. A section of the
+ * frame's full height grows by the whole frame growth; a margin around a body of `min-height: 100%` adds a constant.
  */
 const FOLLOWING = 0.5
 

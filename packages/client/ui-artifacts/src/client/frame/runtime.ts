@@ -10,7 +10,18 @@
  * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
  * element to the application theme the parent announces. Messages travel only over the `MessagePort` the parent
  * transfers with the matching nonce; until it arrives, outgoing messages queue.
+ *
+ * While the parent sets a board viewport, the page is laid out as if its viewport had that size however tall the frame
+ * grows: viewport-relative lengths resolve to it, and `innerWidth`, `innerHeight`, and the visual viewport's `width`
+ * and `height` report it. The runtime passes the page's CSS through the unit rewriter of `viewport.ts`: style elements
+ * and style attributes as they are parsed, inserted, or changed, including inside shadow roots, and the text pages hand
+ * to `insertRule`, `replace`, `replaceSync`, `setProperty`, and `cssText`. A style element whose `type` is neither
+ * empty nor `text/css`, such as Tailwind's `text/tailwindcss` source, is not applied by the browser and stays as written.
+ * The rewritten lengths read custom properties the runtime defines on the root element; without a board viewport they
+ * hold one native viewport unit, so the page follows its frame.
  */
+
+import type { FrameViewport, rewriteViewportUnits } from './viewport.ts'
 
 /** Light or dark application theme a frame follows. */
 export type FrameTheme = 'light' | 'dark'
@@ -25,6 +36,8 @@ export interface FrameRuntimeInit {
   readonly files: Readonly<Record<string, string>>
   /** Path of the board's entry file, the base of relative references. */
   readonly entry: string
+  /** Viewport size the page is laid out for, or null when the page follows the frame's own size. */
+  readonly viewport: FrameViewport | null
 }
 
 /** One message the frame sends to the parent. */
@@ -63,6 +76,8 @@ export type ParentMessage =
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: false; readonly error: string }
   /** The application theme changed; the frame sets it as `data-theme` on its root element. */
   | { readonly type: 'theme'; readonly theme: FrameTheme }
+  /** The board viewport changed, or null when the page now follows the frame's own size. */
+  | { readonly type: 'viewport'; readonly viewport: FrameViewport | null }
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -80,8 +95,9 @@ export interface PortHandover {
  * Install the frame runtime. Serialized into the frame; also callable directly in tests against a window object.
  * @param init - values the parent embedded.
  * @param win - the frame window.
+ * @param rewrite - the viewport unit rewriter, passed in because the runtime closes over nothing.
  */
-export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeof globalThis): void {
+export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeof globalThis, rewrite: typeof rewriteViewportUnits): void {
   const queue: unknown[] = []
   let port: MessagePort | undefined
   const send = (message: unknown): void => {
@@ -160,6 +176,117 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
     configurable: true,
   })
 
+  let board = init.viewport
+  // Reads a size through the browser's own getter, found on the object or its prototype chain.
+  const own = (target: object, name: string): (() => number) => {
+    let holder: object | null = target
+    let descriptor: PropertyDescriptor | undefined
+    while (descriptor === undefined && holder !== null) {
+      descriptor = Object.getOwnPropertyDescriptor(holder, name)
+      holder = Object.getPrototypeOf(holder) as object | null
+    }
+    // A copy of the descriptor keeps the browser's getter after the property is redefined on `target`.
+    const original = Object.defineProperty({}, name, { ...descriptor })
+    return () => Number(Reflect.get(original, name, target))
+  }
+  // Make a size the page reads report the board viewport, or the browser's value without one; returns the latter.
+  const pin = (target: object, name: string, pick: (size: FrameViewport) => number): (() => number) => {
+    const read = own(target, name)
+    Object.defineProperty(target, name, { get: () => board === null ? read() : pick(board), configurable: true, enumerable: true })
+    return read
+  }
+  const frameWidth = pin(win, 'innerWidth', size => size.width)
+  const frameHeight = pin(win, 'innerHeight', size => size.height)
+  const visual = win.visualViewport
+  if (visual !== null) {
+    pin(visual, 'width', size => size.width)
+    pin(visual, 'height', size => size.height)
+  }
+  const units = win.document.createElement('style')
+  // One unit of each axis: a hundredth of the board viewport, or the native unit, which follows the frame.
+  const defineUnits = (): void => {
+    const unit = (length: number): string => `${String(length / 100)}px`
+    const values = board === null
+      ? { vw: '1vw', vh: '1vh', vmin: '1vmin', vmax: '1vmax' }
+      : {
+        vw: unit(board.width), vh: unit(board.height),
+        vmin: unit(Math.min(board.width, board.height)), vmax: unit(Math.max(board.width, board.height)),
+      }
+    units.textContent = `:root{${Object.entries(values).map(([axis, value]) => `--dsh-${axis}:${value}`).join(';')}}`
+  }
+  defineUnits()
+  win.document.head.append(units)
+  // The frame's size is read only for text that has a viewport-relative length.
+  const frameSize: FrameViewport = { get width() { return frameWidth() }, get height() { return frameHeight() } }
+  const fix = (css: string): string => rewrite(css, board ?? frameSize)
+  const fixStyle = (element: Element): void => {
+    const type = (element.getAttribute('type') ?? '').trim().toLowerCase()
+    if (element === units || (type !== '' && type !== 'text/css')) return
+    const text = element.textContent
+    const fixed = fix(text)
+    if (fixed !== text) element.textContent = fixed
+  }
+  const fixAttribute = (element: Element): void => {
+    const text = element.getAttribute('style')
+    const fixed = text === null ? null : fix(text)
+    if (fixed !== null && fixed !== text) element.setAttribute('style', fixed)
+  }
+  const isElement = (node: Node | null): node is Element => node?.nodeType === 1
+  const fixTree = (root: Element): void => {
+    for (const element of [root, ...root.querySelectorAll('style, [style]')]) {
+      if (element.localName === 'style') fixStyle(element)
+      fixAttribute(element)
+    }
+  }
+  const styles = new win.MutationObserver((records) => {
+    for (const record of records) {
+      const owner = record.type === 'characterData' ? record.target.parentNode : record.target
+      if (record.type === 'attributes') fixAttribute(record.target as Element)
+      else if (isElement(owner) && owner.localName === 'style') fixStyle(owner)
+      for (const node of record.addedNodes) {
+        if (isElement(node)) fixTree(node)
+      }
+    }
+    // A page may replace the head, which removes the definitions; the rewritten lengths keep their fallback meanwhile.
+    if (!units.isConnected) win.document.documentElement.append(units)
+  })
+  const watch = (root: Node): void => {
+    styles.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] })
+  }
+  watch(win.document)
+  fixTree(win.document.documentElement)
+  const attachShadow = Reflect.get(win.Element.prototype, 'attachShadow')
+  win.Element.prototype.attachShadow = function (this: Element, options: ShadowRootInit): ShadowRoot {
+    const root = Reflect.apply(attachShadow, this, [options])
+    watch(root)
+    return root
+  }
+  // Rewrite the CSS text argument at `index` of a CSSOM method.
+  const rewriteArgument = (prototype: object, name: string, index: number): void => {
+    const method = Reflect.get(prototype, name) as (...args: unknown[]) => unknown
+    Reflect.set(prototype, name, function (this: unknown, ...args: unknown[]): unknown {
+      const text = args[index]
+      if (typeof text === 'string') args[index] = fix(text)
+      return Reflect.apply(method, this, args)
+    })
+  }
+  rewriteArgument(win.CSSStyleSheet.prototype, 'insertRule', 0)
+  rewriteArgument(win.CSSStyleSheet.prototype, 'replace', 0)
+  rewriteArgument(win.CSSStyleSheet.prototype, 'replaceSync', 0)
+  rewriteArgument(win.CSSGroupingRule.prototype, 'insertRule', 0)
+  rewriteArgument(win.CSSStyleDeclaration.prototype, 'setProperty', 1)
+  const cssText = Object.getOwnPropertyDescriptor(win.CSSStyleDeclaration.prototype, 'cssText')
+  Object.defineProperty(win.CSSStyleDeclaration.prototype, 'cssText', {
+    ...cssText,
+    set(this: CSSStyleDeclaration, value: unknown) { cssText?.set?.call(this, typeof value === 'string' ? fix(value) : value) },
+  })
+  const setViewport = (viewport: FrameViewport | null): void => {
+    if (viewport?.width === board?.width && viewport?.height === board?.height) return
+    board = viewport
+    defineUnits()
+    win.dispatchEvent(new win.Event('resize'))
+  }
+
   const asks = new Map<number, { resolve: (text: string) => void; reject: (error: Error) => void }>()
   let nextAsk = 0
   const describe = (element: Element): string => {
@@ -207,6 +334,9 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       case 'theme':
         win.document.documentElement.setAttribute('data-theme', message.theme)
         return
+      case 'viewport':
+        setViewport(message.viewport)
+        return
     }
   }
 
@@ -245,7 +375,7 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
     // The body is absent while the head parses and after a page removes it.
     const body = win.document.body as HTMLElement | null
     const height = Math.max(win.document.documentElement.scrollHeight, body?.scrollHeight ?? 0)
-    const viewport = win.innerHeight
+    const viewport = frameHeight()
     const key = `${String(height)}:${String(viewport)}`
     if (key === measured) return
     measured = key

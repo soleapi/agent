@@ -81,9 +81,10 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
   const inspect = vi.fn(async (): Promise<FrameInspection | undefined> => ({ selector: 'body > h1', snippet: 'Todo', scrollX: 0, scrollY: 10 }))
   const disconnect = vi.fn()
   const theme = vi.fn()
+  const viewport = vi.fn()
   const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, access: FrameAccess) => {
     if (access.mode === 'interactive') handlers.push(access.handlers)
-    return { disconnect, inspect, theme }
+    return { disconnect, inspect, theme, viewport }
   })
   const openLink = vi.fn()
   let stored = [...comments]
@@ -119,7 +120,7 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
     openLink,
     boardViews: createBoardViews(createSnapshotStore<unknown>({})),
   }
-  return { data, handlers, connect, openLink, inspect, disconnect, theme }
+  return { data, handlers, connect, openLink, inspect, disconnect, theme, viewport }
 }
 
 /**

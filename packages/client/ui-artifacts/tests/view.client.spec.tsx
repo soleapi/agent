@@ -181,7 +181,7 @@ it('connects a frame whose document asks for its channel before React runs passi
     const effects = vi.fn()
     root.render(
       <ArtifactFrame artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }} files={new Map([['index.html', '<p>hi</p>']])}
-        hub={data.hub} inert={false} theme="light" t={t}
+        hub={data.hub} inert={false} theme="light" viewport="board" t={t}
         access={{ mode: 'interactive', onDiagnostics: effects, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn() }} />,
     )
     await asked

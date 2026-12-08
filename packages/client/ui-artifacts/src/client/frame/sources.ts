@@ -164,3 +164,27 @@ function scan(input: StandaloneDocumentInput, loaded: Loaded): Pass {
     needsLibraries: new Set([...used].filter(name => !loaded.libraries.has(name))),
   }
 }
+
+/**
+ * Errors browsers raise for a bare import specifier the import map does not map, as Chromium, Firefox, and WebKit word
+ * them; the first group is the specifier.
+ */
+const UNRESOLVED_SPECIFIER: readonly RegExp[] = [
+  /Failed to resolve module specifier ["']([^"']+)["']/u,
+  /The specifier [“"]([^”"]+)[”"] was a bare specifier/u,
+  /Module name, '([^']+)' does not resolve to a valid URL/u,
+]
+
+/**
+ * The specifier a browser's module resolution error names, so a page error that repeats an `unsupported` problem can
+ * be recognized.
+ * @param message - error message a page reported.
+ * @returns the unresolved specifier, or undefined for any other message.
+ */
+export function unresolvedSpecifier(message: string): string | undefined {
+  for (const pattern of UNRESOLVED_SPECIFIER) {
+    const specifier = pattern.exec(message)?.[1]
+    if (specifier !== undefined) return specifier
+  }
+  return undefined
+}

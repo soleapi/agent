@@ -157,7 +157,7 @@ function Miniature({ artifact, preview, slots, box, hub, theme, t }: MiniaturePr
     <div className={css.thumbFrame} data-loaded={state === 'loaded' || undefined} style={{
       width: board.width, height: board.height, transform: `translate(-50%, -50%) scale(${String(thumbnailScale(board))})`,
     }}>
-      <ArtifactFrame artifact={artifact} board={board} files={files} hub={hub} inert theme={theme} t={t} access={{
+      <ArtifactFrame artifact={artifact} board={board} files={files} hub={hub} inert theme={theme} viewport="board" t={t} access={{
         mode: 'read-only',
         onLoaded: () => { release.current?.loaded(); setState('loaded') },
         onStopped: () => { release.current?.all(); setState('stopped') },

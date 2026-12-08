@@ -7,7 +7,8 @@ import type { FrameAccess, FrameDiagnostic, FrameHub, FrameLink } from './frame/
 import { buildFrameDocument } from './frame/document.ts'
 import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
 import type { FrameTheme } from './frame/runtime.ts'
-import { prepareFrameSources, type FrameSources, type SourceProblem } from './frame/sources.ts'
+import { prepareFrameSources, unresolvedSpecifier, type FrameSources, type SourceProblem } from './frame/sources.ts'
+import type { FrameViewport } from './frame/viewport.ts'
 import type { NS } from './locales.ts'
 import type { PageSize } from './page-height.ts'
 import { ViewStatus } from './ViewStatus.tsx'
@@ -61,6 +62,12 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
   readonly inert: boolean
   /** Resolved application theme, which the frame follows without reloading. */
   readonly theme: FrameTheme
+  /**
+   * Size the page's viewport-relative lengths, `innerWidth`, `innerHeight`, and visual viewport report: `board` the
+   * board's set width and height however tall the frame grows, `frame` the frame's own size. A change reaches the page
+   * without reloading it.
+   */
+  readonly viewport: 'board' | 'frame'
 }
 
 /** Channel state of the frame built for one document. */
@@ -142,22 +149,29 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  *
  * The application theme reaches the page two ways: the frame element's `color-scheme`, which the page sees as
  * `prefers-color-scheme`, and `data-theme` on the page's root element, built into the document and updated over the
- * channel. A theme change updates both without reloading the page.
+ * channel. A theme change updates both without reloading the page. The board viewport follows the same path: built
+ * into the document and updated over the channel when the viewport choice or the board's size changes.
+ *
+ * The browser's resolution error for a bare import that preparing the files already reported as unsupported is
+ * dropped, so the problem is listed once.
  */
 function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedSources }) {
-  const { artifact, board, files, hub, access, inert, theme, t, sources } = props
+  const { artifact, board, files, hub, access, inert, theme, viewport, t, sources } = props
   const { mode } = access
   const [navigated, setNavigated] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
   // A document is built with the theme of its build; a change afterwards reaches it over the channel, not by a rebuild.
   const shownTheme = useRef(theme)
   shownTheme.current = theme
+  const pageViewport = (): FrameViewport | null => viewport === 'board' ? { width: board.width, height: board.height } : null
+  const shownViewport = useRef(pageViewport)
+  shownViewport.current = pageViewport
   const built = useMemo(() => {
     const nonce = randomUUID()
     const ready = 'failed' in sources ? { files, libraries: undefined } : sources
     const document = buildFrameDocument({
       kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, storage: hub.storage(artifact), nonce,
-      theme: shownTheme.current,
+      theme: shownTheme.current, viewport: shownViewport.current(),
     })
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }
   }, [artifact, board.kind, board.entry, files, hub, sources])
@@ -175,6 +189,12 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
   ], [built, sources, t])
   const sourceProblems = useRef(found)
   sourceProblems.current = found
+  // The browser's own error for an import already reported as unsupported repeats that problem.
+  const unsupported = useMemo(() => new Set('failed' in sources
+    ? []
+    : sources.problems.flatMap(problem => problem.kind === 'unsupported' ? [problem.specifier] : [])), [sources])
+  const reportedImports = useRef(unsupported)
+  reportedImports.current = unsupported
   const report = (problems: readonly FrameDiagnostic[]): void => {
     if (latest.current.mode === 'interactive') latest.current.onDiagnostics(board.id, [...sourceProblems.current, ...problems])
   }
@@ -200,6 +220,8 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
         mode,
         handlers: {
           onDiagnostic: (diagnostic) => {
+            const specifier = unresolvedSpecifier(diagnostic.message)
+            if (specifier !== undefined && reportedImports.current.has(specifier)) return
             current.problems = [...current.problems, diagnostic]
             report(current.problems)
           },
@@ -209,8 +231,9 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
         },
       }
       current.link = hub.connect(artifact, target, built.nonce, channel)
-      // The theme may have changed between the build and the connection.
+      // The theme and the viewport may have changed between the build and the connection.
       current.link.theme(shownTheme.current)
+      current.link.viewport(shownViewport.current())
       announce(current.link)
     }
     window.addEventListener('message', onMessage)
@@ -225,6 +248,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     }
   }, [artifact, board.id, built, hub, mode])
   useEffect(() => { connection.current.link?.theme(theme) }, [theme])
+  useEffect(() => { connection.current.link?.viewport(shownViewport.current()) }, [viewport, board.width, board.height])
   // The page can report problems before this effect runs; they stay after the document's own problems.
   useEffect(() => { report(connection.current.problems) }, [board.id, found])
 
