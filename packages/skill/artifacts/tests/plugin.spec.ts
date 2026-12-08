@@ -198,7 +198,7 @@ describe('artifacts plugin', () => {
     await follow.return?.()
   })
 
-  it('keeps board moves out of the version history and shows the model where boards are', async () => {
+  it('keeps board moves and resizes out of the version history and shows the model where boards are and their sizes', async () => {
     const boards = [{ id: 'phone', name: 'Phone', kind: 'html', entry: 'a.html', width: 390, height: 844 }, { id: 'desktop', name: 'Desktop', kind: 'html', entry: 'b.html' }]
     const { ctx, agent, adapter } = await harness([
       call('skill', { name: 'artifacts' }),
@@ -211,7 +211,7 @@ describe('artifacts plugin', () => {
     const lifetime = new AbortController()
     const follow = ctx.artifacts.follow(lifetime.signal)[Symbol.asyncIterator]()
     await follow.next()
-    expect(await ctx.artifacts.moveBoard(id, 'desktop', 600, 120)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    expect(await ctx.artifacts.arrangeBoards(id, [{ board: 'desktop', x: 600, y: 120 }])).toEqual([{ board: 'desktop', x: 600, y: 120 }])
     // A move reaches the library without changing the artifact's place in it.
     expect(((await follow.next()).value as { id: string; head: number }[])[0])
       .toMatchObject({ id, head: 1, updatedAt: created!.updatedAt, layoutRevision: 1 })
@@ -219,13 +219,23 @@ describe('artifacts plugin', () => {
     await follow.return?.()
     expect(await ctx.artifacts.versions(id)).toHaveLength(1)
     expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
-    expect((await ctx.artifacts.snapshot(id)).version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', 0, 0], ['desktop', 600, 120]])
-    await expect(ctx.artifacts.moveBoard(id, 'tablet', 0, 0)).rejects.toMatchObject({ code: 'artifacts/invalid' })
-    await expect(ctx.artifacts.moveBoard(id, 'phone', 0.5, 0)).rejects.toMatchObject({ code: 'artifacts/invalid' })
-    await expect(ctx.artifacts.moveBoard('art_zz_0000000a', 'phone', 0, 0)).rejects.toMatchObject({ code: 'artifacts/not-found' })
+    const snapshot = await ctx.artifacts.snapshot(id)
+    // The snapshot carries the version as stored and the layout separately.
+    expect(snapshot.version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', 0, 0], ['desktop', 470, 0]])
+    expect(snapshot.layout).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'tablet', x: 0, y: 0 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'phone', x: 0.5, y: 0 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'phone', width: 100 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards('art_zz_0000000a', [{ board: 'phone' }])).rejects.toMatchObject({ code: 'artifacts/not-found' })
     await expect(ctx.artifacts.layout('art_zz_0000000a')).rejects.toMatchObject({ code: 'artifacts/not-found' })
 
-    await ctx.artifacts.moveBoard(id, 'phone', -50, 10)
+    // One call moves the phone and resizes both boards for viewing.
+    expect(await ctx.artifacts.arrangeBoards(id, [
+      { board: 'phone', x: -50, y: 10, width: 430 },
+      { board: 'desktop', x: 600, y: 120, width: 1024, height: 768 },
+    ])).toEqual([{ board: 'desktop', x: 600, y: 120, width: 1024, height: 768 }, { board: 'phone', x: -50, y: 10, width: 430 }])
+    expect((await ctx.artifacts.store.get(id))?.layoutRevision).toBe(2)
     adapter.script.push(
       call('artifact_read', { id }),
       call('artifact_edit', { id, base_version: 1, edits: [{ path: 'a.html', old_text: 'a', new_text: 'A' }], boards: [...boards.slice(0, 1), { ...boards[1], x: 2000 }] }),
@@ -236,24 +246,37 @@ describe('artifacts plugin', () => {
     let texts = results(adapter.requests.at(-1))
     expect(texts.at(-3)).toContain([
       'Boards:',
-      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
-      '- desktop "Desktop": html, b.html, 1280x800 at (600, 120), placed there by the user',
+      '- phone "Phone": html, a.html, 430x844 at (-50, 10), placed there by the user, resized by the user from its own 390x844',
+      '- desktop "Desktop": html, b.html, 1024x768 at (600, 120), placed there by the user, resized by the user from its own 1280x800',
+      'The user resized boards to view them at other sizes; a width or height you give a board in artifact_edit replaces the user\'s.',
+      'Files:',
     ].join('\n'))
+    // The edit gives the phone's size, which drops the user's width, and places the desktop board, which drops the
+    // user's position but keeps the user's size.
     expect(texts.at(-1)).toContain([
       'Boards:',
       '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
-      '- desktop "Desktop": html, b.html, 1280x800 at (2000, 0)',
+      '- desktop "Desktop": html, b.html, 1024x768 at (2000, 0), resized by the user from its own 1280x800',
     ].join('\n'))
-    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'phone', x: -50, y: 10 }])
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'desktop', width: 1024, height: 768 }, { board: 'phone', x: -50, y: 10 }])
     expect((await ctx.artifacts.store.version(id, 2)).boards.map(board => board.x)).toEqual([0, 2000])
 
     const restored = await ctx.artifacts.restore(id, 1, 2)
     expect(restored.boards.map(board => [board.id, board.x])).toEqual([['phone', 0], ['desktop', 470]])
-    expect((await ctx.artifacts.snapshot(id)).version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', -50, 10], ['desktop', 470, 0]])
-    adapter.script.push(call('artifact_edit', { id, base_version: 3, boards: [{ ...boards[0], y: 5 }] }), call('artifact_read', { id }), done)
+    expect((await ctx.artifacts.snapshot(id)).layout).toHaveLength(2)
+    // An explicit height clears only the user's height of that board.
+    adapter.script.push(call('artifact_edit', { id, base_version: 3, boards: [boards[0], { ...boards[1], height: 900 }] }), call('artifact_read', { id }), done)
     await turn(agent)
     texts = results(adapter.requests.at(-1))
-    expect(texts.at(-1)).toContain('- phone "Phone": html, a.html, 390x844 at (0, 5)\nFiles:')
+    expect(texts.at(-1)).toContain([
+      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
+      '- desktop "Desktop": html, b.html, 1024x900 at (470, 0), resized by the user from its own 1280x900',
+      'The user resized boards',
+    ].join('\n'))
+    adapter.script.push(call('artifact_edit', { id, base_version: 4, boards: [{ ...boards[0], y: 5 }, { ...boards[1], width: 1280 }] }), call('artifact_read', { id }), done)
+    await turn(agent)
+    texts = results(adapter.requests.at(-1))
+    expect(texts.at(-1)).toContain('- phone "Phone": html, a.html, 390x844 at (0, 5)\n- desktop "Desktop": html, b.html, 1280x800 at (470, 0)\nFiles:')
     expect(await ctx.artifacts.layout(id)).toEqual([])
   })
 

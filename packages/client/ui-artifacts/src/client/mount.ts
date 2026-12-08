@@ -72,7 +72,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
       })
     },
     layout: id => unwrap(remote.layout(id)),
-    moveBoard: (id, board, x, y) => unwrap(remote.moveBoard(id, board, x, y)),
+    arrangeBoards: (id, entries) => unwrap(remote.arrangeBoards(id, [...entries])),
     publish: (id, baseVersion, change) => unwrap(remote.publish(id, baseVersion, change)),
     restore: (id, version, baseVersion) => unwrap(remote.restore(id, version, baseVersion)),
     ask: (id, prompt) => unwrap(remote.ask(id, prompt)),

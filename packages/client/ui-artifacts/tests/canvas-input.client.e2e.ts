@@ -1,8 +1,8 @@
 /**
- * The artifact view's canvas in a real browser, compiled from source: a pinch or Ctrl + wheel over a board's sandboxed
- * page zooms the canvas without zooming the application, a trackpad scroll over it pans the canvas, canvas keys
- * pressed inside the page reach the canvas but typing in the page's input or the comment draft does not, and Space +
- * drag and middle-button drags pan.
+ * The artifact view's canvas in a real browser, compiled from source: a board's page ignores the pointer in the Move
+ * tool until a double-click or Enter enters it, a pinch or Ctrl + wheel over a board zooms the canvas without zooming
+ * the application, a trackpad scroll over it pans the canvas, canvas keys pressed inside the page reach the canvas but
+ * typing in the page's input or the comment draft does not, and Space + drag and middle-button drags pan.
  */
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,8 +24,9 @@ async function compileFixture(): Promise<{ script: string; css: string }> {
   const source = (relative: string): string => JSON.stringify(join(PACKAGE, 'src/client', relative).replaceAll('\\', '/'))
   const entry = join(PACKAGE, 'canvas-input-fixture.tsx').replaceAll('\\', '/')
   const page = `<!doctype html><html><body style="margin:0;font:16px sans-serif">
-    <main style="height:400px;padding:24px">Board page <input id="field" aria-label="Field"></main>
+    <main style="height:400px;padding:24px">Board page <input id="field" aria-label="Field"> <button id="press" type="button">Press</button></main>
     <script>addEventListener('wheel', (event) => { setTimeout(() => { document.body.dataset.wheel = String(event.defaultPrevented) }) }, { passive: false })</script>
+    <script>document.getElementById('press').addEventListener('click', () => { document.body.dataset.pressed = String(Number(document.body.dataset.pressed ?? 0) + 1) })</script>
   </body></html>`
   const code = `
     import { createRoot } from 'react-dom/client'
@@ -41,11 +42,12 @@ async function compileFixture(): Promise<{ script: string; css: string }> {
       artifact: { id, title: 'Canvas', boards: 1, kinds: ['html'], head: 1, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 },
       version: { artifact: id, version: 1, title: 'Canvas', boards, files: [], author: { kind: 'user' }, createdAt: 1 },
       files: [{ path: 'index.html', text: ${JSON.stringify(page)} }],
+      layout: [],
     }
     const data = {
       snapshot: async () => snapshot, versions: async () => [{ version: 1, author: { kind: 'user' }, createdAt: 1 }], storage: async () => ({}),
       comments: async () => [], addComment: async () => { throw new Error('unused') }, resolveComments: async () => [], reportProblems: () => {},
-      layout: async () => [], moveBoard: async () => [], publish: async () => { throw new Error('unused') }, restore: async () => { throw new Error('unused') },
+      layout: async () => [], arrangeBoards: async (_id, entries) => entries.filter(entry => Object.keys(entry).length > 1), publish: async () => { throw new Error('unused') }, restore: async () => { throw new Error('unused') },
       ask: async () => '', download: () => {}, hub: new FrameHub({ writeStorage: async () => {} }), openLink: () => {},
       boardViews: createBoardViews(createSnapshotStore({})),
     }
@@ -115,17 +117,87 @@ async function boardCentre(page: Page): Promise<{ x: number; y: number }> {
 const pressed = async (page: Page, name: string): Promise<string | null> =>
   await page.getByRole('button', { name, exact: true }).getAttribute('aria-pressed')
 
+/** Whether the user is interacting with the board's page. */
+const inside = async (page: Page): Promise<boolean> => await page.locator('[data-board="main"]').getAttribute('data-interacting') === 'true'
+
+/** Double-click the board to interact with its page. */
+async function enter(page: Page): Promise<void> {
+  const centre = await boardCentre(page)
+  await page.mouse.dblclick(centre.x, centre.y)
+  await expect.poll(async () => await inside(page)).toBe(true)
+}
+
+it('keeps a board\'s page from the pointer in the Move tool until a double-click or Enter enters it', async () => {
+  const { page, board } = await open()
+  const box = (await board.locator('#press').boundingBox())!
+  const button = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  const presses = async (): Promise<string | undefined> => await board.evaluate(() => document.body.dataset.pressed)
+  // In the Move tool a click selects the board and never reaches the page's button.
+  await page.mouse.click(button.x, button.y)
+  await expect.poll(async () => await page.locator('[data-board="main"]').getAttribute('data-selected')).toBe('true')
+  expect(await presses()).toBeUndefined()
+  await page.mouse.dblclick(button.x, button.y)
+  await expect.poll(async () => await inside(page)).toBe(true)
+  expect(await page.getByText('Interacting · Esc to exit').isVisible()).toBe(true)
+  expect(await presses()).toBeUndefined()
+  await page.mouse.click(button.x, button.y)
+  await expect.poll(presses).toBe('1')
+  // Escape inside the page leaves it; the next click selects again.
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => await inside(page)).toBe(false)
+  await page.mouse.click(button.x, button.y)
+  expect(await presses()).toBe('1')
+  // Enter on the selected board enters it; a click on the background leaves it.
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => await inside(page)).toBe(true)
+  await page.mouse.click(button.x, button.y)
+  await expect.poll(presses).toBe('2')
+  await page.mouse.click(60, 300)
+  await expect.poll(async () => await inside(page)).toBe(false)
+  await page.close()
+}, 60_000)
+
+it('moves a board by dragging its page and resizes it by a handle', async () => {
+  const { page } = await open()
+  const section = page.locator('[data-board="main"]')
+  const centre = await boardCentre(page)
+  await page.mouse.move(centre.x, centre.y)
+  await page.mouse.down()
+  await page.mouse.move(centre.x + 50, centre.y, { steps: 5 })
+  await page.mouse.move(centre.x + 100, centre.y, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(async () => await section.evaluate(element => (element as HTMLElement).style.left)).toBe('100px')
+  const handle = (await section.locator('[data-handle="e"]').boundingBox())!
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 + 50, handle.y + handle.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(async () => await section.evaluate(element => (element as HTMLElement).style.width)).toBe('650px')
+  // A double-click on the handle returns the board to its own width.
+  await page.mouse.dblclick(handle.x + handle.width / 2 + 50, handle.y + handle.height / 2)
+  await expect.poll(async () => await section.evaluate(element => (element as HTMLElement).style.width)).toBe('600px')
+  await page.close()
+}, 60_000)
+
 it('zooms the canvas, not the application, for Ctrl + wheel over a board, and pans it for a two-finger scroll', async () => {
   const { page, board } = await open()
   const before = await view(page)
   expect(before.label).toBe('Zoom, 100%')
   const centre = await boardCentre(page)
   await page.mouse.move(centre.x, centre.y)
+  // In the Move tool the canvas takes the wheel over the board itself.
   await page.keyboard.down('Control')
   await page.mouse.wheel(0, -100)
   await page.keyboard.up('Control')
   await expect.poll(async () => (await view(page)).zoom).toBeCloseTo(2 ** 0.24, 3)
-  // The page's frame cancelled the wheel, so the browser zooms neither the application nor the page.
+  expect(await board.evaluate(() => document.body.dataset.wheel)).toBeUndefined()
+  // Inside the board, its page's frame cancels the wheel, so the browser zooms neither the application nor the page.
+  await enter(page)
+  await page.mouse.move(centre.x, centre.y)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -100)
+  await page.keyboard.up('Control')
+  await expect.poll(async () => (await view(page)).zoom).toBeCloseTo(2 ** 0.48, 3)
   await expect.poll(async () => await board.evaluate(() => document.body.dataset.wheel)).toBe('true')
   const scale = await page.evaluate(() => [window.visualViewport!.scale, window.devicePixelRatio, document.documentElement.clientWidth])
   expect(scale).toEqual([1, 1, 1400])
@@ -135,19 +207,23 @@ it('zooms the canvas, not the application, for Ctrl + wheel over a board, and pa
 
   // A trackpad's two-finger scroll is a wheel without modifiers; the page cannot scroll, so the canvas pans.
   await page.mouse.wheel(30, 60)
-  await expect.poll(async () => { const now = await view(page); return [now.x - zoomed.x, now.y - zoomed.y, now.zoom] })
+  await expect.poll(async () => {
+    const now = await view(page)
+    return [Math.round(now.x - zoomed.x), Math.round(now.y - zoomed.y), now.zoom]
+  })
     .toEqual([-30, -60, zoomed.zoom])
   // The same over the background.
   await page.mouse.move(60, 300)
   await page.mouse.wheel(0, 40)
-  await expect.poll(async () => (await view(page)).y - zoomed.y).toBe(-100)
+  await expect.poll(async () => Math.round((await view(page)).y - zoomed.y)).toBe(-100)
   await page.close()
 }, 60_000)
 
 it('takes canvas keys from inside a board\'s page, but not while typing in its input or in the comment draft', async () => {
   const { page, board } = await open()
   const centre = await boardCentre(page)
-  // Focus the page's body, then press canvas keys there.
+  // Enter the board and focus the page's body, then press canvas keys there.
+  await enter(page)
   await page.mouse.click(centre.x, centre.y + 150)
   expect(await board.evaluate(() => document.activeElement === document.body)).toBe(true)
   await page.keyboard.press('Shift+Digit1')
@@ -161,7 +237,8 @@ it('takes canvas keys from inside a board\'s page, but not while typing in its i
   await page.keyboard.press('v')
   await expect.poll(async () => await pressed(page, 'Move')).toBe('true')
 
-  // Typing in the page's input stays the page's.
+  // Typing in the page's input stays the page's; picking a tool left the board, so the user enters it again.
+  await enter(page)
   await board.click('#field')
   await page.keyboard.type('hc-')
   expect(await board.inputValue('#field')).toBe('hc-')
@@ -212,7 +289,7 @@ it('pans with Space + drag over a board, and with middle-button drags over the b
   const afterBackground = await view(page)
   expect([afterBackground.x - now.x, afterBackground.y - now.y]).toEqual([0, 60])
 
-  // A middle-button drag over the board's page, which forwards it.
+  // A middle-button drag over the board.
   now = afterBackground
   const over = await boardCentre(page)
   await page.mouse.move(over.x, over.y)

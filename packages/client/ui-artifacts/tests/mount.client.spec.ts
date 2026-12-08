@@ -35,7 +35,7 @@ async function fixture() {
   const remote = {
     snapshot: ok({ files: [] }), versions: ok([]), storage: ok({ k: 'v' }), writeStorage: ok(1), pin: ok({}), delete: ok(undefined),
     comments: ok([]), addComment: ok({ id: 'c_1' }), resolveComments: ok([]), reportProblems: ok(undefined), publish: ok({ version: 2 }),
-    restore: ok({ version: 3 }), ask: ok('answer'), layout: ok([]), moveBoard: ok([{ board: 'b', x: 1, y: 2 }]),
+    restore: ok({ version: 3 }), ask: ok('answer'), layout: ok([]), arrangeBoards: ok([{ board: 'b', x: 1, y: 2 }]),
   }
   ctx.provide('remote.artifacts', remote)
   const unregister = vi.fn()
@@ -128,8 +128,8 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     await data.resolveComments('a', ['c_1'], true)
     expect(b.remote.resolveComments).toHaveBeenCalledWith('a', ['c_1'], true)
     await expect(data.layout('a')).resolves.toEqual([])
-    await expect(data.moveBoard('a', 'b', 1, 2)).resolves.toEqual([{ board: 'b', x: 1, y: 2 }])
-    expect(b.remote.moveBoard).toHaveBeenCalledWith('a', 'b', 1, 2)
+    await expect(data.arrangeBoards('a', [{ board: 'b', x: 1, y: 2 }])).resolves.toEqual([{ board: 'b', x: 1, y: 2 }])
+    expect(b.remote.arrangeBoards).toHaveBeenCalledWith('a', [{ board: 'b', x: 1, y: 2 }])
     await expect(data.publish('a', 1, { note: 'n' })).resolves.toEqual({ version: 2 })
     await expect(data.restore('a', 1, 2)).resolves.toEqual({ version: 3 })
     await expect(data.ask('a', 'hi')).resolves.toBe('answer')

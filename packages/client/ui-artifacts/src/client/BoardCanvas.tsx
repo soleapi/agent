@@ -1,10 +1,21 @@
-/** Pan-and-zoom canvas that lays out an artifact's boards at their recorded positions and displayed sizes. */
+/**
+ * Pan-and-zoom canvas that lays out an artifact's boards at their recorded positions and displayed sizes, and lets the
+ * user select, move, resize, and enter them the way Figma treats frames.
+ */
 import {
-  useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref,
+  useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode, type Ref,
 } from 'react'
-import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
+import type { ArtifactBoard, ArtifactBoardLayout } from '@deepseek-ai/dsh-artifacts/types'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { clampZoom, stepZoom, wheelAction, type CanvasCommand, type CanvasTool, type WheelInput } from './canvas-input.ts'
+import {
+  between, enclose, entryWith, HANDLES, lockedAxis, resizeBox, SNAP_SCREEN_PX, snapMove, touches,
+  type Box, type Gap, type Guide, type Handle, type Resized,
+} from './board-arrange.ts'
+import { CanvasMenu, type CanvasMenuTarget } from './CanvasMenu.tsx'
+import { boardPoint } from './Comments.tsx'
+import type { CanvasKeys } from './CanvasToolbar.tsx'
+import { clampZoom, stepZoom, wheelAction, type BoardShortcut, type CanvasCommand, type CanvasTool, type WheelInput } from './canvas-input.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
 
@@ -12,13 +23,15 @@ import css from './ArtifactView.module.css'
 const FIT_MARGIN = 32
 /** Height of a board's name label above it, in screen pixels. */
 const LABEL = 24
-/** Screen distance a label must travel before a press becomes a move. */
+/** Screen distance a press must travel before it becomes a move or a marquee. */
 const DRAG_THRESHOLD = 4
+/** Wait after the last arrow key before the nudged positions are saved, so a held or repeated key saves once. */
+export const NUDGE_SAVE_DELAY_MS = 500
 /** Duration of an animated view change, in milliseconds. */
 export const VIEW_ANIMATION_MS = 200
 
 /** Rectangle in canvas or screen pixels. */
-export interface Rect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+export type Rect = Box
 
 /** Canvas position: screen offset of the canvas origin and its scale. */
 export interface CanvasView { readonly x: number; readonly y: number; readonly zoom: number }
@@ -48,11 +61,7 @@ export function fitView(bounds: Rect, viewport: Size): CanvasView {
  * @returns their bounding box.
  */
 export function boardBounds(boards: readonly ArtifactBoard[]): Rect {
-  const left = Math.min(...boards.map(board => board.x))
-  const top = Math.min(...boards.map(board => board.y))
-  const right = Math.max(...boards.map(board => board.x + board.width))
-  const bottom = Math.max(...boards.map(board => board.y + board.height))
-  return { x: left, y: top, width: right - left, height: bottom - top }
+  return enclose(boards)
 }
 
 /**
@@ -93,21 +102,44 @@ export function easeView(from: CanvasView, to: CanvasView, progress: number): Ca
   return { x: mix(from.x, to.x), y: mix(from.y, to.y), zoom: mix(from.zoom, to.zoom) }
 }
 
-/** A board drag in progress: the pointer, where it started on screen, and the offset so far in canvas pixels. */
-interface BoardMove {
-  readonly board: string
-  readonly pointer: number
-  readonly startX: number
-  readonly startY: number
-  readonly dx: number
-  readonly dy: number
-}
+/** A pointer drag in progress on the canvas. */
+type Gesture =
+  /** Panning; `x` and `y` are the pointer's last client position. */
+  | { readonly kind: 'pan'; readonly pointer: number; readonly x: number; readonly y: number }
+  /**
+   * A press on a board that becomes a move once it travels past the threshold. Released in place, `toggle` drops the
+   * board from the selection, as a Shift+click on a selected board does, and `solo` selects only it.
+   */
+  | { readonly kind: 'press'; readonly pointer: number; readonly board: string; readonly startX: number; readonly startY: number; readonly toggle: boolean; readonly solo: boolean }
+  /** Moving the selected boards by an offset in canvas pixels, after snapping. */
+  | {
+    readonly kind: 'move'
+    readonly pointer: number
+    readonly ids: readonly string[]
+    readonly startX: number
+    readonly startY: number
+    readonly origin: Box
+    readonly dx: number
+    readonly dy: number
+    readonly guides: readonly Guide[]
+    readonly gaps: readonly Gap[]
+  }
+  /** Drawing a marquee between two canvas points; `base` stays selected, as with Shift. */
+  | { readonly kind: 'marquee'; readonly pointer: number; readonly from: Point; readonly to: Point; readonly base: readonly string[]; readonly started: boolean; readonly startX: number; readonly startY: number }
+  /** Resizing one board by a handle. */
+  | { readonly kind: 'resize'; readonly pointer: number; readonly board: string; readonly handle: Handle; readonly startX: number; readonly startY: number; readonly start: Box; readonly box: Resized }
+
+/** A point in canvas pixels. */
+interface Point { readonly x: number; readonly y: number }
+
+/** Arrow-key moves waiting to be saved. */
+interface Nudge { readonly ids: readonly string[]; readonly dx: number; readonly dy: number }
 
 /** The owner's handle on the canvas, for keys and input that reach the owner instead of the canvas element. */
 export interface BoardCanvasHandle {
   /**
    * Change the view; every command animates unless the user prefers reduced motion.
-   * @param command - fit every board, fit the selected board (every board when none is selected), step the zoom in or
+   * @param command - fit every board, fit the selected boards (every board when none is selected), step the zoom in or
    *   out about the viewport centre, or show 50%, 100%, or 200% about it.
    */
   readonly run: (command: CanvasCommand) => void
@@ -124,25 +156,49 @@ export interface BoardCanvasHandle {
    */
   readonly pan: (phase: 'start' | 'move' | 'end', screenX: number, screenY: number) => void
   /**
-   * Clear the board selection.
-   * @returns whether a board was selected.
+   * Step back one level as Escape does: leave the board the user interacts with, or else clear the selection.
+   * @returns whether either happened.
    */
-  readonly clearSelection: () => boolean
+  readonly escape: () => boolean
+  /**
+   * Leave the board the user interacts with, as picking a tool does.
+   * @returns whether the user was interacting with a board.
+   */
+  readonly leave: () => boolean
+  /**
+   * Apply a board key pressed in this window.
+   * @param shortcut - select every board, nudge the selection, or interact with the one selected board.
+   * @returns whether it did something; nothing happens while the user interacts with a board.
+   */
+  readonly key: (shortcut: BoardShortcut) => boolean
 }
 
 /** Inputs of the canvas. */
 export interface BoardCanvasProps extends PropsLocale<typeof NS> {
+  /** Boards at their effective positions and sizes. */
   readonly boards: readonly ArtifactBoard[]
+  /** Changes when the canvas should fit every board again, such as when the version adds, removes, or resizes boards. */
+  readonly fitKey: string
   /** Displayed height of each board that grew with its page; other boards show at their own height. */
   readonly heights: ReadonlyMap<string, number>
-  /** Render one board's content at its full size; `inert` is true while its page must not take the pointer. */
-  readonly renderBoard: (board: ArtifactBoard, inert: boolean) => ReactNode
-  /** Save a board's new position after the user dragged its label; absent when boards cannot move. */
-  readonly onMove?: ((board: ArtifactBoard, x: number, y: number) => void) | undefined
+  /** Render one board's content at its full size; `interactive` is true while its page takes the pointer. */
+  readonly renderBoard: (board: ArtifactBoard, interactive: boolean) => ReactNode
+  /** The user's layout, which the board menu's resets and the saved entries start from. */
+  readonly layout: readonly ArtifactBoardLayout[]
+  /** Save the whole new layout entries of the boards a gesture moved, resized, or reset; absent when boards cannot change. */
+  readonly onArrange?: ((entries: readonly ArtifactBoardLayout[]) => void) | undefined
+  /** A point the user picked for a comment, in the board's CSS pixels. */
+  readonly onComment: (board: ArtifactBoard, x: number, y: number) => void
+  /** Show one board filling the panel. */
+  readonly onFill: (board: ArtifactBoard) => void
+  /** Open the keyboard shortcut sheet. */
+  readonly onShortcuts: () => void
   /** Active tool; Hand pans with every drag. */
   readonly tool: CanvasTool
   /** Whether Space is held, which pans with every drag like the Hand tool. */
   readonly space: boolean
+  /** Keycaps the context menus show. */
+  readonly keys: CanvasKeys
   /** Controls floating over the canvas, given the zoom and the command runner. */
   readonly toolbar?: ((zoom: number, run: (command: CanvasCommand) => void) => ReactNode) | undefined
   /** Receives the handle while the canvas is mounted. */
@@ -150,28 +206,53 @@ export interface BoardCanvasProps extends PropsLocale<typeof NS> {
 }
 
 /**
- * Lay out the boards, fit their width on first display with their top near the top, and move the view the way Figma
- * does: a trackpad scroll or the wheel pans, a pinch or Ctrl/⌘ + wheel zooms about the pointer (see
- * {@link wheelAction}), and dragging the background, a middle-button drag, a drag while Space is held, or any drag
- * with the Hand tool pans. Clicking a board's name selects it, double-clicking fits it, and, when boards can move,
- * dragging it moves the board. Commands from the toolbar and the owner animate over {@link VIEW_ANIMATION_MS}, unless
- * the user prefers reduced motion; wheel, pinch, and drags apply at once. Frames ignore the pointer while the canvas
- * pans, a board moves, Space is held, or the Hand tool is active, so the drag reaches the canvas over them. The view
- * refits when boards are added, removed, or resized, but not when a board grows with its page. When the viewport
- * resizes, the view refits if the user has not zoomed or panned since the last fit, and otherwise keeps the canvas
- * point at the viewport's centre.
- * @param props - boards, their displayed heights, the board renderer, the tool, Space, the toolbar, the handle, and copy.
+ * Lay out the boards, fit their width on first display with their top near the top, and work like Figma's canvas.
+ *
+ * - View: a trackpad scroll or the wheel pans, a pinch or Ctrl/⌘ + wheel zooms about the pointer (see
+ *   {@link wheelAction}), and a middle-button drag, a drag while Space is held, or any drag with the Hand tool pans.
+ *   Commands from the toolbar, the menus, and the owner animate over {@link VIEW_ANIMATION_MS}, unless the user prefers
+ *   reduced motion; wheel, pinch, and drags apply at once. The view refits when `fitKey` changes; when the viewport
+ *   resizes, it refits if the user has not zoomed or panned since the last fit, and otherwise keeps the canvas point at
+ *   the viewport's centre.
+ * - Selection, with the Move tool: boards are inert, and a layer over each takes the pointer. Hovering outlines a board,
+ *   a click selects it, Shift+click adds or removes it, and a drag on the background draws a marquee that selects every
+ *   board it touches. A click on the background, Escape, and Ctrl/⌘+A clear or fill the selection.
+ * - Moving: dragging a selected board or its name moves every selected board; Shift keeps the move on one axis. The
+ *   selection snaps its edges and centre to other boards' within {@link SNAP_SCREEN_PX} screen pixels, with guide lines
+ *   and the distance to the nearest board on each side; holding Ctrl/⌘ moves without snapping. Arrow keys nudge by 1
+ *   pixel, 10 with Shift. A drag saves once when released; nudges save once {@link NUDGE_SAVE_DELAY_MS} after the
+ *   last key.
+ * - Resizing: one selected board shows edge and corner handles; dragging one changes the board's width or height with
+ *   its size shown below it, Shift keeps the aspect ratio, and a double-click resets the board to its own size.
+ * - Interacting: a double-click on a board, or Enter with one board selected, passes the pointer to its page with an
+ *   outline and a chip until Escape, a click elsewhere, or picking a tool.
+ * - Comment tool: a click on a board picks a comment point.
+ * - Context menu: on a board, zoom to it, show it filling the panel, comment there, or reset its position or size; on
+ *   the background, zoom to fit, zoom to 100%, or open the shortcut sheet.
+ * @param props - boards and their layout, displayed heights, the board renderer, callbacks, the tool, Space, keycaps,
+ *   the toolbar, the handle, and copy.
  * @returns the canvas.
  */
-export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space, toolbar, ref, t }: BoardCanvasProps) {
+export function BoardCanvas(props: BoardCanvasProps) {
+  const { boards, fitKey, heights, renderBoard, layout, onArrange, onComment, onFill, onShortcuts, tool, space, keys, toolbar, ref } = props
+  const { t } = props
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   // The layout effect fits the boards once the viewport mounts, before the first paint.
   const [view, setView] = useState<CanvasView>({ x: 0, y: 0, zoom: 1 })
-  const [panning, setPanning] = useState(false)
-  const [selected, setSelected] = useState<string | undefined>(undefined)
-  const drag = useRef<{ pointer: number; x: number; y: number } | null>(null)
+  const [selected, setSelected] = useState<readonly string[]>([])
+  const [interacting, setInteracting] = useState<string | undefined>(undefined)
+  const [gesture, setGestureState] = useState<Gesture | null>(null)
+  const gestureRef = useRef<Gesture | null>(null)
+  const setGesture = (next: Gesture | null): void => {
+    gestureRef.current = next
+    setGestureState(next)
+  }
+  const [nudge, setNudge] = useState<Nudge | null>(null)
+  const nudgeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [menu, setMenu] = useState<CanvasMenuTarget | undefined>(undefined)
   const framePan = useRef<{ x: number; y: number } | null>(null)
-  const [moving, setMoving] = useState<BoardMove | null>(null)
+  // The board part the last primary press hit outside the Hand tool, for the double-click that may follow.
+  const pressed = useRef<{ readonly board: ArtifactBoard; readonly part: 'label' | 'body' | Handle } | undefined>(undefined)
   const size = useRef<Size>({ width: 0, height: 0 })
   // The view the canvas shows or is animating to, read by commands that follow one another quickly.
   const target = useRef(view)
@@ -180,8 +261,12 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
   // Whether the view is the last fit of every board, untouched since; a resize then refits.
   const fitted = useRef(false)
   const animation = useRef<number | undefined>(undefined)
-  const latest = useRef({ boards, selected })
-  latest.current = { boards, selected }
+  const latest = useRef({ boards, heights, selected, layout, onArrange, nudge, interacting })
+  latest.current = { boards, heights, selected, layout, onArrange, nudge, interacting }
+
+  const boxOf = (board: ArtifactBoard): Box =>
+    ({ x: board.x, y: board.y, width: board.width, height: latest.current.heights.get(board.id) ?? board.height })
+  const boxesOf = (ids: readonly string[]): Box[] => latest.current.boards.filter(board => ids.includes(board.id)).map(boxOf)
 
   const stop = (): void => {
     if (animation.current !== undefined) cancelAnimationFrame(animation.current)
@@ -215,6 +300,7 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
     animation.current = requestAnimationFrame(step)
   }
   const fitAll = (): CanvasView => fitView(boardBounds(latest.current.boards), size.current)
+  const fitBoxes = (boxes: readonly Box[]): void => { glide(fitView(enclose(boxes), size.current), false) }
   const run = (command: CanvasCommand): void => {
     const center = { x: size.current.width / 2, y: size.current.height / 2 }
     const current = target.current
@@ -222,9 +308,9 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
     switch (command) {
       case 'fit': glide(fitAll(), true); return
       case 'selection': {
-        const board = latest.current.boards.find(entry => entry.id === latest.current.selected)
-        if (board === undefined) glide(fitAll(), true)
-        else glide(fitView(boardBounds([board]), size.current), false)
+        const boxes = boxesOf(latest.current.selected)
+        if (boxes.length === 0) glide(fitAll(), true)
+        else fitBoxes(boxes)
         return
       }
       case 'in': glide(to(stepZoom(current.zoom, 1)), false); return
@@ -241,6 +327,27 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
     const rect = viewport.getBoundingClientRect()
     move(current => zoomAt(current, action.factor, { x: input.clientX - rect.left, y: input.clientY - rect.top }))
   }
+  /** Save positions of boards moved by an offset, from their layout entries. */
+  const saveMove = (ids: readonly string[], dx: number, dy: number): void => {
+    const { boards: all, layout: entries, onArrange: save } = latest.current
+    if (save === undefined || (dx === 0 && dy === 0)) return
+    const moved = all.filter(board => ids.includes(board.id))
+    save(moved.map(board => entryWith(entries, board.id, { x: Math.round(board.x + dx), y: Math.round(board.y + dy) })))
+  }
+  const flushNudge = (): void => {
+    clearTimeout(nudgeTimer.current)
+    nudgeTimer.current = undefined
+    const pending = latest.current.nudge
+    if (pending === null) return
+    latest.current.nudge = null
+    setNudge(null)
+    saveMove(pending.ids, pending.dx, pending.dy)
+  }
+  const leave = (): boolean => {
+    const was = latest.current.interacting !== undefined
+    setInteracting(undefined)
+    return was
+  }
   useImperativeHandle(ref, () => ({
     run,
     wheel,
@@ -250,21 +357,58 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
       if (phase !== 'move' || last === null) return
       move(current => ({ ...current, x: current.x + screenX - last.x, y: current.y + screenY - last.y }))
     },
-    clearSelection: () => {
-      const had = latest.current.selected !== undefined
-      setSelected(undefined)
+    escape: () => {
+      if (leave()) return true
+      const had = latest.current.selected.length > 0
+      setSelected([])
       return had
+    },
+    leave,
+    key: (shortcut) => {
+      const { boards: all, selected: chosen, interacting: inside, onArrange: save, nudge: pending } = latest.current
+      if (inside !== undefined) return false
+      switch (shortcut.kind) {
+        case 'select-all':
+          setSelected(all.map(board => board.id))
+          return true
+        case 'enter': {
+          const [only, ...others] = chosen
+          if (only === undefined || others.length > 0) return false
+          setInteracting(only)
+          return true
+        }
+        case 'nudge': {
+          if (save === undefined || chosen.length === 0) return false
+          const same = pending !== null && pending.ids.join() === chosen.join()
+          const next = { ids: chosen, dx: (same ? pending.dx : 0) + shortcut.dx, dy: (same ? pending.dy : 0) + shortcut.dy }
+          if (!same) flushNudge()
+          latest.current.nudge = next
+          setNudge(next)
+          clearTimeout(nudgeTimer.current)
+          nudgeTimer.current = setTimeout(flushNudge, NUDGE_SAVE_DELAY_MS)
+          return true
+        }
+      }
     },
   }))
 
-  const layout = boards.map(board => `${board.id}:${String(board.width)}x${String(board.height)}`).join(';')
-  // Refit when the viewport mounts or boards are added, removed, or resized; a moved board keeps the view the user had.
+  // Refit when the viewport mounts or the owner asks; a moved or resized board keeps the view the user had.
   useLayoutEffect(() => {
     if (viewport === null) return
     size.current = { width: viewport.clientWidth, height: viewport.clientHeight }
     jump(fitAll(), true)
-  }, [layout, viewport])
-  useEffect(() => stop, [])
+  }, [fitKey, viewport])
+  // Unmounting saves the nudges still waiting.
+  useEffect(() => () => { stop(); flushNudge() }, [])
+  // A board that leaves the version leaves the selection.
+  const ids = boards.map(board => board.id).join('\n')
+  useEffect(() => {
+    const present = (id: string): boolean => boards.some(board => board.id === id)
+    setSelected(current => current.every(present) ? current : current.filter(present))
+    setInteracting(current => current !== undefined && boards.some(board => board.id === current) ? current : undefined)
+  }, [ids])
+  // Picking another tool leaves the board the user interacts with.
+  useEffect(() => { setInteracting(undefined) }, [tool])
 
   useEffect(() => {
     if (viewport === null) return
@@ -290,28 +434,177 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
   }, [viewport])
 
   const grabbing = tool === 'hand' || space
-  const dragProps = (board: ArtifactBoard): HTMLAttributes<HTMLButtonElement> & { 'data-movable'?: true } => onMove === undefined ? {} : {
-    'data-movable': true,
-    onPointerDown: (event) => {
-      // The canvas pans for other buttons, the Hand tool, and Space.
-      if (event.button !== 0 || grabbing) return
-      event.stopPropagation()
-      event.currentTarget.setPointerCapture(event.pointerId)
-      setMoving({ board: board.id, pointer: event.pointerId, startX: event.clientX, startY: event.clientY, dx: 0, dy: 0 })
-    },
-    onPointerMove: (event) => {
-      if (moving?.pointer !== event.pointerId) return
-      setMoving({ ...moving, dx: (event.clientX - moving.startX) / view.zoom, dy: (event.clientY - moving.startY) / view.zoom })
-    },
-    onPointerUp: (event) => {
-      if (moving?.pointer !== event.pointerId) return
-      setMoving(null)
-      if (Math.hypot(moving.dx, moving.dy) * view.zoom < DRAG_THRESHOLD) return
-      onMove(board, Math.round(board.x + moving.dx), Math.round(board.y + moving.dy))
-    },
-    onPointerCancel: () => { setMoving(null) },
+  /** Canvas point under a pointer event on the viewport. */
+  const canvasPoint = (event: ReactMouseEvent<HTMLDivElement>): Point => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    const current = shown.current
+    return { x: (event.clientX - rect.left - current.x) / current.zoom, y: (event.clientY - rect.top - current.y) / current.zoom }
   }
-  const endPan = (): void => { drag.current = null; setPanning(false) }
+  /** Element an event on the canvas hit; React reports a text node's parent element as the target. */
+  const elementOf = (event: ReactMouseEvent<HTMLDivElement>): Element => event.target as Element
+  const boardAt = (element: Element): ArtifactBoard | undefined => {
+    const id = element.closest<HTMLElement>('[data-board]')?.dataset.board
+    return boards.find(board => board.id === id)
+  }
+  const startPan = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setGesture({ kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY })
+  }
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // The middle button pans anywhere; its press is cancelled so the browser does not autoscroll.
+    if (event.button === 1) { event.preventDefault(); flushNudge(); startPan(event); return }
+    if (event.button !== 0) return
+    flushNudge()
+    const element = elementOf(event)
+    const board = boardAt(element)
+    if (board?.id !== interacting) leave()
+    if (element.closest('button') === null) event.currentTarget.focus({ preventScroll: true })
+    pressed.current = undefined
+    if (grabbing) { startPan(event); return }
+    const handle = element.closest<HTMLElement>('[data-handle]')?.dataset.handle as Handle | undefined
+    if (board !== undefined) pressed.current = { board, part: handle ?? (element.closest('[data-label]') === null ? 'body' : 'label') }
+    if (board !== undefined && handle !== undefined) {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      const start = boxOf(board)
+      setGesture({ kind: 'resize', pointer: event.pointerId, board: board.id, handle, startX: event.clientX, startY: event.clientY, start, box: { ...start, widthChanged: false, heightChanged: false } })
+      return
+    }
+    if (board === undefined) {
+      if (tool === 'comment') { startPan(event); return }
+      const base = event.shiftKey ? selected : []
+      if (!event.shiftKey) setSelected([])
+      const from = canvasPoint(event)
+      event.currentTarget.setPointerCapture(event.pointerId)
+      setGesture({ kind: 'marquee', pointer: event.pointerId, from, to: from, base, started: false, startX: event.clientX, startY: event.clientY })
+      return
+    }
+    // The Comment tool picks points with a click on a board's layer.
+    if (tool === 'comment' && element.closest('[data-hit]') !== null) return
+    const already = selected.includes(board.id)
+    if (!already) setSelected(event.shiftKey ? [...selected, board.id] : [board.id])
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setGesture({
+      kind: 'press', pointer: event.pointerId, board: board.id, startX: event.clientX, startY: event.clientY,
+      toggle: already && event.shiftKey, solo: already && !event.shiftKey,
+    })
+  }
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const current = gestureRef.current
+    if (current?.pointer !== event.pointerId) return
+    const zoom = shown.current.zoom
+    switch (current.kind) {
+      case 'pan': {
+        const dx = event.clientX - current.x
+        const dy = event.clientY - current.y
+        setGesture({ ...current, x: event.clientX, y: event.clientY })
+        move(view => ({ ...view, x: view.x + dx, y: view.y + dy }))
+        return
+      }
+      case 'press':
+      case 'move': {
+        if (current.kind === 'press' && (Math.hypot(event.clientX - current.startX, event.clientY - current.startY) < DRAG_THRESHOLD || onArrange === undefined)) return
+        const moving = current.kind === 'move' ? current.ids : latest.current.selected
+        const origin = current.kind === 'move' ? current.origin : enclose(boxesOf(moving))
+        const others = boards.filter(board => !moving.includes(board.id)).map(boxOf)
+        const rawX = (event.clientX - current.startX) / zoom
+        const rawY = (event.clientY - current.startY) / zoom
+        const locked = event.shiftKey ? lockedAxis(rawX, rawY) : undefined
+        const snapped = snapMove(origin, locked === 'x' ? 0 : rawX, locked === 'y' ? 0 : rawY, others,
+          event.ctrlKey || event.metaKey ? 0 : SNAP_SCREEN_PX / zoom, locked)
+        setGesture({
+          kind: 'move', pointer: current.pointer, ids: moving, startX: current.startX, startY: current.startY, origin,
+          dx: snapped.dx, dy: snapped.dy, guides: snapped.guides, gaps: snapped.gaps,
+        })
+        return
+      }
+      case 'marquee': {
+        const started = current.started || Math.hypot(event.clientX - current.startX, event.clientY - current.startY) >= DRAG_THRESHOLD
+        if (!started) return
+        const to = canvasPoint(event)
+        const area = between(current.from, to)
+        const touched = boards.filter(board => touches(area, boxOf(board))).map(board => board.id)
+        setSelected([...current.base, ...touched.filter(id => !current.base.includes(id))])
+        setGesture({ ...current, to, started })
+        return
+      }
+      case 'resize': {
+        const dx = (event.clientX - current.startX) / zoom
+        const box = resizeBox(current.start, current.handle, dx, (event.clientY - current.startY) / zoom, event.shiftKey)
+        setGesture({ ...current, box })
+        return
+      }
+    }
+  }
+
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const current = gestureRef.current
+    if (current?.pointer !== event.pointerId) return
+    setGesture(null)
+    switch (current.kind) {
+      case 'press':
+        if (current.toggle) setSelected(selected.filter(id => id !== current.board))
+        else if (current.solo) setSelected([current.board])
+        return
+      case 'move':
+        saveMove(current.ids, current.dx, current.dy)
+        return
+      case 'resize': {
+        const { start, box, board } = current
+        if (onArrange === undefined || (box.width === start.width && box.height === start.height)) return
+        const moved = box.x !== start.x || box.y !== start.y
+        onArrange([entryWith(layout, board, {
+          ...box.widthChanged ? { width: box.width } : {},
+          ...box.heightChanged ? { height: box.height } : {},
+          ...moved ? { x: Math.round(box.x), y: Math.round(box.y) } : {},
+        })])
+        return
+      }
+      case 'pan':
+      case 'marquee':
+        return
+    }
+  }
+
+  /**
+   * A double-click fits a board by its name, enters a board in the Move tool, and resets a board's size by a handle.
+   * Pointer capture sends the double-click to the canvas, so the press before it says what it hit.
+   */
+  const onDoubleClick = (): void => {
+    const target = pressed.current
+    if (target === undefined) return
+    const { board, part } = target
+    switch (part) {
+      case 'label': fitBoxes([boxOf(board)]); return
+      case 'body':
+        if (tool !== 'move') return
+        setSelected([board.id])
+        setInteracting(board.id)
+        return
+      default: onArrange?.([entryWith(layout, board.id, {}, 'size')])
+    }
+  }
+
+  const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    const board = boardAt(elementOf(event))
+    if (board !== undefined && !selected.includes(board.id)) setSelected([board.id])
+    const { clientX, clientY } = event
+    const point = canvasPoint(event)
+    setMenu(board === undefined ? { clientX, clientY } : { clientX, clientY, board, x: point.x - board.x, y: point.y - board.y })
+  }
+
+  /** The rectangle a board shows at now, during a move, nudge, or resize. */
+  const placed = (board: ArtifactBoard): Box & { readonly offset: boolean } => {
+    const box = boxOf(board)
+    if (gesture?.kind === 'resize' && gesture.board === board.id) return { ...gesture.box, offset: true }
+    const shift = gesture?.kind === 'move' && gesture.ids.includes(board.id) ? gesture : nudge?.ids.includes(board.id) === true ? nudge : undefined
+    return shift === undefined ? { ...box, offset: false } : { ...box, x: box.x + shift.dx, y: box.y + shift.dy, offset: true }
+  }
+  const dragging = gesture !== null && gesture.kind !== 'press'
+  const toScreen = (point: Point): Point => ({ x: view.x + point.x * view.zoom, y: view.y + point.y * view.zoom })
+  const [single] = selected.length === 1 ? selected : []
 
   return (
     <div className={css.canvasWrap}>
@@ -320,61 +613,94 @@ export function BoardCanvas({ boards, heights, renderBoard, onMove, tool, space,
         className={css.canvas}
         data-tool={tool}
         data-grab={grabbing || undefined}
-        data-panning={panning || undefined}
+        data-panning={gesture?.kind === 'pan' || undefined}
+        data-gesture={dragging || undefined}
         tabIndex={0}
         role="group"
         aria-label={t('canvasLabel')}
-        aria-keyshortcuts="Shift+0 Shift+1 Shift+2 + - V H C Space Escape ?"
-        onPointerDown={(event) => {
-          const background = event.target === event.currentTarget
-          // The middle button pans anywhere; the left button pans the background, or anywhere with Hand or Space.
-          if (event.button === 1) event.preventDefault()
-          else if (event.button !== 0 || !(background || grabbing)) return
-          if (background) {
-            event.currentTarget.focus({ preventScroll: true })
-            setSelected(undefined)
-          }
-          event.currentTarget.setPointerCapture(event.pointerId)
-          drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY }
-          setPanning(true)
-        }}
-        onPointerMove={(event) => {
-          const start = drag.current
-          if (start?.pointer !== event.pointerId) return
-          const dx = event.clientX - start.x
-          const dy = event.clientY - start.y
-          drag.current = { ...start, x: event.clientX, y: event.clientY }
-          move(current => ({ ...current, x: current.x + dx, y: current.y + dy }))
-        }}
-        onPointerUp={endPan}
-        onPointerCancel={endPan}
+        aria-keyshortcuts="Shift+0 Shift+1 Shift+2 + - V H C Space Escape Enter ? ArrowLeft ArrowRight ArrowUp ArrowDown Control+A Meta+A"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={(event) => { if (gestureRef.current?.pointer === event.pointerId) setGesture(null) }}
+        onContextMenu={onContextMenu}
+        onDoubleClick={onDoubleClick}
       >
         <div className={css.plane}
           style={{ transform: `translate(${String(view.x)}px, ${String(view.y)}px) scale(${String(view.zoom)})`, '--artifact-zoom': view.zoom } as CSSProperties}>
           {boards.map((board) => {
-            const offset = moving?.board === board.id ? moving : undefined
-            const x = board.x + (offset?.dx ?? 0)
-            const y = board.y + (offset?.dy ?? 0)
+            const box = placed(board)
             const label = t('boardLabel', { name: board.name, width: board.width })
+            const isSelected = selected.includes(board.id)
+            const inside = interacting === board.id
             return (
-              <section key={board.id} className={css.board} aria-label={board.name} data-moving={offset === undefined ? undefined : true}
-                data-selected={selected === board.id || undefined}
-                style={{ left: x, top: y, width: board.width, height: heights.get(board.id) ?? board.height }}>
+              <section key={board.id} className={css.board} aria-label={board.name} data-board={board.id}
+                data-moving={box.offset || undefined} data-selected={isSelected || undefined} data-interacting={inside || undefined}
+                style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
                 <button type="button" className={css.boardLabel} style={{ transform: `scale(${String(1 / view.zoom)})` }}
-                  aria-pressed={selected === board.id}
-                  onClick={() => { if (!grabbing) setSelected(board.id) }}
-                  onDoubleClick={() => { glide(fitView(boardBounds([board]), size.current), false) }}
-                  title={label} aria-label={label} {...dragProps(board)}>
+                  aria-pressed={isSelected} data-movable={onArrange === undefined ? undefined : true}
+                  // A pointer press selects on pointerdown; this click is a keyboard's.
+                  onClick={(event) => { if (event.detail === 0 && !grabbing) setSelected([board.id]) }}
+                  data-label="" title={label} aria-label={label}>
                   <span className={css.boardName}>{board.name}</span>
                   <span className={css.boardSize}>{t('boardWidth', { width: board.width })}</span>
                 </button>
-                <div className={css.boardBody}>{renderBoard(board, panning || moving !== null || grabbing)}</div>
+                <div className={css.boardBody}>{renderBoard(board, inside && !dragging && !grabbing)}</div>
+                {!inside && (
+                  <div className={css.boardHit} data-hit=""
+                    {...tool === 'comment'
+                      ? { role: 'button', tabIndex: -1, 'aria-label': t('commentHere', { board: board.name }) }
+                      : { 'aria-hidden': true }}
+                    onClick={(event) => {
+                      if (tool !== 'comment') return
+                      const point = boardPoint(event)
+                      onComment(board, point.x, point.y)
+                    }} />
+                )}
+                {inside && <span className={css.interactChip} role="status">{t('interacting')}</span>}
+                {isSelected && !inside && (
+                  <span className={css.sizeBadge}>{t('boardSize', { width: Math.round(box.width), height: Math.round(box.height) })}</span>
+                )}
+                {single === board.id && !inside && onArrange !== undefined && tool === 'move' && HANDLES.map(handle => (
+                  <span key={handle} className={css.handle} data-handle={handle} aria-hidden="true" />
+                ))}
               </section>
             )
           })}
         </div>
+        <svg className={css.overlay} aria-hidden="true">
+          {gesture?.kind === 'marquee' && gesture.started && (() => {
+            const from = toScreen(gesture.from)
+            const to = toScreen(gesture.to)
+            return (
+              <rect className={css.marquee} x={Math.min(from.x, to.x)} y={Math.min(from.y, to.y)}
+                width={Math.abs(to.x - from.x)} height={Math.abs(to.y - from.y)} />
+            )
+          })()}
+          {gesture?.kind === 'move' && gesture.guides.map((guide) => {
+            const start = toScreen(guide.axis === 'x' ? { x: guide.at, y: guide.from } : { x: guide.from, y: guide.at })
+            const end = toScreen(guide.axis === 'x' ? { x: guide.at, y: guide.to } : { x: guide.to, y: guide.at })
+            return <line key={`${guide.axis}${String(guide.at)}`} className={css.guide} data-axis={guide.axis} x1={start.x} y1={start.y} x2={end.x} y2={end.y} />
+          })}
+          {gesture?.kind === 'move' && gesture.gaps.map((gap) => {
+            const start = toScreen(gap.axis === 'x' ? { x: gap.from, y: gap.at } : { x: gap.at, y: gap.from })
+            const end = toScreen(gap.axis === 'x' ? { x: gap.to, y: gap.at } : { x: gap.at, y: gap.to })
+            return (
+              <g key={`${gap.axis}${String(gap.from)}`} className={css.gap} data-axis={gap.axis}>
+                <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} />
+                <text x={(start.x + end.x) / 2} y={(start.y + end.y) / 2} dy={gap.axis === 'x' ? -6 : 4} dx={gap.axis === 'y' ? 6 : 0}
+                  textAnchor={gap.axis === 'x' ? 'middle' : 'start'}>{String(Math.round(gap.to - gap.from))}</text>
+              </g>
+            )
+          })}
+        </svg>
       </div>
       {toolbar?.(view.zoom, run)}
+      <CanvasMenu target={menu} onClose={() => { setMenu(undefined) }} layout={layout} canArrange={onArrange !== undefined} keys={keys}
+        t={t}
+        onZoomBoard={(board) => { fitBoxes([boxOf(board)]) }} onFill={onFill} onComment={onComment}
+        onReset={(board, part) => { onArrange?.([entryWith(layout, board.id, {}, part)]) }}
+        onCommand={run} onShortcuts={onShortcuts} />
     </div>
   )
 }

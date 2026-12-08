@@ -22,6 +22,14 @@ export interface CanvasKeys {
   readonly space: readonly string[]
   readonly escape: readonly string[]
   readonly shortcuts: readonly string[]
+  readonly selectAll: readonly string[]
+  readonly nudge: readonly string[]
+  readonly nudgeLarge: readonly string[]
+  readonly interact: readonly string[]
+  /** Held while dragging: Shift locks a move to one axis and keeps a resized board's aspect ratio. */
+  readonly shift: readonly string[]
+  /** Held while moving boards to turn snapping off. */
+  readonly noSnap: readonly string[]
   /** The modifier held while scrolling to zoom. */
   readonly zoomModifier: string
 }
@@ -44,6 +52,12 @@ export function canvasKeys(apple: boolean): CanvasKeys {
     space: ['Space'],
     escape: ['Esc'],
     shortcuts: ['?'],
+    selectAll: [command, 'A'],
+    nudge: ['←', '↑', '→', '↓'],
+    nudgeLarge: [shift, '←', '↑', '→', '↓'],
+    interact: [apple ? '↩' : 'Enter'],
+    shift: [shift],
+    noSnap: [command],
     zoomModifier: command,
   }
 }
@@ -163,6 +177,16 @@ export function ShortcutSheet({ open, onClose, keys, t }: ShortcutSheetProps) {
     [t('toolMove'), keys.tool.move],
     [t('toolHand'), keys.tool.hand],
     [t('commentMode'), keys.tool.comment],
+    [t('shortcutSelect'), []],
+    [t('shortcutSelectAdd', { key: keys.shift.join('+') }), []],
+    [t('shortcutMarquee'), []],
+    [t('shortcutSelectAll'), keys.selectAll],
+    [t('shortcutNudge'), keys.nudge],
+    [t('shortcutNudgeLarge'), keys.nudgeLarge],
+    [t('shortcutAxis'), keys.shift],
+    [t('shortcutNoSnap'), keys.noSnap],
+    [t('shortcutKeepRatio'), keys.shift],
+    [t('shortcutInteract'), keys.interact],
     [t('shortcutPan'), keys.space],
     [t('shortcutPanMiddle'), []],
     [t('shortcutWheelZoom', { key: keys.zoomModifier }), []],

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The artifact view's user actions: comments, page model requests, restore, download, board moves, and code edits. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ArtifactBoardPosition, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
+import type { ArtifactBoardLayout, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
@@ -125,7 +125,7 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Escape' })).toBe(false)
   expect(screen.queryByRole('complementary')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
-  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('')
+  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('none')
   expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Comments (4 open)' }), { key: 'Escape' })).toBe(true)
   expect(screen.getByRole('button', { name: 'Comments (4 open)' }).getAttribute('aria-pressed')).toBe('false')
   expect(screen.getByRole('button', { name: en.toolMove }).getAttribute('aria-pressed')).toBe('true')
@@ -269,7 +269,7 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   expect(data.layout).not.toHaveBeenCalled()
   const drag = (): void => { dragBy400(label) }
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('no such board'))
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('no such board'))
   drag()
   expect(left()).not.toBe('500px')
   expect(await screen.findByText('Not saved: no such board')).toBeTruthy()
@@ -277,7 +277,8 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   expect(data.layout).toHaveBeenCalledTimes(1)
   drag()
   await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
-  const [artifact, moved, x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  const [artifact, entries] = vi.mocked(data.arrangeBoards).mock.calls[1]!
+  const { board: moved, x = 0, y = 0 } = entries[0]!
   expect([artifact, moved]).toEqual([ID, 'doc'])
   expect(x).toBeGreaterThan(500)
   expect(y).toBeGreaterThan(0)
@@ -291,14 +292,14 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(3) })
   expect(left()).toBe('900px')
-  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const late = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={4} data={data} t={t} />)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={5} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('500px') })
   await act(async () => { late.resolve([{ board: 'doc', x: 1, y: 1 }]); await late.promise })
   expect(left()).toBe('500px')
-  vi.mocked(data.moveBoard).mockRejectedValueOnce('refused')
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce('refused')
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
   drag()
   expect(await screen.findByText('Not saved: refused')).toBeTruthy()
@@ -314,15 +315,15 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   const drag = (): void => { dragBy400(label) }
-  const first = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  const second = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  vi.mocked(data.moveBoard).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const first = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  const second = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
   drag()
   const dropped = left()
   drag()
   const latest = left()
   expect(latest).not.toBe(dropped)
-  const [, , x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  const { x = 0, y = 0 } = vi.mocked(data.arrangeBoards).mock.calls[1]![1][0]!
   // A reading taken while the moves save, and the first move's result, are older than the second drop.
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 1, y: 1 }])
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={2} data={data} t={t} />)
@@ -333,7 +334,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   expect(left()).toBe(`${String(x)}px`)
 
   // A reading that began before a drop does not undo it.
-  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const late = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(2) })
@@ -341,18 +342,18 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const third = left()
   await act(async () => { late.resolve([]); await late.promise })
   expect(left()).toBe(third)
-  await waitFor(() => { expect(data.moveBoard).toHaveBeenCalledTimes(3) })
+  await waitFor(() => { expect(data.arrangeBoards).toHaveBeenCalledTimes(3) })
 
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('disk full'))
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('disk full'))
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
   drag()
   expect(await screen.findByText('Not saved: disk full')).toBeTruthy()
   await waitFor(() => { expect(left()).toBe(third) })
 
   // Positions read back after a refusal, and a refusal, change nothing once a newer drop has started.
-  const reread = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  const unsettled = (): Promise<readonly ArtifactBoardPosition[]> => Promise.withResolvers<readonly ArtifactBoardPosition[]>().promise
-  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(unsettled())
+  const reread = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  const unsettled = (): Promise<readonly ArtifactBoardLayout[]> => Promise.withResolvers<readonly ArtifactBoardLayout[]>().promise
+  vi.mocked(data.arrangeBoards).mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(unsettled())
   vi.mocked(data.layout).mockReturnValueOnce(reread.promise)
   drag()
   expect(await screen.findByText('Not saved: busy')).toBeTruthy()
@@ -361,8 +362,8 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const fourth = left()
   await act(async () => { reread.resolve([{ board: 'doc', x: 1, y: 1 }]); await reread.promise })
   expect(left()).toBe(fourth)
-  const refused = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
-  vi.mocked(data.moveBoard).mockReturnValueOnce(refused.promise).mockReturnValueOnce(unsettled())
+  const refused = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(refused.promise).mockReturnValueOnce(unsettled())
   drag()
   drag()
   const fifth = left()

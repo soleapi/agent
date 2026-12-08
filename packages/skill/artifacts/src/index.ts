@@ -22,10 +22,10 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import { applyEdits, checkPath } from './edit.ts'
 import { PageAsk } from './ask.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
-import { ArtifactStore, BOARD_EXTENSIONS, type VersionInput } from './store.ts'
+import { ArtifactStore, BOARD_EXTENSIONS, placeBoard, type VersionInput } from './store.ts'
 import type {
-  ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem, ArtifactRecord,
-  ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
+  ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
+  ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -112,8 +112,8 @@ const BOARD_ITEM = {
     name: { type: 'string', required: true, description: 'Label shown above the board.' },
     kind: { type: 'string', enum: BOARD_KINDS, required: true },
     entry: { type: 'string', required: true, description: 'File this board renders: .html for html, .svg for svg, .md for markdown.' },
-    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop.' },
-    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it.' },
+    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop. A board the user resized keeps their width unless you give width.' },
+    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it. A board the user resized keeps their height unless you give height.' },
     x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
     y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
   },
@@ -287,7 +287,7 @@ export default class Artifacts extends TypertRemoteService {
    * Read one version with every file's text.
    * @param id - artifact id.
    * @param version - version number; the newest when omitted.
-   * @returns the record, the version with its boards at their effective positions, and its files.
+   * @returns the record, the version as stored, its files, and the user's board layout.
    */
   @Remote
   async snapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
@@ -355,27 +355,28 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
-   * Read the board positions the user set by moving boards.
+   * Read the board layout the user set on the canvas.
    * @param id - artifact id.
-   * @returns one position per moved board, in board id order; it may name boards the newest version no longer has.
+   * @returns one entry per board the user moved or resized, in board id order; it may name boards the newest version
+   *   no longer has.
    */
   @Remote
-  async layout(id: string): Promise<ArtifactBoardPosition[]> {
+  async layout(id: string): Promise<ArtifactBoardLayout[]> {
     return await this.remote(id, undefined, async () => await this.store.layout(id))
   }
 
   /**
-   * Keep a board's canvas position for every version of the artifact without publishing a version. The library is
-   * notified, so other views of the artifact read the new position.
+   * Keep board positions and viewing sizes for every version of the artifact without publishing a version, in one
+   * write. The library is notified, so other views of the artifact read the new layout.
    * @param id - artifact id.
-   * @param board - id of a board of the newest version.
-   * @param x - left edge on the canvas, an integer within ±100000.
-   * @param y - top edge on the canvas, an integer within ±100000.
-   * @returns every board position after the change.
+   * @param entries - one to `maxBoards` entries applied in order, each naming a board of the newest version and
+   *   replacing that board's whole layout; an entry with only the board id drops it. Positions are integers within
+   *   ±100000 given as both `x` and `y`, and sizes integers from 120 to 4096.
+   * @returns the whole layout after the change.
    */
   @Remote
-  async moveBoard(id: string, board: string, x: number, y: number): Promise<ArtifactBoardPosition[]> {
-    return await this.remote(id, undefined, async () => await this.store.moveBoard(id, { board, x, y }))
+  async arrangeBoards(id: string, entries: ArtifactBoardLayout[]): Promise<ArtifactBoardLayout[]> {
+    return await this.remote(id, undefined, async () => await this.store.arrange(id, entries))
   }
 
   /**
@@ -405,8 +406,8 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
-   * Publish an earlier version's title, boards, and files again as the newest version. Board positions the user set
-   * stay in effect.
+   * Publish an earlier version's title, boards, and files again as the newest version. The board layout the user set
+   * stays in effect.
    * @param id - artifact id.
    * @param version - version to restore.
    * @param baseVersion - the newest version the user saw; it must still be the newest.
@@ -670,8 +671,13 @@ export default class Artifacts extends TypertRemoteService {
         boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
         files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
         ...args.note === undefined ? {} : { note: args.note },
-        // A position the model writes replaces the one the user gave the board by moving it.
-        placed: (args.boards ?? []).filter(board => board.x !== undefined || board.y !== undefined).map(board => board.id),
+        // A position or size the model writes replaces the one the user gave the board on the canvas.
+        replaces: (args.boards ?? []).map(board => ({
+          board: board.id,
+          position: board.x !== undefined || board.y !== undefined,
+          width: board.width !== undefined,
+          height: board.height !== undefined,
+        })),
       }
     })
     return { ...resultOf(version), changedFiles }
@@ -682,11 +688,21 @@ export default class Artifacts extends TypertRemoteService {
     const { artifact, version } = snapshot
     const heading = `${artifact.id} "${version.title}", version ${String(version.version)} of ${String(artifact.head)}`
     if (args.path === undefined) {
-      const moved = new Set((await this.store.layout(artifact.id)).map(position => position.board))
+      const layout = new Map(snapshot.layout.map(entry => [entry.board, entry]))
+      const resized = version.boards.some(board => layout.get(board.id)?.width !== undefined || layout.get(board.id)?.height !== undefined)
       return [
         heading,
         'Boards:',
-        ...version.boards.map(board => `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})${moved.has(board.id) ? ', placed there by the user' : ''}`),
+        ...version.boards.map((own) => {
+          const entry = layout.get(own.id)
+          const board = placeBoard(own, entry)
+          const notes = [
+            ...entry?.x === undefined ? [] : ['placed there by the user'],
+            ...entry?.width === undefined && entry?.height === undefined ? [] : [`resized by the user from its own ${String(own.width)}x${String(own.height)}`],
+          ]
+          return `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})${notes.map(note => `, ${note}`).join('')}`
+        }),
+        ...resized ? ['The user resized boards to view them at other sizes; a width or height you give a board in artifact_edit replaces the user\'s.'] : [],
         'Files:',
         ...version.files.map(file => `- ${file.path} (${String(file.bytes)} bytes)`),
         ...version.author.kind === 'user' ? ['The user edited this version directly.'] : [],

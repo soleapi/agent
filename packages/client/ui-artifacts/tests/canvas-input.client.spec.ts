@@ -2,8 +2,8 @@
 /** Wheel and gesture math, zoom steps, and the Figma-compatible key bindings of the board canvas. */
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  activatedBySpace, canvasShortcut, clampZoom, inMenuOrDialog, isApple, isEditable, MAX_ZOOM, MIN_ZOOM, stepZoom, wheelAction,
-  wheelPixels, wheelZoomFactor, type KeyInput, type WheelInput,
+  activatedBySpace, boardShortcut, canvasShortcut, clampZoom, inMenuOrDialog, isApple, isEditable, MAX_ZOOM, MIN_ZOOM, stepZoom,
+  wheelAction, wheelPixels, wheelZoomFactor, type KeyInput, type WheelInput,
 } from '../src/client/canvas-input.ts'
 
 const wheel = (fields: Partial<WheelInput>): WheelInput => ({
@@ -137,6 +137,33 @@ describe('canvas shortcuts', () => {
     expect(key('=', 'Equal', { altKey: true })).toBeUndefined()
     expect(key('v', 'KeyV', { altKey: true })).toBeUndefined()
     expect(key('Escape', 'Escape', { shiftKey: true })).toBeUndefined()
+  })
+})
+
+describe('board shortcuts', () => {
+  const key = (key: string, code: string, modifiers: Partial<KeyInput> = {}) =>
+    boardShortcut({ key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...modifiers })
+
+  it('selects every board with Ctrl or ⌘ + A, nudges by 1 or 10 pixels with the arrows, and enters a board with Enter', () => {
+    expect(key('a', 'KeyA', { ctrlKey: true })).toEqual({ kind: 'select-all' })
+    expect(key('a', 'KeyA', { metaKey: true })).toEqual({ kind: 'select-all' })
+    // A layout that types another letter on the A key.
+    expect(key('ф', 'KeyA', { metaKey: true })).toEqual({ kind: 'select-all' })
+    expect(key('ArrowLeft', 'ArrowLeft')).toEqual({ kind: 'nudge', dx: -1, dy: 0 })
+    expect(key('ArrowRight', 'ArrowRight')).toEqual({ kind: 'nudge', dx: 1, dy: 0 })
+    expect(key('ArrowUp', 'ArrowUp', { shiftKey: true })).toEqual({ kind: 'nudge', dx: 0, dy: -10 })
+    expect(key('ArrowDown', 'ArrowDown', { shiftKey: true })).toEqual({ kind: 'nudge', dx: 0, dy: 10 })
+    expect(key('Enter', 'Enter')).toEqual({ kind: 'enter' })
+  })
+
+  it('leaves other presses, and Alt, Ctrl, or ⌘ with arrows or Enter, to the browser', () => {
+    expect(key('a', 'KeyA')).toBeUndefined()
+    expect(key('a', 'KeyA', { ctrlKey: true, shiftKey: true })).toBeUndefined()
+    expect(key('a', 'KeyA', { ctrlKey: true, altKey: true })).toBeUndefined()
+    expect(key('ArrowLeft', 'ArrowLeft', { metaKey: true })).toBeUndefined()
+    expect(key('ArrowLeft', 'ArrowLeft', { altKey: true })).toBeUndefined()
+    expect(key('Enter', 'Enter', { shiftKey: true })).toBeUndefined()
+    expect(key('Escape', 'Escape')).toBeUndefined()
   })
 })
 

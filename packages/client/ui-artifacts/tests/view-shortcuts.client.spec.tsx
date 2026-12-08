@@ -65,7 +65,7 @@ it('shows one tools bar with the tools, the view switch, and the zoom, and no ot
   expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
   fireEvent.click(within(bar).getByRole('button', { name: en.toolMove }))
   expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
-  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('')
+  expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('none')
   // Switching to the code leaves the Comment tool; the Hand tool stays for the return.
   fireEvent.click(within(bar).getByRole('button', { name: en.commentMode }))
   fireEvent.click(screen.getByRole('tab', { name: en.code }))

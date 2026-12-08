@@ -118,7 +118,7 @@ export function stepZoom(zoom: number, direction: 1 | -1): number {
 /** View change of a zoom command. */
 export type CanvasCommand = 'fit' | 'selection' | 'in' | 'out' | 'zoom50' | 'zoom100' | 'zoom200'
 
-/** Canvas tool: Move interacts with boards, Hand pans with every drag, Comment places comments. */
+/** Canvas tool: Move selects, moves, resizes, and enters boards, Hand pans with every drag, Comment places comments. */
 export type CanvasTool = 'move' | 'hand' | 'comment'
 
 /** What a canvas key does. */
@@ -168,6 +168,43 @@ export function canvasShortcut(event: KeyInput): CanvasShortcut | undefined {
   const letter = typed ?? placed
   const tool = letter === undefined ? undefined : TOOL_KEYS[letter]
   return tool === undefined ? undefined : { kind: 'tool', tool }
+}
+
+/**
+ * What a board key does. Board keys are read only from presses in the application window, never from a page's
+ * forwarded input, because a page that the user interacts with keeps its own arrows, Enter, and select-all.
+ */
+export type BoardShortcut =
+  /** Select every board: Ctrl/⌘+A. */
+  | { readonly kind: 'select-all' }
+  /** Move the selection by a distance in canvas pixels: an arrow key, 1 pixel, or 10 with Shift. */
+  | { readonly kind: 'nudge'; readonly dx: number; readonly dy: number }
+  /** Interact with the one selected board: Enter. */
+  | { readonly kind: 'enter' }
+
+/** Direction of each arrow key. */
+const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+}
+
+/**
+ * Board shortcut of a key press, as in Figma: Ctrl/⌘+A selects every board, an arrow nudges the selection by 1 pixel
+ * and with Shift by 10, and Enter interacts with the selected board. Presses with Alt, and arrows or Enter with Ctrl or
+ * ⌘, are left to the browser.
+ * @param event - the key press.
+ * @returns the shortcut, or undefined for other keys.
+ */
+export function boardShortcut(event: KeyInput): BoardShortcut | undefined {
+  if (event.altKey) return undefined
+  if (event.ctrlKey || event.metaKey) {
+    return !event.shiftKey && (event.key.toLowerCase() === 'a' || event.code === 'KeyA') ? { kind: 'select-all' } : undefined
+  }
+  const arrow = ARROWS[event.key]
+  if (arrow !== undefined) {
+    const step = event.shiftKey ? 10 : 1
+    return { kind: 'nudge', dx: arrow[0] * step, dy: arrow[1] * step }
+  }
+  return event.key === 'Enter' && !event.shiftKey ? { kind: 'enter' } : undefined
 }
 
 /** Input types that take no typed text; every other input type does. */

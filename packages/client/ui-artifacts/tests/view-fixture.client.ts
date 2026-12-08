@@ -2,7 +2,7 @@
 import { fireEvent, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
   ArtifactVersion,
 } from '@deepseek-ai/dsh-artifacts/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -68,11 +68,15 @@ const AUTHORS: Readonly<Record<'agent' | 'user' | 'restore', ArtifactAuthor>> = 
   agent: { kind: 'agent', sessionId: 's', callId: 'c' }, user: { kind: 'user' }, restore: { kind: 'restore', from: 1 },
 }
 
-export function snapshot(version: number, boards: ArtifactBoard[], files: Record<string, string>, author: keyof typeof AUTHORS = 'agent', title = 'Todo'): ArtifactSnapshot {
+export function snapshot(
+  version: number, boards: ArtifactBoard[], files: Record<string, string>, author: keyof typeof AUTHORS = 'agent', title = 'Todo',
+  layout: readonly ArtifactBoardLayout[] = [],
+): ArtifactSnapshot {
   return {
     artifact: { id: ID, title, boards: boards.length, kinds: ['html'], head: version, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 },
     version: { artifact: ID, version, title, boards, files: [], author: AUTHORS[author], createdAt: 1 },
     files: Object.entries(files).map(([path, text]) => ({ path, text })),
+    layout,
   }
 }
 
@@ -101,9 +105,9 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
       return stored
     }),
     reportProblems: vi.fn(),
-    layout: vi.fn(async (): Promise<readonly ArtifactBoardPosition[]> => []),
-    moveBoard: vi.fn(async (_id: string, board: string, x: number, y: number): Promise<readonly ArtifactBoardPosition[]> =>
-      [{ board, x, y }]),
+    layout: vi.fn(async (): Promise<readonly ArtifactBoardLayout[]> => []),
+    arrangeBoards: vi.fn(async (_id: string, entries: readonly ArtifactBoardLayout[]): Promise<readonly ArtifactBoardLayout[]> =>
+      entries.filter(entry => Object.keys(entry).length > 1)),
     publish: vi.fn(async (): Promise<ArtifactVersion> => { throw new Error('newer version exists') }),
     restore: vi.fn(async () => versions[1]!.version),
     ask: vi.fn(async (_id: string, prompt: string) => `answer: ${prompt}`),
