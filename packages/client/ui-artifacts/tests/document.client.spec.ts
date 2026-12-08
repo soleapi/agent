@@ -42,9 +42,11 @@ it('puts the policy and the runtime first and inlines relative references', () =
   expect(doc.querySelector('image')?.getAttribute('href')).toMatch(/^data:image\/svg\+xml/u)
 })
 
-it('keeps an existing charset and wraps an SVG board in a centered page', () => {
-  const html = buildFrameDocument({ ...base, kind: 'html', entry: 'a.html', files: new Map([['a.html', '<meta charset="utf-8"><p>x</p>']]) }).html
-  expect(parse(html).querySelectorAll('meta[charset]')).toHaveLength(1)
+it('declares UTF-8 first in place of the page\'s own charset and wraps an SVG board in a centered page', () => {
+  const html = buildFrameDocument({ ...base, kind: 'html', entry: 'a.html', files: new Map([['a.html', '<title>t</title><meta charset="windows-1252"><p>x</p><meta charset="utf-8">']]) }).html
+  const doc = parse(html)
+  expect([...doc.querySelectorAll('meta[charset]')].map(meta => meta.getAttribute('charset'))).toEqual(['utf-8'])
+  expect(doc.head.firstElementChild?.getAttribute('charset')).toBe('utf-8')
   const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'c.svg', files: new Map([['c.svg', '<svg id="chart"></svg>']]) }).html)
   expect(svg.body.getAttribute('style')).toContain('place-items:center')
   expect(svg.querySelector('svg#chart')).not.toBeNull()

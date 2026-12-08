@@ -520,7 +520,7 @@ export const fr: Record<ArtifactsKey, string> = {
   commentPost: 'Publier',
   commentFailed: 'Le commentaire n’a pas été enregistré : {reason}',
   saveFailed: 'Non enregistré : {reason}',
-  downloadFailed: 'Le téléchargement n\'a pas été créé : {reason}',
+  downloadFailed: 'Le téléchargement n’a pas été créé : {reason}',
   movedNote: '{board} déplacé',
   editedNote: '{path} modifié',
   discussComments: 'Traite mes {count} commentaires ouverts sur l’artefact « {title} » ({id}) : lis-les avec artifact_comments, fais les modifications, puis résous-les.',

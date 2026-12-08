@@ -109,14 +109,15 @@ describe('bundled libraries in a sandboxed frame', () => {
     await expect.poll(async () => await frame.locator('#out').textContent()).toBe('function bar object 3')
   })
 
-  it('styles elements with Tailwind utility classes', async () => {
+  it('styles elements with Tailwind utility classes and decodes the page as UTF-8 after the inlined library', async () => {
     const { frame } = await openFrame({
       kind: 'html',
       entry: 'index.html',
-      files: new Map([['index.html', '<html><head><script src="tailwindcss"></script></head><body><div id="box" class="p-4 bg-red-500">Box</div></body></html>']]),
+      files: new Map([['index.html', '<html><head><script src="tailwindcss"></script><meta charset="windows-1252"></head><body><div id="box" class="p-4 bg-red-500">Boîte ✓</div></body></html>']]),
     })
     const box = frame.locator('#box')
     await expect.poll(async () => await box.evaluate(element => getComputedStyle(element).paddingTop)).toBe('16px')
+    expect(await box.textContent()).toBe('Boîte ✓')
     expect(await box.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
   })
 })

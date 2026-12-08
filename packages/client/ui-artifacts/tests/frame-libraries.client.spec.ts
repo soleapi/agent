@@ -1,11 +1,35 @@
 /** The package build bundles each frame library with its license notices into a chunk the entry loads only on demand. */
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { expect, it } from 'vitest'
-import { buildFrameCompiler, buildFrameLibrary, FRAME_LIBRARY_NAMES, frameModuleSource } from '../frame-libraries.ts'
+import { buildFrameCompiler, buildFrameLibrary, FRAME_LIBRARY_NAMES, frameModuleSource, type FrameLibraryBuild } from '../frame-libraries.ts'
+import type { JsxResult } from '../src/client/frame/jsx.ts'
+import { FRAME_LIBRARIES } from '../src/client/frame/libraries.ts'
 
 const packageRoot = resolve(import.meta.dirname, '..')
 const lib = (file: string): string => join(packageRoot, 'lib', file)
+
+/**
+ * Exports of one built Client chunk, read by running it against a module loader that only records its factory.
+ * @param file - chunk file under `lib/`.
+ * @returns the chunk module's exports.
+ */
+function chunkExports(file: string): Record<string, unknown> {
+  let factory: ((require: (id: string) => never) => Record<string, unknown>) | undefined
+  const window = { __ModuleLoader__: { load: (entry: { factory: NonNullable<typeof factory> }) => { factory = entry.factory } } }
+  runInNewContext(readFileSync(lib(file), 'utf8'), { window })
+  return factory!((id) => { throw new Error(`chunk ${file} requires ${id}`) })
+}
+
+it('pins the versions the catalog and the model guidance name to the installed packages', () => {
+  const guidance = readFileSync(resolve(packageRoot, '../../skill/artifacts/assets/artifacts/SKILL.md'), 'utf8')
+  for (const library of Object.values(FRAME_LIBRARIES)) {
+    const installed = (JSON.parse(readFileSync(join(packageRoot, 'node_modules', library.package, 'package.json'), 'utf8')) as { version: string }).version
+    expect(`${library.package}@${installed}`).toBe(`${library.package}@${library.version}`)
+    expect(guidance).toContain(`${library.package} ${library.version}`)
+  }
+})
 
 it('shares one React between its specifiers and re-exports each package value by name', async () => {
   const resolved: string[] = []
@@ -47,4 +71,13 @@ it.skipIf(!existsSync(lib('client.library-react.js')))('keeps library and compil
   }
   expect(entry).toContain('require.async(`./client.jsx.js`')
   expect(readFileSync(lib('client.jsx.js'), 'utf8')).toContain('sucrase@3.35.1')
+})
+
+it.skipIf(!existsSync(lib('client.library-react.js')))('delivers the built library texts and a working compiler through the Client chunks', async () => {
+  for (const name of FRAME_LIBRARY_NAMES) {
+    expect(chunkExports(`client.library-${name}.js`).default as FrameLibraryBuild).toEqual(await buildFrameLibrary(name))
+  }
+  const compileJsx = chunkExports('client.jsx.js').compileJsx as (path: string, text: string) => JsxResult
+  expect(compileJsx('App.jsx', 'export default () => <p />')).toEqual({ ok: true, code: expect.stringContaining('from "react/jsx-runtime"') as string })
+  expect(compileJsx('App.jsx', '\n<p>')).toMatchObject({ ok: false, line: 2 })
 })

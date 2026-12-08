@@ -107,12 +107,11 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
 }
 
 function finish(doc: Document, missing: readonly string[]): FrameDocument {
-  // Browsers look for the encoding only in the first 1024 bytes, which inlined code would otherwise fill.
-  let charset = doc.head.querySelector('meta[charset]')
-  if (charset === null) {
-    charset = doc.createElement('meta')
-    charset.setAttribute('charset', 'utf-8')
-  }
+  // The document is always encoded as UTF-8, and browsers look for the encoding only in the first 1024 bytes, which
+  // inlined code would otherwise fill; a page's own declaration may name another encoding or sit past that point.
+  for (const declared of doc.querySelectorAll('meta[charset]')) declared.remove()
+  const charset = doc.createElement('meta')
+  charset.setAttribute('charset', 'utf-8')
   doc.head.prepend(charset)
   return { html: `<!doctype html>${doc.documentElement.outerHTML}`, missing: [...new Set(missing)] }
 }
