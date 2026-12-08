@@ -171,6 +171,43 @@ describe('playing', () => {
     expect(scheduler.unit('home', '0:h1')).toMatchObject({ phase: 'shown', reveal: 1, released: true })
   })
 
+  it('fades the released box with its badge over 0.35 s', () => {
+    const { scheduler, frames, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', [unit('0:h1', 'heading', 100, 100, 600, 80, 60, 'Hero')], [], 0, 0.6)
+    const { release } = scheduler.timeline('home', '0:h1')!
+    run(3000)
+    const boxes = frames.flatMap(frame => frame.units.filter(item => item.id === '0:h1').map(item => ({ time: frame.time, ...item })))
+    expect(boxes.filter(box => box.phase === 'drawing').every(box => box.opacity === 1)).toBe(true)
+    const after = boxes.filter(box => box.phase === 'revealing')
+    expect(after.length).toBeGreaterThan(0)
+    for (const box of after) {
+      expect(box.opacity).toBeCloseTo(Math.max(0, 1 - (box.time - release) / 0.35), 6)
+      expect(box.rect).toEqual({ x: 100, y: 100, width: 600, height: 80 })
+    }
+  })
+
+  it('leaves for the next unit from where the idle cursor drifted to, without a jump', () => {
+    const { scheduler, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', [unit('0:h1', 'heading', 100, 100, 600, 80, 20)], [], 0, 0.6)
+    run(3000)
+    const idle = run(16).cursors[0]!
+    expect(idle.offsetX).toBeGreaterThan(10)
+    scheduler.units('home', [unit('1:h2', 'heading', 100, 400, 600, 80, 20)], [], 3032, 0.6)
+    const { depart } = scheduler.timeline('home', '1:h2')!
+    const screen = (cursor: typeof idle) => ({ x: cursor.x * 0.6 + cursor.offsetX, y: cursor.y * 0.6 + cursor.offsetY })
+    let last = screen(idle)
+    let frame = run(16)
+    while (frame.time < depart) {
+      last = screen(frame.cursors[0]!)
+      frame = run(16)
+    }
+    // The eased flight starts slowly from the drifted point, far less than the 18 px drift away.
+    const first = screen(frame.cursors[0]!)
+    expect(Math.hypot(first.x - last.x, first.y - last.y)).toBeLessThan(3)
+  })
+
   it('reports each release once with the reveal\'s real duration', () => {
     const { scheduler, frames, run } = harness()
     scheduler.board(HOME, 0, false, 0.6)

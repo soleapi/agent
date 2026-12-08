@@ -218,7 +218,7 @@ describe('camera', () => {
   const viewport = { width: 1000, height: 600 }
   const boards = new Map([['a', { x: 0, y: 0, width: 1200, height: 800 }], ['b', { x: 1400, y: 0, width: 400, height: 800 }]])
   const unitView = (board: string, id: string, y: number): UnitView => ({
-    board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0,
+    board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0, opacity: 1,
   })
   const frame = (fields: Partial<BuildFrame>): BuildFrame => ({
     time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,

@@ -27,10 +27,11 @@ describe('overlay', () => {
     act(() => {
       emit(buildFrame({
         units: [
-          { board: 'home', id: BOARD_UNIT, color: '#2563eb', phase: 'drawing', rect: { x: 0, y: 0, width: 640, height: 400 }, reveal: 0 },
-          { board: 'home', id: '1:h1', color: '#ea580c', phase: 'revealing', rect: { x: 10, y: 10, width: 200, height: 40 }, reveal: 0.5 },
-          { board: 'home', id: '2:p', color: '#ea580c', phase: 'drawing', rect: { x: 10, y: 60, width: 200, height: 20 }, reveal: 0 },
-          { board: 'gone', id: '2:p', color: '#ea580c', phase: 'drawing', rect: { x: 0, y: 0, width: 10, height: 10 }, reveal: 0 },
+          { board: 'home', id: BOARD_UNIT, color: '#2563eb', phase: 'drawing', rect: { x: 0, y: 0, width: 640, height: 400 }, reveal: 0, opacity: 1 },
+          { board: 'home', id: '1:h1', color: '#ea580c', phase: 'revealing', rect: { x: 10, y: 10, width: 200, height: 40 }, reveal: 0.5, opacity: 0.5 },
+          { board: 'home', id: '1:h2', color: '#ea580c', phase: 'revealing', rect: { x: 10, y: 10, width: 200, height: 40 }, reveal: 1, opacity: 0 },
+          { board: 'home', id: '2:p', color: '#ea580c', phase: 'drawing', rect: { x: 10, y: 60, width: 200, height: 20 }, reveal: 0, opacity: 1 },
+          { board: 'gone', id: '2:p', color: '#ea580c', phase: 'drawing', rect: { x: 0, y: 0, width: 10, height: 10 }, reveal: 0, opacity: 1 },
         ],
         badges: [
           { board: 'home', id: BOARD_UNIT, color: '#2563eb', x: 640, y: 400, width: 640, height: 400, unit: { width: 1280, height: 800 }, opacity: 0.5 },
@@ -44,8 +45,13 @@ describe('overlay', () => {
       }))
     })
     const boxes = [...layer.querySelectorAll<HTMLElement>('[data-build-box]')]
-    expect(boxes.map(({ dataset, style }) => [dataset.buildBox, dataset.buildUnit, style.left, style.top, style.width, style.height]))
-      .toEqual([['board', BOARD_UNIT, '100px', '50px', '640px', '400px'], ['unit', '2:p', '110px', '110px', '200px', '20px']])
+    // A released box stays while it fades.
+    const shown = boxes.map(({ dataset, style }) =>
+      [dataset.buildBox, dataset.buildUnit, style.left, style.top, style.width, style.height, style.opacity])
+    expect(shown).toEqual([
+      ['board', BOARD_UNIT, '100px', '50px', '640px', '400px', '1'], ['unit', '1:h1', '110px', '60px', '200px', '40px', '0.5'],
+      ['unit', '2:p', '110px', '110px', '200px', '20px', '1'],
+    ])
     expect(boxes[0]!.style.getPropertyValue('--build-color')).toBe('#2563eb')
     const badges = [...layer.querySelectorAll<HTMLElement>('[data-build-badge]')]
     expect(badges.map(badge => [badge.textContent, badge.style.left, badge.style.top, badge.style.opacity])).toEqual([['640 × 400', '740px', '450px', '0.5']])

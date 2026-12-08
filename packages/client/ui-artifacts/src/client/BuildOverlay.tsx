@@ -64,7 +64,7 @@ export interface BuildOverlayProps extends PropsLocale<typeof NS> {
 
 /**
  * Draw the cursors, the boxes being dragged, and their size badges in canvas coordinates. A box is dashed in its
- * cursor's color on a 12% tint of it; a badge sits under the box's bottom-right corner and fades after the release;
+ * cursor's color on a 12% tint of it; it and its badge, under the box's bottom-right corner, fade after the release;
  * a cursor carries its label `<board> · <role>` and shows smaller while pressed. Cursors, labels, badges, and line
  * widths keep their screen size at any zoom. Nothing here takes pointer input.
  * @param props - sessions, board positions, the zoom, and copy.
@@ -80,10 +80,10 @@ export function BuildOverlay({ sessions, boards: positions, zoom, t }: BuildOver
         <div key={index}>
           {frame.units.map((unit) => {
             const board = boards.get(unit.board)
-            if (board === undefined || unit.phase !== 'drawing') return null
+            if (board === undefined || unit.opacity <= 0) return null
             const style = {
               left: board.x + unit.rect.x, top: board.y + unit.rect.y, width: unit.rect.width, height: unit.rect.height,
-              '--build-color': unit.color,
+              opacity: unit.opacity, '--build-color': unit.color,
             } as CSSProperties
             return <div key={`${unit.board}\n${unit.id}`} className={css.buildBox} style={style} data-build-box={unit.id === BOARD_UNIT ? 'board' : 'unit'} data-build-unit={unit.id} />
           })}

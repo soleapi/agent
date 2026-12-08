@@ -11,10 +11,10 @@
  * 0.035·sin(π·(q−0.55)/0.45), and the box follows it exactly. Thin horizontal bars drag left to right at full height,
  * vertical bars from the bottom-left corner up. After the release the content reveals with a left-to-right wipe lasting
  * 0.25 to 0.8 s by text length, or 0.32 s without text, while the cursor drifts 14, 12 screen pixels and sways gently
- * until its next unit. The cursor shows at 0.88 of its size while pressed. Each unit starts up to 0.3 s after it
- * arrives, by a hash of its id, and a cursor rests 0.06 to 0.18 s between units, so cursors never move in lockstep.
- * The badge of a drawing box shows its live size and fades 0.35 s after the release. Distances are measured at the
- * canvas zoom given with the units, because durations follow what the user sees.
+ * until it leaves for its next unit from there. The cursor shows at 0.88 of its size while pressed. Each unit starts up
+ * to 0.3 s after it arrives, by a hash of its id, and a cursor rests 0.06 to 0.18 s between units, so cursors never move
+ * in lockstep. The badge of a drawing box shows its live size; the box and its badge fade over the 0.35 s after the
+ * release. Distances are measured at the canvas zoom given with the units, because durations follow what the user sees.
  *
  * Teams. Each board's units go to its role cursors in the order they arrive, which is document order. A board's team
  * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Cursor colors come from
@@ -103,6 +103,8 @@ export interface UnitView {
   readonly rect: BuildRect
   /** Wipe progress from 0 to 1, eased; 0 while drawing. */
   readonly reveal: number
+  /** Opacity of the dashed box: 1 while drawing, fading out over the 0.35 s after the release. */
+  readonly opacity: number
 }
 
 /** The size badge of a box being drawn or just released. */
@@ -212,6 +214,8 @@ const ENTRY_Y = -90
 /** Seconds after its last reveal before a cursor of a completed call fades, and the fade's length. */
 const FADE_DELAY = 0.4
 const FADE_SECONDS = 0.5
+/** Seconds the dashed box and its size badge take to fade after the release. */
+const RELEASE_FADE = 0.35
 
 const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(high, value))
 const unit01 = (value: number): number => clamp(value, 0, 1)
@@ -414,9 +418,10 @@ export class BuildScheduler {
         state.set(`${item.board}\n${item.id}`, view)
         if (reduced || view.phase === 'waiting' || view.phase === 'shown') continue
         const color = this.cursorOf(item).color
-        units.push({ board: item.board, id: item.id, color, phase: view.phase, rect: view.rect, reveal: view.reveal })
         const plan = item.plan as Plan
-        const opacity = view.phase === 'drawing' ? 1 : unit01(1 - (time - plan.release) / 0.35)
+        // The box and its badge fade together after the release, as the box's colors ease to the page's.
+        const opacity = view.phase === 'drawing' ? 1 : unit01(1 - (time - plan.release) / RELEASE_FADE)
+        units.push({ board: item.board, id: item.id, color, phase: view.phase, rect: view.rect, reveal: view.reveal, opacity })
         if (opacity > 0) {
           const shownRect = view.phase === 'drawing' ? view.rect : item.rect
           badges.push({
@@ -628,7 +633,12 @@ export class BuildScheduler {
     const first = cursor.items[0]
     if (first?.plan === undefined) return []
     let current: Item | undefined
-    for (const item of cursor.items) if ((item.plan as Plan).depart <= time) current = item
+    let previous: Item | undefined
+    for (const item of cursor.items) {
+      if ((item.plan as Plan).depart > time) break
+      previous = current
+      current = item
+    }
     let x: number
     let y: number
     let offsetX = 0
@@ -648,15 +658,18 @@ export class BuildScheduler {
         const cy = plan.fromY + dy / 2 + dx * plan.curve
         x = (1 - p) * (1 - p) * plan.fromX + 2 * (1 - p) * p * cx + p * p * sx
         y = (1 - p) * (1 - p) * plan.fromY + 2 * (1 - p) * p * cy + p * p * sy
+        // The flight leaves from where the idle cursor drifted to, so the cursor never jumps.
+        if (previous !== undefined) {
+          const idle = idleOffset((previous.plan as Plan).release, plan.depart, cursor.index)
+          offsetX = idle.x * (1 - p)
+          offsetY = idle.y * (1 - p)
+        }
       } else if (time < plan.release) {
         ({ x, y } = this.dragPoint(current, time))
       } else {
         x = ex
         y = ey
-        const drift = outCubic(unit01((time - plan.release) / 0.4))
-        const sway = unit01((time - plan.release - 0.25) / 0.6)
-        offsetX = 14 * drift + Math.sin(time * 1.9 + cursor.index * 2.1) * 3 * sway
-        offsetY = 12 * drift + Math.cos(time * 1.4 + cursor.index * 1.3) * 2.5 * sway
+        ;({ x: offsetX, y: offsetY } = idleOffset(plan.release, time, cursor.index))
       }
       scale = 1 - 0.12 * unit01((time - plan.press) / 0.08) * unit01((plan.release + 0.1 - time) / 0.1)
     }
@@ -715,6 +728,19 @@ export class BuildScheduler {
       const lastPlan = cursor.items.at(-1)?.plan
       return lastPlan === undefined || time >= Math.max(lastPlan.done, completedAt) + FADE_DELAY + FADE_SECONDS
     })
+  }
+}
+
+/**
+ * Screen offset of an idle cursor from the end corner it released at: a drift of 14, 12 pixels over 0.4 s, then a
+ * gentle sway that differs per cursor.
+ */
+function idleOffset(release: number, time: number, index: number): { x: number; y: number } {
+  const drift = outCubic(unit01((time - release) / 0.4))
+  const sway = unit01((time - release - 0.25) / 0.6)
+  return {
+    x: 14 * drift + Math.sin(time * 1.9 + index * 2.1) * 3 * sway,
+    y: 12 * drift + Math.cos(time * 1.4 + index * 1.3) * 2.5 * sway,
   }
 }
 
