@@ -187,6 +187,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'connectors/watchServers': 'owner-only', // owner custom MCP servers in the Connectors tab
   'artifacts/addComment': 'owner-only', // owner local artifact library
   'artifacts/arrangeBoards': 'owner-only', // owner local artifact library
+  'artifacts/boardDefaults': 'owner-only', // owner local artifact library
   'artifacts/ask': 'owner-only', // owner local artifact library
   'artifacts/comments': 'owner-only', // owner local artifact library
   'artifacts/delete': 'owner-only', // owner local artifact library
