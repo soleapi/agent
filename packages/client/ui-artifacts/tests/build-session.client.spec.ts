@@ -98,6 +98,8 @@ describe('streams', () => {
 
   it('shows every unit without cursors under reduced motion', () => {
     const { built, frames, advance } = session({ reducedMotion: true })
+    // Nothing follows a session that does not animate, so a tool card keeps its preview.
+    expect(built.finished).toBe(true)
     const handle = built.board(HOME, { frame: true })
     const { link } = fakeLink()
     handle.attach(link)

@@ -53,7 +53,10 @@ export interface BuildSessionOptions extends BuildTiming {
   /** `stream` draws a live call's boards as they are written; `replay` replays published pages. */
   readonly mode: 'stream' | 'replay'
   readonly palette: BuildPalette
-  /** With reduced motion every frame's build ends at once, so all units show without cursors. */
+  /**
+   * With reduced motion, or with the animation turned off, the session is over from the start: every frame's build
+   * ends as it attaches, so all units show without cursors, and nothing follows the session.
+   */
   readonly reducedMotion: boolean
   readonly clock: BuildClock
   /** Canvas scale now; read when units arrive. */
@@ -116,6 +119,7 @@ export class BuildSession {
   /** @param options - mode, timing, palette, reduced motion, clock, zoom, and replay waits. */
   constructor(private readonly options: BuildSessionOptions) {
     this.scheduler = new BuildScheduler({ ...options, reducedMotion: false })
+    this.over = options.reducedMotion
   }
 
   /** The newest frame, or undefined before the first one and once the animation is over. */
@@ -140,7 +144,7 @@ export class BuildSession {
       replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(),
     }
     this.boards.set(board.id, state)
-    if (!this.over && !this.options.reducedMotion && this.options.mode === 'stream') {
+    if (!this.over && this.options.mode === 'stream') {
       this.scheduler.board(board, this.options.clock.now(), options.frame, this.options.zoom())
       this.run()
     }
@@ -148,7 +152,7 @@ export class BuildSession {
       attach: (link) => {
         state.link = link
         if (link === undefined) return
-        if (this.over || this.options.reducedMotion) { this.endBoard(state); return }
+        if (this.over) { this.endBoard(state); return }
         if (!state.settled) this.waitForSettle(state, this.options.holdLimitMs)
         else if (state.shown.size > 0) link.reveal([...state.shown].map(id => ({ id, ms: 0 })))
       },
@@ -264,10 +268,8 @@ export class BuildSession {
       // The board's own frame is drawn over the canvas, not in the page.
       if (id !== BOARD_UNIT) reveals.set(board, [...reveals.get(board) ?? [], { id, ms }])
     }
-    for (const [board, units] of reveals) {
-      const state = this.boards.get(board)
-      if (state !== undefined) this.reveal(state, units)
-    }
+    // The scheduler draws only boards the session added.
+    for (const [board, units] of reveals) this.reveal(this.boards.get(board) as BoardState, units)
     this.last = frame
     for (const listener of this.listeners) listener(frame)
     if (frame.done) this.finish()

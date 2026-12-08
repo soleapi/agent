@@ -265,12 +265,14 @@ export class LiveBuilds {
     })
     if (mode === 'stream') call.stream = session
     else call.replay = session
-    // A session that ends changes which session the call's card follows.
-    const unsubscribe = session.subscribe((frame) => {
-      if (frame !== undefined) return
-      unsubscribe()
-      call.changed()
-    })
+    // A session that ends changes which session the call's card follows; one that does not animate is over at once.
+    if (!session.finished) {
+      const unsubscribe = session.subscribe((frame) => {
+        if (frame !== undefined) return
+        unsubscribe()
+        call.changed()
+      })
+    }
     if (mode === 'stream' && call.phase === 'published') session.complete()
     if (mode === 'stream' && call.phase === 'failed') session.stop()
     call.changed()
