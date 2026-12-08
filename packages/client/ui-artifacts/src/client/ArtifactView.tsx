@@ -379,8 +379,11 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
 
   return (
     <div className={css.view} onKeyDown={(event) => {
-      // An open menu handles its own Escape first and marks it handled.
-      if (event.key === 'Escape' && commentMode && !event.defaultPrevented) leaveComments()
+      // An open menu handles its own Escape first and marks it handled; leaving comment mode marks it handled too, so
+      // the application's Escape shortcuts ignore it.
+      if (event.key !== 'Escape' || !commentMode || event.defaultPrevented) return
+      event.preventDefault()
+      leaveComments()
     }}>
       <header className={css.toolbar}>
         <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setCommenting(false) }} className={css.modes} items={[
@@ -520,7 +523,11 @@ interface MarkdownBoardProps extends PropsLocale<typeof NS> {
   /** The board's set height. */
   readonly base: number
   readonly text: string
-  /** Receives the document's scroll and visible height whenever either resizes, and undefined on unmount. */
+  /**
+   * Receives the document's height and the board's height whenever either resizes, and undefined on unmount. Both
+   * include the document box's horizontal scrollbar, so the board height matches the displayed height it is checked
+   * against.
+   */
   readonly onPageSize: OnPageSize
 }
 
@@ -533,7 +540,10 @@ function MarkdownBoard({ id, base, text, onPageSize, t }: MarkdownBoardProps) {
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (box === null) return
-    const observer = new ResizeObserver(() => { onPageSize(id, base, { height: box.scrollHeight, viewport: box.clientHeight }) })
+    const observer = new ResizeObserver(() => {
+      const scrollbar = box.offsetHeight - box.clientHeight
+      onPageSize(id, base, { height: box.scrollHeight + scrollbar, viewport: box.offsetHeight })
+    })
     observer.observe(box)
     for (const child of box.children) observer.observe(child)
     return () => {

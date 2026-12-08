@@ -87,13 +87,16 @@ it('grows a Markdown board to its document', async () => {
   const box = screen.getByRole('region', { name: 'DOC' }).querySelector('[class*="boardBody"]')!.firstElementChild!.firstElementChild!
   const observer = observers.find(entry => entry.targets.has(box))!
   expect(observer.targets.size).toBe(2)
+  // A 15px horizontal scrollbar below the document counts in both heights.
   Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 3000 })
-  Object.defineProperty(box, 'clientHeight', { configurable: true, value: 800 })
+  Object.defineProperty(box, 'offsetHeight', { configurable: true, value: 800 })
+  Object.defineProperty(box, 'clientHeight', { configurable: true, value: 785 })
   act(() => { observer.callback() })
-  expect(shownHeight('DOC')).toBe('3000px')
+  expect(shownHeight('DOC')).toBe('3015px')
+  Object.defineProperty(box, 'offsetHeight', { configurable: true, value: 3015 })
   Object.defineProperty(box, 'clientHeight', { configurable: true, value: 3000 })
   act(() => { observer.callback() })
-  expect(shownHeight('DOC')).toBe('3000px')
+  expect(shownHeight('DOC')).toBe('3015px')
 })
 
 it('fills the panel with one picked board, remembers the choice per artifact, and returns to the canvas', async () => {

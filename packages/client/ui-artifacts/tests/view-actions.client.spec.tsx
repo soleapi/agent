@@ -120,11 +120,12 @@ it('places a comment on an inspected element, lists and resolves comments, and s
   expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
   fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Enter' })
   expect(screen.getByRole('complementary', { name: en.commentsTitle })).toBeTruthy()
-  fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Escape' })
+  // Leaving comment mode marks the Escape handled, so the application's Escape shortcuts ignore it.
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Place a comment on MAIN' }), { key: 'Escape' })).toBe(false)
   expect(screen.queryByRole('complementary')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Place a comment on MAIN' })).toBeNull()
   expect(screen.getByTitle('MAIN').style.pointerEvents).toBe('')
-  fireEvent.keyDown(screen.getByRole('button', { name: 'Comment (4 open)' }), { key: 'Escape' })
+  expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Comment (4 open)' }), { key: 'Escape' })).toBe(true)
   expect(screen.getByRole('button', { name: 'Comment (4 open)' }).getAttribute('aria-pressed')).toBe('false')
 })
 
