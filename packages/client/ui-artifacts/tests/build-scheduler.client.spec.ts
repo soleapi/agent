@@ -300,6 +300,16 @@ describe('changes while streaming', () => {
     scheduler.complete(5000)
   })
 
+  it('renames a board in its labels and progress, and ignores an unknown board', () => {
+    const { scheduler, run } = harness()
+    scheduler.board(HOME, 0, true, 0.6)
+    scheduler.rename('home', 'Desktop', 1440)
+    scheduler.rename('nowhere', 'Nothing', 1)
+    const frame = run(500)
+    expect(frame.boards.map(board => [board.id, board.name, board.width])).toEqual([['home', 'Desktop', 1440]])
+    expect(frame.cursors.map(cursor => cursor.boardName)).toEqual(['Desktop'])
+  })
+
   it('speeds up when the drawing falls behind the stream, at most to the catch-up limit', () => {
     const { scheduler, run } = harness()
     scheduler.board(HOME, 0, false, 0.6)
