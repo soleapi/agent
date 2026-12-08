@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Frame documents inline their relative scripts, styles, and SVG images behind the policy and the runtime. */
 import { expect, it } from 'vitest'
-import { buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
+import { buildDraftDocument, buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, draftFrameCsp, FRAME_CSP } from '../src/client/frame/document.ts'
 
 const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1', theme: 'light' as const, viewport: { width: 1280, height: 800 } }
 
@@ -240,4 +240,31 @@ it('treats references and paths that are not valid URLs as unresolvable, and tex
   const odd = new Map([['/\\[.html', '<img src="cut.svg">'], ['cut.svg', '<svg/>']])
   const preview = parse(buildPreviewDocument({ entry: '/\\[.html', files: odd, theme: 'light' }))
   expect(preview.querySelector('img')?.getAttribute('src')).toBe('cut.svg')
+})
+
+it('starts a page-mode build in a framed page that names one', () => {
+  const files = new Map([['index.html', '<h1>Hi</h1>']])
+  const plain = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files })
+  expect(parse(plain.html).querySelector('script')!.textContent).toMatch(/,undefined\);document\.currentScript\.remove\(\);$/u)
+  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, build: { unitLimit: 300, minSize: 6, hold: true } })
+  const runtime = parse(built.html).querySelector('script')!.textContent
+  expect(runtime).toContain('\\"build\\":{\\"mode\\":\\"page\\",\\"entry\\":\\"index.html\\",\\"scriptNonce\\":\\"\\",\\"unitLimit\\":300,\\"minSize\\":6,\\"hold\\":true}')
+  expect(runtime).not.toMatch(/,undefined\);document\.currentScript\.remove\(\);$/u)
+})
+
+it('lets only scripts with the script nonce run in a draft frame, and marks its own head elements', () => {
+  expect(draftFrameCsp('abc')).toBe(FRAME_CSP.replace("script-src 'unsafe-inline' 'unsafe-eval' blob: data:", "script-src 'nonce-abc'"))
+  expect(draftFrameCsp('abc').split('; ').filter(directive => directive.startsWith('script-src'))).toEqual(["script-src 'nonce-abc'"])
+  const html = buildDraftDocument({ entry: 'pages/index.html', nonce: 'n', scriptNonce: 'sn', theme: 'dark', viewport: null, build: { unitLimit: 400, minSize: 6 } })
+  const doc = parse(html)
+  expect(html.startsWith('<!doctype html><html')).toBe(true)
+  expect(doc.documentElement.getAttribute('data-theme')).toBe('dark')
+  expect(doc.body.innerHTML).toBe('')
+  expect([...doc.head.children].map(element => [element.localName, element.hasAttribute('data-dsh-frame')])).toEqual([
+    ['meta', true], ['meta', true], ['meta', true], ['script', false],
+  ])
+  expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content')).toBe(draftFrameCsp('sn'))
+  const script = doc.querySelector('script')!
+  expect(script.getAttribute('nonce')).toBe('sn')
+  expect(script.textContent).toContain('\\"build\\":{\\"mode\\":\\"draft\\",\\"hold\\":false,\\"entry\\":\\"pages/index.html\\",\\"scriptNonce\\":\\"sn\\",\\"unitLimit\\":400,\\"minSize\\":6}')
 })

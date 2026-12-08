@@ -436,3 +436,47 @@ describe('forwarded canvas input', () => {
     expect(preview.received).toEqual([])
   })
 })
+
+describe('build units', () => {
+  const unit = { id: '1.0:h1', kind: 'heading', x: 80, y: 168, width: 600, height: 84, text: 37, digest: '0a1b2c3d' }
+
+  it('passes validated unit batches to the frame\'s build handlers and reports malformed ones', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const onUnits = vi.fn()
+    const onMalformed = vi.fn()
+    hub.connect('art_1', a.target, 'n', { mode: 'read-only' }, { onUnits, onMalformed })
+    a.send({ type: 'units', units: [unit], removed: ['0:nav'] })
+    a.send({ type: 'units', units: [{ ...unit, x: Number.NaN }], removed: [] })
+    a.send({ type: 'units', units: [{ ...unit, kind: 'script' }], removed: [] })
+    a.send({ type: 'units', removed: [] })
+    await settle()
+    expect(onUnits.mock.calls).toEqual([[{ units: [unit], removed: ['0:nav'] }]])
+    expect(onMalformed).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops the units of a frame without build handlers', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const ha = handlers()
+    hub.connect('art_1', a.target, 'n', ha.access)
+    a.send({ type: 'units', units: [unit], removed: [] })
+    await settle()
+    expect(ha.diagnostics).toEqual([])
+  })
+
+  it('sends draft text, reveals, and the end of the build to the frame', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const link = hub.connect('art_1', a.target, 'n', { mode: 'read-only' }, { onUnits: vi.fn(), onMalformed: vi.fn() })
+    link.draft({ html: '<h1>Hi', styles: { 'a.css': 'h1{}' }, fonts: '', scripts: {} })
+    link.reveal([{ id: '1.0:h1', ms: 300 }])
+    link.endBuild()
+    await settle()
+    expect(a.received).toEqual([
+      { type: 'draft', html: '<h1>Hi', styles: { 'a.css': 'h1{}' }, fonts: '', scripts: {} },
+      { type: 'build-reveal', units: [{ id: '1.0:h1', ms: 300 }] },
+      { type: 'build-end' },
+    ])
+  })
+})

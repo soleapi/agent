@@ -6,11 +6,15 @@
  * height reports go to the owner, which sizes the board; canvas keys, wheel events, and middle-button drags the page
  * forwards go to the owner, which moves the canvas. The owner announces application theme and board viewport changes
  * to every frame, read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an
- * owner, and is never asked to forward input.
+ * owner, and is never asked to forward input. A frame connected with build handlers reports its build units to them,
+ * each batch validated field by field, and receives the page text of a draft, unit reveals, and the build's end;
+ * a frame without build handlers has its unit reports dropped.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
 import { canvasShortcut, zoomDirection, type KeyInput, type WheelInput } from '../canvas-input.ts'
+import { parseUnitBatch, type UnitBatch } from '../build/units.ts'
 import type { PageSize } from '../page-height.ts'
+import type { BuildParentMessage } from './build.ts'
 import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
 import type { FrameViewport } from './viewport.ts'
 
@@ -77,6 +81,27 @@ export interface FrameLink {
    * @param viewport - the board's set size, or null for a page that follows its frame's own size.
    */
   readonly viewport: (viewport: FrameViewport | null) => void
+  /**
+   * Send a draft frame the page's text so far, which its runtime sanitizes and merges into the page (see `build.ts`).
+   * @param draft - the page's text, the stylesheets it may link by path, the bundled fonts' stylesheet, and library
+   *   classic scripts by name; a script name already sent is not run again.
+   */
+  readonly draft: (draft: Omit<Extract<BuildParentMessage, { type: 'draft' }>, 'type'>) => void
+  /**
+   * Reveal build units; the first reveal also ends the hold of a published page being replayed.
+   * @param units - unit ids, each with its wipe's duration in milliseconds, 0 for at once.
+   */
+  readonly reveal: (units: readonly { readonly id: string; readonly ms: number }[]) => void
+  /** End the frame's build: every unit shows and no more units are reported. */
+  readonly endBuild: () => void
+}
+
+/** Where a frame that takes part in a build animation reports its units. */
+export interface FrameBuildHandlers {
+  /** A validated batch of new and changed units, and removed unit ids. */
+  readonly onUnits: (batch: UnitBatch) => void
+  /** The frame sent a malformed batch, which was dropped. */
+  readonly onMalformed: () => void
 }
 
 /** One problem a frame reported. */
@@ -126,6 +151,7 @@ export interface FrameStorageHost {
 interface Connection {
   readonly port: MessagePort
   readonly access: FrameAccess
+  readonly build: FrameBuildHandlers | undefined
   readonly inspections: Map<number, (inspection: FrameInspection | undefined) => void>
 }
 
@@ -206,11 +232,13 @@ export class FrameHub {
    * @param nonce - the nonce embedded in the frame's document.
    * @param access - whether the frame is interactive, with the handlers of its problems, link requests, and model
    *   requests, or read-only.
+   * @param build - where the units of a frame that takes part in a build animation go; without it, unit reports are
+   *   dropped.
    * @returns the frame's link, whose disconnector closes the channel.
    */
-  connect(artifact: string, target: Window, nonce: string, access: FrameAccess): FrameLink {
+  connect(artifact: string, target: Window, nonce: string, access: FrameAccess, build?: FrameBuildHandlers): FrameLink {
     const channel = new MessageChannel()
-    const connection: Connection = { port: channel.port1, access, inspections: new Map() }
+    const connection: Connection = { port: channel.port1, access, build, inspections: new Map() }
     const peers = this.frames.get(artifact) ?? new Set<Connection>()
     this.frames.set(artifact, peers)
     peers.add(connection)
@@ -240,6 +268,9 @@ export class FrameHub {
       }),
       theme: (theme) => { this.reply(connection, { type: 'theme', theme }) },
       viewport: (viewport) => { this.reply(connection, { type: 'viewport', viewport }) },
+      draft: (draft) => { this.reply(connection, { type: 'draft', ...draft }) },
+      reveal: (units) => { this.reply(connection, { type: 'build-reveal', units }) },
+      endBuild: () => { this.reply(connection, { type: 'build-end' }) },
     }
   }
 
@@ -285,6 +316,13 @@ export class FrameHub {
       case 'pan': {
         const input = parseInput(data)
         if (input !== undefined) handlers?.onInput(input)
+        return
+      }
+      case 'units': {
+        if (from.build === undefined) return
+        const batch = parseUnitBatch(data)
+        if (batch === undefined) from.build.onMalformed()
+        else from.build.onUnits(batch)
         return
       }
       case 'inspected': {

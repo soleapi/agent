@@ -168,14 +168,19 @@ export function parsePartialJson(text: string): unknown {
   return new PartialParser(text).value()
 }
 
-/** Items of an array argument that are objects. */
-function items(args: ToolArgs, key: string): PartialObject[] {
+/**
+ * Items of an array argument that are objects, as far as they have streamed.
+ * @param args - the call's arguments at their current length.
+ * @param key - name of the array argument.
+ * @returns the object items, each with the fields parsed so far; empty when the argument has not begun.
+ */
+export function items(args: ToolArgs, key: string): Readonly<Record<string, unknown>>[] {
   const raw = args.rawValue(key, { step: RAW_STEP })
   const parsed = raw === undefined ? undefined : parsePartialJson(raw)
   return Array.isArray(parsed) ? parsed.filter((item): item is PartialObject => typeof item === 'object' && item !== null && !Array.isArray(item)) : []
 }
 
-function field(item: PartialObject, key: string): string | undefined {
+function field(item: Readonly<PartialObject>, key: string): string | undefined {
   const value = item[key]
   return typeof value === 'string' ? value : undefined
 }

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /** The frame runtime replaces browser storage, answers local fetches offline, and talks only over the handed-over port. */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { BuildParentMessage, FrameBuildInit } from '../src/client/frame/build.ts'
 import { artifactFrameRuntime } from '../src/client/frame/runtime.ts'
 import { rewriteViewportUnits } from '../src/client/frame/viewport.ts'
 
@@ -456,6 +457,40 @@ it('reports the frame size in a window without a visual viewport', () => {
   artifactFrameRuntime({ nonce: 'n', storage: {}, files: {}, entry: 'index.html', viewport: { width: 640, height: 480 } }, other, rewriteViewportUnits)
   expect([other.innerWidth, other.innerHeight, other.visualViewport]).toEqual([640, 480, null])
   // jsdom tears down a removed frame's document while the runtime still observes it, so the frame stays.
+})
+
+it('starts the build its init names and passes it the parent\'s draft, reveal, and end messages', async () => {
+  const frameWindow = (): Window & typeof globalThis => {
+    const frame = document.createElement('iframe')
+    document.body.append(frame)
+    const created = frame.contentWindow as Window & typeof globalThis
+    Object.defineProperty(created, 'visualViewport', { configurable: true, value: null })
+    adoptable(created)
+    created.ResizeObserver = window.ResizeObserver
+    created.fetch = window.fetch
+    return created
+  }
+  const receive = vi.fn((_message: BuildParentMessage) => {})
+  const build = vi.fn((_init: FrameBuildInit, _win: Window) => ({ receive }))
+  const init = { mode: 'draft', unitLimit: 400, minSize: 6, hold: false, entry: 'index.html', scriptNonce: 's' } as const
+  artifactFrameRuntime({ nonce: 'b', storage: {}, files: {}, entry: 'index.html', viewport: null }, frameWindow(), rewriteViewportUnits, build)
+  artifactFrameRuntime({ nonce: 'b', storage: {}, files: {}, entry: 'index.html', viewport: null, build: init }, frameWindow(), rewriteViewportUnits)
+  expect(build).not.toHaveBeenCalled()
+  const other = frameWindow()
+  artifactFrameRuntime({ nonce: 'c', storage: {}, files: {}, entry: 'index.html', viewport: null, build: init }, other, rewriteViewportUnits, build)
+  expect(build.mock.calls[0]?.[0]).toEqual(init)
+  expect(build.mock.calls[0]?.[1] === other).toBe(true)
+  const next = new MessageChannel()
+  other.dispatchEvent(new other.MessageEvent('message', { data: { type: 'dsh-artifact-port', nonce: 'c' }, source: other.parent, ports: [next.port2] }))
+  const messages = [
+    { type: 'draft', html: '<p>', styles: {}, fonts: '', scripts: {} },
+    { type: 'build-reveal', units: [{ id: '0:p', ms: 0 }] },
+    { type: 'build-end' },
+  ]
+  for (const message of messages) next.port1.postMessage(message)
+  await settle()
+  expect(receive.mock.calls.map(([message]) => message)).toEqual(messages)
+  next.port1.close()
 })
 
 describe('canvas input', () => {

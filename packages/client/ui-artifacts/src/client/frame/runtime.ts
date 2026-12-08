@@ -27,8 +27,13 @@
  * The rewritten lengths read custom properties the runtime defines on the root element in a style sheet the document
  * adopts, which `document.styleSheets` does not list; without a board viewport they hold one native viewport unit, so
  * the page follows its frame.
+ *
+ * When its init names a build, the runtime also installs the build runtime of `build.ts`, passed to it as an argument,
+ * which reports the page's build units and hides them until the parent reveals them; the parent's `draft`,
+ * `build-reveal`, and `build-end` messages go to it, and without a build they are ignored.
  */
 
+import type { artifactBuildRuntime, BuildParentMessage, FrameBuildInit, FrameUnitsMessage } from './build.ts'
 import type { FrameViewport, rewriteViewportUnits } from './viewport.ts'
 
 /** Light or dark application theme a frame follows. */
@@ -46,6 +51,8 @@ export interface FrameRuntimeInit {
   readonly entry: string
   /** Viewport size the page is laid out for, or null when the page follows the frame's own size. */
   readonly viewport: FrameViewport | null
+  /** Build animation of the frame (see `build.ts`); absent for a frame that takes no part in one. */
+  readonly build?: FrameBuildInit | undefined
 }
 
 /** One message the frame sends to the parent. */
@@ -102,6 +109,8 @@ export type FrameMessage =
   }
   /** One step of a middle-button drag over the page, in screen coordinates. */
   | { readonly type: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
+  /** New and changed build units of the page, and removed ids; sent only by a frame with a build. */
+  | FrameUnitsMessage
 
 /** One message the parent sends to the frame. */
 export type ParentMessage =
@@ -118,6 +127,8 @@ export type ParentMessage =
   | { readonly type: 'forward-input' }
   /** The board viewport changed, or null when the page now follows the frame's own size. */
   | { readonly type: 'viewport'; readonly viewport: FrameViewport | null }
+  /** A build message, which only a frame with a build acts on. */
+  | BuildParentMessage
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -136,8 +147,11 @@ export interface PortHandover {
  * @param init - values the parent embedded.
  * @param win - the frame window.
  * @param rewrite - the viewport unit rewriter, passed in because the runtime closes over nothing.
+ * @param build - the build runtime, passed in when `init.build` is set.
  */
-export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeof globalThis, rewrite: typeof rewriteViewportUnits): void {
+export function artifactFrameRuntime(
+  init: FrameRuntimeInit, win: Window & typeof globalThis, rewrite: typeof rewriteViewportUnits, build?: typeof artifactBuildRuntime,
+): void {
   const queue: unknown[] = []
   let port: MessagePort | undefined
   const send = (message: unknown): void => {
@@ -339,6 +353,7 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
     ...cssText,
     set(this: CSSStyleDeclaration, value: unknown) { cssText?.set?.call(this, typeof value === 'string' ? fix(value) : value) },
   })
+  const builder = init.build === undefined || build === undefined ? undefined : build(init.build, win, send, fix)
   const setViewport = (viewport: FrameViewport | null): void => {
     if (viewport?.width === board?.width && viewport?.height === board?.height) return
     board = viewport
@@ -398,6 +413,11 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         return
       case 'viewport':
         setViewport(message.viewport)
+        return
+      case 'draft':
+      case 'build-reveal':
+      case 'build-end':
+        builder?.receive(message)
         return
     }
   }

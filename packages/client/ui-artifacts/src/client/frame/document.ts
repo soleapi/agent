@@ -8,9 +8,11 @@
  * URLs ahead of the page's own styles, so they load without the network. The content security policy and the runtime
  * precede any artifact content in the head, so the policy governs every artifact script and no artifact script runs
  * before the storage replacements are installed. Framed and previewed documents carry the application theme as
- * `data-theme` on their root element; a standalone copy carries none.
+ * `data-theme` on their root element; a standalone copy carries none. A framed document can carry a published page's
+ * build, and a draft document is an empty page with a draft build whose policy runs only scripts with its script nonce.
  */
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import { artifactBuildRuntime, type FrameBuildInit } from './build.ts'
 import { fontStylesheet, svgWithFonts, type FrameFontStyles } from './fonts.ts'
 import type { FrameLibraryBundle } from './libraries.ts'
 import { artifactFrameRuntime, type FrameRuntimeInit, type FrameTheme } from './runtime.ts'
@@ -53,6 +55,11 @@ export interface FrameDocumentInput {
    * later changes reach the runtime over the channel.
    */
   readonly viewport: FrameViewport | null
+  /**
+   * Unit limit, minimum unit size, and hold of a published page being replayed (see `build.ts`); absent for a page
+   * that is not.
+   */
+  readonly build?: Pick<FrameBuildInit, 'unitLimit' | 'minSize' | 'hold'> | undefined
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
@@ -79,23 +86,78 @@ export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   doc.documentElement.setAttribute('data-theme', input.theme)
   const init: FrameRuntimeInit = {
     nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry, viewport: input.viewport,
+    ...input.build === undefined ? {} : { build: { mode: 'page', entry: input.entry, scriptNonce: '', ...input.build } },
   }
-  const runtime = doc.createElement('script')
-  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
-  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window,${rewriteViewportUnits.toString()});document.currentScript.remove();`
-  doc.head.prepend(...policyMetas(doc), runtime)
+  doc.head.prepend(...policyMetas(doc, FRAME_CSP), runtimeScript(doc, init))
   return finish(doc, missing)
 }
 
+/** The runtime's script element, which removes itself once it ran. */
+function runtimeScript(doc: Document, init: FrameRuntimeInit): HTMLScriptElement {
+  const runtime = doc.createElement('script')
+  const build = init.build === undefined ? 'undefined' : artifactBuildRuntime.toString()
+  // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
+  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window,${rewriteViewportUnits.toString()},${build});document.currentScript.remove();`
+  return runtime
+}
+
 /** The network-off policy and the no-referrer policy, which precede everything else in a sandboxed document's head. */
-function policyMetas(doc: Document): [HTMLMetaElement, HTMLMetaElement] {
+function policyMetas(doc: Document, csp: string): [HTMLMetaElement, HTMLMetaElement] {
   const policy = doc.createElement('meta')
   policy.setAttribute('http-equiv', 'Content-Security-Policy')
-  policy.setAttribute('content', FRAME_CSP)
+  policy.setAttribute('content', csp)
   const referrer = doc.createElement('meta')
   referrer.setAttribute('name', 'referrer')
   referrer.setAttribute('content', 'no-referrer')
   return [policy, referrer]
+}
+
+/**
+ * Policy of a draft frame: {@link FRAME_CSP}, except that only scripts carrying the frame's script nonce run, which are
+ * the runtime and the bundled library scripts the parent sends; no page script, event handler attribute, or
+ * `javascript:` URL can run even if one passed the runtime's sanitizing.
+ * @param scriptNonce - the frame's script nonce.
+ * @returns the policy.
+ */
+export function draftFrameCsp(scriptNonce: string): string {
+  return FRAME_CSP.replace("script-src 'unsafe-inline' 'unsafe-eval' blob: data:", `script-src 'nonce-${scriptNonce}'`)
+}
+
+/** What a draft frame starts from; its page arrives later over the channel. */
+export interface DraftDocumentInput {
+  /** Path of the page being written, against which its linked stylesheets resolve. */
+  readonly entry: string
+  readonly nonce: string
+  /** Random token the frame's own scripts carry; distinct from `nonce`, which binds the channel. */
+  readonly scriptNonce: string
+  readonly theme: FrameTheme
+  readonly viewport: FrameViewport | null
+  /** Unit limit and minimum unit size of the frame's build. */
+  readonly build: Pick<FrameBuildInit, 'unitLimit' | 'minSize'>
+}
+
+/**
+ * Build the empty document of a draft board: the runtime with a draft-mode build, under {@link draftFrameCsp}. The page
+ * arrives later as `draft` messages, which the runtime sanitizes and merges (see `build.ts`). Every head element the
+ * document starts with is marked `data-dsh-frame`, so merging the page leaves it alone.
+ * @param input - entry, nonces, theme, viewport, and build limits.
+ * @returns the HTML.
+ */
+export function buildDraftDocument(input: DraftDocumentInput): string {
+  const doc = new DOMParser().parseFromString('<!doctype html><html><head></head><body></body></html>', 'text/html')
+  doc.documentElement.setAttribute('data-theme', input.theme)
+  const init: FrameRuntimeInit = {
+    nonce: input.nonce, storage: {}, files: {}, entry: input.entry, viewport: input.viewport,
+    build: { mode: 'draft', hold: false, entry: input.entry, scriptNonce: input.scriptNonce, ...input.build },
+  }
+  const runtime = runtimeScript(doc, init)
+  runtime.setAttribute('nonce', input.scriptNonce)
+  doc.head.prepend(...policyMetas(doc, draftFrameCsp(input.scriptNonce)), runtime)
+  const html = finish(doc, []).html
+  // The runtime is gone once it ran; the other head elements stay through every merge.
+  const marked = new DOMParser().parseFromString(html, 'text/html')
+  for (const element of marked.head.children) if (element.localName !== 'script') element.setAttribute('data-dsh-frame', '')
+  return `<!doctype html>${marked.documentElement.outerHTML}`
 }
 
 /**
@@ -122,7 +184,7 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
   doc.documentElement.setAttribute('data-theme', input.theme)
   // Links left after stylesheet inlining can only name other origins; a DNS prefetch hint escapes the frame policy.
   for (const element of doc.querySelectorAll('script, link')) element.remove()
-  doc.head.prepend(...policyMetas(doc))
+  doc.head.prepend(...policyMetas(doc, FRAME_CSP))
   return finish(doc, []).html
 }
 

@@ -113,9 +113,20 @@ function sourceDiagnostic(problem: SourceProblem, t: TranslateNS<typeof NS>): Fr
   }
 }
 
-function isHello(data: unknown, nonce: string): boolean {
-  return typeof data === 'object' && data !== null && 'type' in data && data.type === 'dsh-artifact-hello'
+/**
+ * The window of a frame whose own document sent the hello carrying the frame's nonce.
+ * @param frame - the frame element, or null before it mounts.
+ * @param event - a message the parent window received.
+ * @param nonce - the frame's nonce.
+ * @returns the frame's window, or undefined when the message is anything else.
+ */
+export function helloSource(frame: HTMLIFrameElement | null, event: MessageEvent, nonce: string): Window | undefined {
+  const target = frame?.contentWindow
+  if (target === null || target === undefined || event.source !== target) return undefined
+  const data: unknown = event.data
+  const hello = typeof data === 'object' && data !== null && 'type' in data && data.type === 'dsh-artifact-hello'
     && 'nonce' in data && data.nonce === nonce
+  return hello ? target : undefined
 }
 
 /**
@@ -223,9 +234,9 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     const current: FrameConnection = { loads: 0, problems: [], stopped: false }
     connection.current = current
     const onMessage = (event: MessageEvent): void => {
-      const target = frame.current?.contentWindow
-      if (current.link !== undefined || current.stopped || target === null || target === undefined || event.source !== target) return
-      if (!isHello(event.data, built.nonce)) return
+      if (current.link !== undefined || current.stopped) return
+      const target = helloSource(frame.current, event, built.nonce)
+      if (target === undefined) return
       clearTimeout(current.timer)
       const channel: FrameAccess = mode === 'read-only' ? { mode } : {
         mode,
