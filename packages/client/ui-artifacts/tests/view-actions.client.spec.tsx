@@ -301,6 +301,27 @@ it('shows only the newest move\'s result and returns a refused board to its save
   drag()
   expect(await screen.findByText('Not saved: disk full')).toBeTruthy()
   await waitFor(() => { expect(left()).toBe(third) })
+
+  // Positions read back after a refusal, and a refusal, change nothing once a newer drop has started.
+  const reread = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const unsettled = (): Promise<readonly ArtifactBoardPosition[]> => Promise.withResolvers<readonly ArtifactBoardPosition[]>().promise
+  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(unsettled())
+  vi.mocked(data.layout).mockReturnValueOnce(reread.promise)
+  drag()
+  expect(await screen.findByText('Not saved: busy')).toBeTruthy()
+  await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(4) })
+  drag()
+  const fourth = left()
+  await act(async () => { reread.resolve([{ board: 'doc', x: 1, y: 1 }]); await reread.promise })
+  expect(left()).toBe(fourth)
+  const refused = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  vi.mocked(data.moveBoard).mockReturnValueOnce(refused.promise).mockReturnValueOnce(unsettled())
+  drag()
+  drag()
+  const fifth = left()
+  await act(async () => { refused.reject(new Error('stale')); await refused.promise.catch((_refused: unknown) => undefined) })
+  expect(screen.queryByText('Not saved: stale')).toBeNull()
+  expect(left()).toBe(fifth)
 })
 
 it('hands errors of the newest version to the agent after sending the waiting report', async () => {
