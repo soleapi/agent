@@ -6,11 +6,12 @@
  * the runtime's `fetch`. Bundled libraries the board uses enter as an import map of `data:` module URLs and as inlined
  * classic scripts, so they load without the network. The content security
  * policy and the runtime precede any artifact content in the head, so the policy governs every artifact script and no
- * artifact script runs before the storage replacements are installed.
+ * artifact script runs before the storage replacements are installed. Framed and previewed documents carry the
+ * application theme as `data-theme` on their root element; a standalone copy carries none.
  */
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import type { FrameLibraryBundle } from './libraries.ts'
-import { artifactFrameRuntime, type FrameRuntimeInit } from './runtime.ts'
+import { artifactFrameRuntime, type FrameRuntimeInit, type FrameTheme } from './runtime.ts'
 
 /**
  * Policy of every artifact frame: inline and same-document code may run, nothing may reach the network, and the
@@ -40,10 +41,15 @@ export interface FrameDocumentInput {
   readonly libraries?: FrameLibraryBundle | undefined
   readonly storage: Readonly<Record<string, string>>
   readonly nonce: string
+  /** Application theme when the frame is built; later changes reach the runtime over the channel. */
+  readonly theme: FrameTheme
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
 export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files' | 'libraries'>
+
+/** A page still being written, and the application theme its preview shows. */
+export type PreviewDocumentInput = Pick<FrameDocumentInput, 'entry' | 'files' | 'theme'>
 
 /** The built document and the references it could not resolve. */
 export interface FrameDocument {
@@ -54,11 +60,12 @@ export interface FrameDocument {
 
 /**
  * Build one board's frame document.
- * @param input - board kind and entry, the version's files, page storage, and the port nonce.
+ * @param input - board kind and entry, the version's files, page storage, the port nonce, and the application theme.
  * @returns the HTML and the unresolved references.
  */
 export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
+  doc.documentElement.setAttribute('data-theme', input.theme)
   const init: FrameRuntimeInit = { nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry }
   const runtime = doc.createElement('script')
   // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
@@ -93,11 +100,12 @@ export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDo
  * Build a static preview of a page that is still being written: its stylesheets and SVG images inlined, every script
  * and remaining link removed, and the network-off policy first in the head. The preview frame also runs no scripts;
  * removing them keeps partial script text out of the document.
- * @param input - the page's entry and the files written so far; the entry may end anywhere.
+ * @param input - the page's entry, the files written so far, where the entry may end anywhere, and the application theme.
  * @returns the HTML.
  */
-export function buildPreviewDocument(input: Omit<StandaloneDocumentInput, 'kind'>): string {
-  const { doc } = assemble({ ...input, kind: 'html' })
+export function buildPreviewDocument(input: PreviewDocumentInput): string {
+  const { doc } = assemble({ entry: input.entry, files: input.files, kind: 'html' })
+  doc.documentElement.setAttribute('data-theme', input.theme)
   // Links left after stylesheet inlining can only name other origins; a DNS prefetch hint escapes the frame policy.
   for (const element of doc.querySelectorAll('script, link')) element.remove()
   doc.head.prepend(...policyMetas(doc))

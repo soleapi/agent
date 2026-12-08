@@ -26,8 +26,8 @@ import { LibraryPage, type LibraryInjected } from './LibraryPage.tsx'
 import { observeLibrary } from './library-source.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 
-/** Required Client services. */
-export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
+/** Required Client services; `theme` publishes the `useTheme` prop the panel, cards, and library read. */
+export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'theme']
 
 /** Main panel and sidebar entry id of the library. */
 export const LIBRARY_PANEL = 'artifacts' as MainPanelId

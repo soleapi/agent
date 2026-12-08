@@ -263,3 +263,12 @@ it('reports the content height and the viewport height once per change, after re
   expect(sent.at(-1)).toEqual({ type: 'size', height: 900, viewport: 2400 })
   expect(sent).toHaveLength(3)
 })
+
+it('sets the application theme the parent announces on the root element', async () => {
+  channel.port1.postMessage({ type: 'theme', theme: 'dark' })
+  await settle()
+  expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+  channel.port1.postMessage({ type: 'theme', theme: 'light' })
+  await settle()
+  expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+})

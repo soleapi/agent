@@ -44,6 +44,8 @@ async function fixture() {
   const openResource = vi.fn()
   ctx.provide('sidebarRight', { openResource } as never)
   ctx.provide('locale', new LocaleRuntime(ctx))
+  // The plugin waits for the theme service, whose owner publishes the `useTheme` prop its components read.
+  ctx.provide('theme', {} as never)
   await ctx.plugin(SlotRegistry)
   ctx.slots.register({ name: 'root', children: {
     'main': { kind: 'keyed', scope: 'root' },

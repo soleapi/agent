@@ -10,6 +10,7 @@ import type { ArtifactData } from '../src/client/data.ts'
 import { LibraryPage, libraryOrder, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { en } from '../src/client/locales.ts'
+import { themeSource } from './view-fixture.client.ts'
 
 afterEach(cleanup)
 
@@ -39,7 +40,7 @@ function show(snapshot: LibrarySnapshot, overrides: Partial<LibraryPageProps> = 
   const useThumbnailLoads = <T,>(select: (value: number | undefined) => T) => select(undefined)
   const usePageHeightLimit = <T,>(select: (value: number | undefined) => T) => select(undefined)
   const props = {
-    t: makeTranslate(en), useLibrary, useThumbnailLoads, usePageHeightLimit, data, pin, remove, openSession: undefined, ...overrides,
+    t: makeTranslate(en), useLibrary, useThumbnailLoads, usePageHeightLimit, useTheme: themeSource('light'), data, pin, remove, openSession: undefined, ...overrides,
   }
   render(<LibraryPage {...props as Partial<LibraryPageProps> as LibraryPageProps} />)
   return { pin, remove }

@@ -3,12 +3,12 @@
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
  * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them; content
- * height reports go to the owner, which sizes the board. A read-only frame, such as a library thumbnail, reaches neither
- * the Host nor an owner.
+ * height reports go to the owner, which sizes the board. The owner announces application theme changes to every frame,
+ * read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an owner.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
 import type { PageSize } from '../page-height.ts'
-import type { ParentMessage, PortHandover } from './runtime.ts'
+import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
 
 /** Largest batch of storage writes one message may carry. */
 const MAX_WRITES = 1000
@@ -42,6 +42,11 @@ export interface FrameLink {
    * @returns the element description, or undefined when the frame does not answer in time.
    */
   readonly inspect: (x: number, y: number) => Promise<FrameInspection | undefined>
+  /**
+   * Tell the frame the application theme, which its runtime sets as `data-theme` on the page's root element.
+   * @param theme - the resolved light or dark application theme.
+   */
+  readonly theme: (theme: FrameTheme) => void
 }
 
 /** One problem a frame reported. */
@@ -197,6 +202,7 @@ export class FrameHub {
         const message: ParentMessage = { type: 'inspect', id, x, y }
         channel.port1.postMessage(message)
       }),
+      theme: (theme) => { this.reply(connection, { type: 'theme', theme }) },
     }
   }
 

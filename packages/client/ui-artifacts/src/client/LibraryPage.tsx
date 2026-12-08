@@ -1,9 +1,10 @@
 /** The Artifacts library page: every artifact on this computer, filterable by kind and workspace, and one open artifact. */
 import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactRecord, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
-import { Button, Input, Modal, SegmentedControl, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Input, Modal, SegmentedControl, StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { ArtifactView } from './ArtifactView.tsx'
 import type { ArtifactData } from './data.ts'
@@ -54,13 +55,14 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
 /**
  * Render the library: a filter bar, the artifact cards with their thumbnails, and an empty or no-match state; selecting
  * a card shows the artifact in place with its actions. Thumbnail previews and loading slots are shared by every card
- * while the page is mounted.
- * @param props - library mirror, actions, and copy.
+ * while the page is mounted. Thumbnails and the open artifact follow the application's light or dark theme.
+ * @param props - library mirror, application theme, actions, and copy.
  * @returns the page.
  */
 export function LibraryPage(props: LibraryPageProps) {
-  const { useLibrary, useThumbnailLoads, usePageHeightLimit, data, pin, remove, openSession, startChat, t } = props
+  const { useLibrary, useThumbnailLoads, usePageHeightLimit, useTheme, data, pin, remove, openSession, startChat, t } = props
   const { artifacts, connected } = useLibrary(snapshot => snapshot)
+  const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const thumbnailLoads = useThumbnailLoads(value => value) ?? ABSENT_THUMBNAIL_LOADS
   const pageHeightLimit = usePageHeightLimit(value => value) ?? ABSENT_PAGE_HEIGHT_LIMIT
   const [query, setQuery] = useState('')
@@ -119,14 +121,14 @@ export function LibraryPage(props: LibraryPageProps) {
             )}
           </header>
           {!connected && artifacts !== null && <p className={css.notice} role="status">{t('disconnected')}</p>}
-          {artifacts === null ? <p className={css.empty} role="status">{t('loading')}</p>
+          {artifacts === null ? <div className={css.loading} role="status"><StateDot state="ongoing" size={20} /><span>{t('loading')}</span></div>
             : ordered.length === 0 ? (
               <div className={css.empty}><p className={css.emptyTitle}>{t('libraryEmpty')}</p><p>{t('libraryEmptyHint')}</p></div>
             ) : shown.length === 0 ? <p className={css.empty}>{t('libraryNoMatch')}</p> : (
               <ul className={css.grid}>
                 {shown.map(artifact => (
                   <li key={artifact.id} className={css.card}>
-                    <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} hub={data.hub} t={t} />
+                    <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} hub={data.hub} theme={theme} t={t} />
                     <button type="button" className={css.cardMain} onClick={() => { setOpenId(artifact.id) }}>
                       <span className={css.title}>{artifact.pinned && <span className={css.pinned} aria-label={t('pin')}>● </span>}{artifact.title}</span>
                       <span className={css.detail}>
@@ -158,7 +160,7 @@ export function LibraryPage(props: LibraryPageProps) {
           </header>
           <div className={css.viewer}>
             <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} updatedAt={open.updatedAt}
-              data={data} pageHeightLimit={pageHeightLimit} t={t} discuss={startChat} />
+              data={data} pageHeightLimit={pageHeightLimit} theme={theme} t={t} discuss={startChat} />
           </div>
         </div>
       )}

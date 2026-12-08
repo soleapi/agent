@@ -5,7 +5,7 @@ import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, fakeData, hello, ID, LIMIT, observers, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, hello, ID, LIMIT, observers, settled, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -36,7 +36,7 @@ const plane = (): HTMLElement => document.querySelector<HTMLElement>('[style*="t
 
 it('shows a single board on the canvas, fitted to its width with its top near the top', async () => {
   const { data } = fakeData({ 1: snapshot(1, [desktop('page', 'html', 'index.html')], page) })
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await screen.findByTitle('PAGE')
   expect(screen.getByRole('group', { name: en.canvasLabel })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'PAGE · 1280' })).toBeTruthy()
@@ -51,7 +51,7 @@ it('grows an html board to its page, keeps a page that follows the frame height 
   const { data, handlers } = fakeData({
     1: snapshot(1, [desktop('page', 'html', 'index.html'), desktop('art', 'svg', 'a.svg', 1400)], { ...page, 'a.svg': '<svg/>' }),
   })
-  render(<ArtifactView pageHeightLimit={3000} id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={3000} id={ID} head={1} data={data} t={t} />)
   await connect('PAGE')
   await connect('ART')
   const [flowing, art] = handlers
@@ -66,7 +66,7 @@ it('grows an html board to its page, keeps a page that follows the frame height 
   act(() => { art!.onPageSize({ height: 5000, viewport: 800 }) })
   expect(shownHeight('ART')).toBe('800px')
 
-  fireEvent.click(screen.getByRole('button', { name: en.reload }))
+  chooseMore(en.reload)
   await settled()
   expect(shownHeight('PAGE')).toBe('800px')
   await connect('PAGE')
@@ -82,7 +82,7 @@ it('grows an html board to its page, keeps a page that follows the frame height 
 
 it('grows a Markdown board to its document', async () => {
   const { data } = fakeData({ 1: snapshot(1, [desktop('doc', 'markdown', 'a.md')], { 'a.md': '# Long' }) })
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await screen.findByRole('heading', { name: 'Long' })
   const box = screen.getByRole('region', { name: 'DOC' }).querySelector('[class*="boardBody"]')!.firstElementChild!.firstElementChild!
   const observer = observers.find(entry => entry.targets.has(box))!
@@ -100,7 +100,7 @@ it('fills the panel with one picked board, remembers the choice per artifact, an
   const { data, handlers } = fakeData({
     1: snapshot(1, [board('main', 'html', 'index.html'), board('side', 'markdown', 's.md', 500)], { ...page, 's.md': 'Side notes' }),
   })
-  const view = render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await connect('MAIN')
   fireEvent.click(screen.getByRole('tab', { name: en.viewFill }))
   expect(data.boardViews.read(ID)).toBe('fill')
@@ -118,7 +118,7 @@ it('fills the panel with one picked board, remembers the choice per artifact, an
   expect(screen.queryByTitle('MAIN')).toBeNull()
   view.unmount()
 
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect((await screen.findByRole('tab', { name: en.viewFill })).getAttribute('aria-selected')).toBe('true')
   expect(await screen.findByTitle('MAIN')).toBeTruthy()
   fireEvent.click(screen.getByRole('tab', { name: en.viewCanvas }))
@@ -130,20 +130,20 @@ it('fills the panel with one picked board, remembers the choice per artifact, an
 it('fills the panel without a board picker for one board and with nothing for none', async () => {
   const one = fakeData({ 1: snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'Only' }) })
   one.data.boardViews.write(ID, 'fill')
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={one.data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={one.data} t={t} />)
   expect(await screen.findByText('Only')).toBeTruthy()
   expect(screen.queryByRole('combobox', { name: en.boardPick })).toBeNull()
   cleanup()
   const none = fakeData({ 1: snapshot(1, [], { 'a.md': 'Unused' }) })
   none.data.boardViews.write(ID, 'fill')
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={none.data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={none.data} t={t} />)
   expect(await screen.findByRole('tab', { name: en.viewFill })).toBeTruthy()
   expect(document.querySelector(`#${ID}-boards-fill-panel [class*="single"]`)!.childElementCount).toBe(0)
 })
 
 it('anchors a comment at the page point on a grown board and adds the page scroll on a board at its set height', async () => {
   const { data, handlers, inspect } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], page) })
-  render(<ArtifactView pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await connect('MAIN')
   act(() => {
     handlers[0]!.onPageSize({ height: 1200, viewport: 300 })
@@ -156,14 +156,14 @@ it('anchors a comment at the page point on a grown board and adds the page scrol
     fireEvent.click(screen.getByRole('button', { name: en.commentPost }))
     await screen.findByRole('button', { name: new RegExp(`: ${text}$`, 'u') })
   }
-  fireEvent.click(screen.getByRole('button', { name: en.commentMode }))
+  fireEvent.click(screen.getByRole('button', { name: 'Comment (0 open)' }))
   // The grown frame does not scroll, so the page point is the board point.
   inspect.mockResolvedValueOnce({ selector: 'footer', scrollX: 0, scrollY: 0 })
   await place(40, 1100, 'Grown')
   expect(data.addComment).toHaveBeenLastCalledWith(ID, expect.objectContaining({ anchor: { x: 40, y: 1100, selector: 'footer' } }))
   expect(screen.getByRole('button', { name: 'Comment 1: Grown' }).style.top).toBe('1100px')
 
-  fireEvent.click(screen.getByRole('button', { name: en.reload }))
+  chooseMore(en.reload)
   await settled()
   expect(shownHeight('MAIN')).toBe('300px')
   await connect('MAIN')

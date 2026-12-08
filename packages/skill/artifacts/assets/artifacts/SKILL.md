@@ -34,7 +34,7 @@ Before writing a new page, or restyling one, read `references/design.md` with th
 - To remember data between visits, use `localStorage`; DSH keeps it on this computer for this artifact. `sessionStorage` lasts only while the page is open. IndexedDB and cookies do not work.
 - `alert`, `confirm`, `prompt`, downloads, and popups are blocked. Build dialogs into the page. Ordinary links to `http` and `https` sites open in the user's browser after they confirm.
 - A page that needs the model, such as a writing helper or a quiz generator, can call `await window.dsh.ask(prompt)`, which resolves with the answer text or rejects with the reason. The user approves each page's requests, and the feature may be turned off, so handle a rejection in the page.
-- Pages must read well at the board's width, in both light and dark color schemes.
+- Pages must read well at the board's width, in both light and dark color schemes. Pages follow the user's light or dark appearance: `prefers-color-scheme` and `light-dark()` match it, and `<html>` carries `data-theme="light"` or `data-theme="dark"`, which changes while the page stays open. Script that picks colors itself, such as a canvas or a chart, reads `document.documentElement.dataset.theme` and redraws when a `MutationObserver` sees it change.
 
 ## Libraries
 

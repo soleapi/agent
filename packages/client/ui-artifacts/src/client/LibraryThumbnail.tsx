@@ -4,6 +4,7 @@ import type { ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ArtifactFrame } from './ArtifactFrame.tsx'
 import type { FrameHub } from './frame/bridge.ts'
+import type { FrameTheme } from './frame/runtime.ts'
 import type { NS } from './locales.ts'
 import { thumbnailScale, type LoadSlots, type PreviewCache, type ThumbnailPreview } from './thumbnail.ts'
 import css from './LibraryPage.module.css'
@@ -19,6 +20,8 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
   /** Loading slots shared by the library's page miniatures. */
   readonly slots: LoadSlots
   readonly hub: FrameHub
+  /** Resolved application theme, which a page miniature follows. */
+  readonly theme: FrameTheme
 }
 
 /**
@@ -26,10 +29,10 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
  * board: an SVG as an image, a Markdown excerpt styled as a page, or a page as a scaled, read-only live miniature that
  * loads when a slot is free. The miniature unmounts when the card leaves the view, and the placeholder returns when a
  * preview cannot be read or shown. The whole thumbnail is hidden from assistive technology and cannot take focus.
- * @param props - artifact, shared previews and slots, the frame hub, and copy.
+ * @param props - artifact, shared previews and slots, the frame hub, the application theme, and copy.
  * @returns the thumbnail.
  */
-export function LibraryThumbnail({ artifact, previews, slots, hub, t }: LibraryThumbnailProps) {
+export function LibraryThumbnail({ artifact, previews, slots, hub, theme, t }: LibraryThumbnailProps) {
   const { id, head, kinds } = artifact
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const [visible, setVisible] = useState(false)
@@ -77,7 +80,7 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, t }: LibraryT
         </div>
       )}
       {preview?.kind === 'html' && visible && (
-        <Miniature key={shown?.head} artifact={id} preview={preview} slots={slots} hub={hub} t={t} />
+        <Miniature key={shown?.head} artifact={id} preview={preview} slots={slots} hub={hub} theme={theme} t={t} />
       )}
     </div>
   )
@@ -89,6 +92,8 @@ interface MiniatureProps extends PropsLocale<typeof NS> {
   readonly preview: ThumbnailPreview & { readonly kind: 'html' }
   readonly slots: LoadSlots
   readonly hub: FrameHub
+  /** Resolved application theme, which a page miniature follows. */
+  readonly theme: FrameTheme
 }
 
 /**
@@ -96,7 +101,7 @@ interface MiniatureProps extends PropsLocale<typeof NS> {
  * slot is released when the document loads, when the frame stops, or when the miniature unmounts; the frame stays
  * hidden until its document loads.
  */
-function Miniature({ artifact, preview, slots, hub, t }: MiniatureProps) {
+function Miniature({ artifact, preview, slots, hub, theme, t }: MiniatureProps) {
   const [state, setState] = useState<'waiting' | 'loading' | 'loaded' | 'stopped'>('waiting')
   const release = useRef<(() => void) | undefined>(undefined)
 
@@ -112,7 +117,7 @@ function Miniature({ artifact, preview, slots, hub, t }: MiniatureProps) {
     <div className={css.thumbFrame} data-loaded={state === 'loaded' || undefined} style={{
       width: board.width, height: board.height, transform: `translate(-50%, -50%) scale(${String(thumbnailScale(board))})`,
     }}>
-      <ArtifactFrame artifact={artifact} board={board} files={files} hub={hub} inert t={t} access={{
+      <ArtifactFrame artifact={artifact} board={board} files={files} hub={hub} inert theme={theme} t={t} access={{
         mode: 'read-only',
         onLoaded: () => { release.current?.(); setState('loaded') },
         onStopped: () => { release.current?.(); setState('stopped') },

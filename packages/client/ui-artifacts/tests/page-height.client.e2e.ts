@@ -26,7 +26,7 @@ afterAll(async () => { await browser.close() })
  * return the board's final state and the number of reports.
  */
 async function settle(html: string): Promise<{ state: PageHeight; reports: number; frameHeight: number }> {
-  const built = buildFrameDocument({ kind: 'html', entry: 'index.html', files: new Map([['index.html', html]]), storage: {}, nonce: 'n' })
+  const built = buildFrameDocument({ kind: 'html', entry: 'index.html', files: new Map([['index.html', html]]), storage: {}, nonce: 'n', theme: 'light' })
   const page = await browser.newPage()
   let state = initialPageHeight(BASE)
   let reports = 0

@@ -8,7 +8,7 @@ import { strToU8, zipSync } from 'fflate/browser'
 import type {
   ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactFileContent, ArtifactSnapshot, ArtifactVersionSummary, CommentAnchor,
 } from '@deepseek-ai/dsh-artifacts/types'
-import { Button, MarkdownText, SegmentedControl, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, MarkdownText, SegmentedControl, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ArtifactFrame } from './ArtifactFrame.tsx'
 import { BoardCanvas } from './BoardCanvas.tsx'
@@ -18,9 +18,12 @@ import { BoardSurface, CommentList } from './Comments.tsx'
 import type { ArtifactData } from './data.ts'
 import type { FrameDiagnostic, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
+import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
 import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
+import { authorLabel, CommentButton, MoreMenu, problemSummary, VersionMenu } from './Toolbar.tsx'
+import { ViewStatus } from './ViewStatus.tsx'
 import css from './ArtifactView.module.css'
 
 /** Wait after the last problem change before reporting a board's problems to the Host. */
@@ -48,6 +51,8 @@ export interface ArtifactViewProps extends PropsLocale<typeof NS> {
   readonly discuss?: ((prompt: string) => void) | undefined
   /** Move the view to a floating window; absent where the view cannot move. */
   readonly popOut?: (() => void) | undefined
+  /** Resolved application theme, which every board frame follows. */
+  readonly theme: FrameTheme
 }
 
 type Loaded =
@@ -72,15 +77,17 @@ interface PendingAsk {
  * Load the selected version (the newest unless the user picked another), its files, comments, and page storage, then
  * show the boards on a canvas, where html and markdown boards grow to their page's height up to `pageHeightLimit`
  * (see {@link followPage}), or one board filling the panel; the choice is kept per artifact in `data.boardViews`. The
- * header switches between preview and code, enters comment mode, picks or restores a version, reloads the frames,
- * downloads the version, and pops the view out. Moving a board on the newest version keeps its position for the
- * artifact without publishing a version. The footer summarizes the problems the pages reported, which also go to the
- * Host for the agent to read; with a conversation, errors in the newest version can be handed to the agent to fix.
+ * one-row header switches between preview and code, picks a version from a menu that also restores an older one,
+ * toggles comment mode with the comment list (Escape leaves it), and holds reloading the frames, downloading the
+ * version, and popping the view out in an overflow menu. Moving a board on the newest version keeps its position for
+ * the artifact without publishing a version. The footer summarizes the problems the pages reported, which also go to
+ * the Host for the agent to read; with a conversation, errors in the newest version can be handed to the agent to fix.
+ * Every board frame follows `theme`.
  * @param props - artifact id, library counters, data access, the board height limit, conversation and window actions,
- *   and copy.
+ *   the application theme, and copy.
  * @returns the view.
  */
-export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeightLimit, discuss, popOut, t }: ArtifactViewProps) {
+export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps) {
   const [picked, setPicked] = useState<number | undefined>(undefined)
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [history, setHistory] = useState<readonly ArtifactVersionSummary[]>([])
@@ -235,8 +242,15 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
   const all = useMemo(() => [...problems.values()].flat(), [problems])
   const errors = all.filter(problem => problem.level === 'error').length
 
-  if (loaded.state === 'loading') return <div className={css.status} role="status">{t('loading')}</div>
-  if (loaded.state === 'missing') return <div className={css.status} role="status">{t('missing')}</div>
+  // Comment mode places comments on the boards and shows the list; pressing a pin shows only the list.
+  const commentMode = commenting || showComments
+  const leaveComments = (): void => {
+    setCommenting(false)
+    setShowComments(false)
+    setDraft(null)
+  }
+
+  if (loaded.state !== 'ready') return <ViewStatus state={loaded.state} t={t} />
   const { snapshot, files, texts, generation } = loaded
   const { version, author, title } = snapshot.version
   const boards = placeBoards(snapshot.version.boards, layout)
@@ -337,7 +351,7 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
         ? <MarkdownBoard id={board.id} base={board.height} text={texts.get(board.entry) ?? ''} onPageSize={grows ? onPageSize : keepHeight} t={t} />
         : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
           hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
-          inert={inert || commenting} t={t} />}
+          inert={inert || commenting} theme={theme} t={t} />}
     </BoardSurface>
   )
   const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
@@ -352,42 +366,40 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
     setEditing(active)
     setPicked(active ? version : undefined)
   }
-  const authorLabel = author.kind === 'user' ? t('byUser') : author.kind === 'restore' ? t('byRestore', { version: author.from }) : t('byAgent')
   const [ask] = asks
+  const restore = !latest && !editing && head !== undefined
+    ? (): void => { attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason })) }
+    : undefined
+  const toggleComments = (): void => {
+    if (commentMode) { leaveComments(); return }
+    setMode('preview')
+    setCommenting(true)
+    setShowComments(true)
+  }
 
   return (
-    <div className={css.view}>
+    <div className={css.view} onKeyDown={(event) => {
+      // An open menu handles its own Escape first and marks it handled.
+      if (event.key === 'Escape' && commentMode && !event.defaultPrevented) leaveComments()
+    }}>
       <header className={css.toolbar}>
         <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setCommenting(false) }} className={css.modes} items={[
-          { value: 'preview', label: t('preview'), id: `${id}-preview`, panelId: `${id}-body` },
-          { value: 'code', label: t('code'), id: `${id}-code`, panelId: `${id}-body` },
+          { value: 'preview', label: <span className={css.tabLabel}>{t('preview')}</span>, id: `${id}-preview`, panelId: `${id}-body` },
+          { value: 'code', label: <span className={css.tabLabel}>{t('code')}</span>, id: `${id}-code`, panelId: `${id}-body` },
         ]} />
-        {mode === 'preview' && (
-          <Button size="sm" variant="toolbar" aria-pressed={commenting} onClick={() => { setCommenting(value => !value); setDraft(null) }}>
-            {t('commentMode')}
-          </Button>
-        )}
-        <Button size="sm" variant="toolbar" aria-expanded={showComments} onClick={() => { setShowComments(value => !value) }}>
-          {t('commentsButton', { count: open.length })}
-        </Button>
-        <select className={css.versions} aria-label={t('versionLabel')} value={version} disabled={editing}
-          onChange={(event) => { const value = Number(event.target.value); setPicked(value === head ? undefined : value) }}>
-          {[...history].reverse().map(entry => (
-            <option key={entry.version} value={entry.version}>
-              {entry.version === head ? t('versionLatest', { version: entry.version }) : t('versionOption', { version: entry.version })}
-              {entry.note === undefined ? '' : ` · ${entry.note}`}
-            </option>
-          ))}
-        </select>
-        {!latest && !editing && head !== undefined && (
-          <Button size="sm" variant="toolbar" onClick={() => {
-            attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason }))
-          }}>{t('restore')}</Button>
-        )}
-        <Button size="sm" variant="toolbar" onClick={() => { setReloads(count => count + 1) }}>{t('reload')}</Button>
-        <Button size="sm" variant="toolbar" onClick={download}>{t('download')}</Button>
-        {popOut !== undefined && <Button size="sm" variant="toolbar" onClick={popOut}>{t('popOut')}</Button>}
+        <VersionMenu history={history} version={version} head={head} disabled={editing} onPick={setPicked} onRestore={restore} t={t} />
+        <div className={css.toolbarEnd}>
+          <CommentButton active={commentMode} open={open.length} onToggle={toggleComments} t={t} />
+          <MoreMenu onReload={() => { setReloads(count => count + 1) }} onDownload={download} onPopOut={popOut} t={t} />
+        </div>
       </header>
+      {restore !== undefined && (
+        <div className={css.linkAsk} role="status">
+          <span className={css.linkText}>{t('olderVersion', { version })}</span>
+          <Button size="sm" variant="outline" onClick={restore}>{t('restore')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setPicked(undefined) }}>{t('showLatest')}</Button>
+        </div>
+      )}
       {notice !== null && (
         <div className={css.linkAsk} role="alert">
           <span className={css.linkText}>{notice}</span>
@@ -468,11 +480,12 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
         <div className={css.footerStart}>
           <button type="button" className={css.health} data-errors={errors > 0 || undefined} aria-expanded={showProblems}
             onClick={() => { setShowProblems(value => !value) }} disabled={all.length === 0}>
-            {all.length === 0 ? t('healthy') : t('problems', { errors, warnings: all.length - errors })}
+            <StateDot state={errors > 0 ? 'error' : all.length > 0 ? 'warning' : 'done'} size={8} />
+            {problemSummary(errors, all.length - errors, t)}
           </button>
-          {fix !== undefined && !showProblems && <Button size="sm" variant="ghost" onClick={fix}>{t('fixWithAgent')}</Button>}
+          {fix !== undefined && !showProblems && <Button size="sm" variant="ghost" className={css.footerAction} onClick={fix}>{t('fixWithAgent')}</Button>}
         </div>
-        <span className={css.meta}>{t('versionShort', { version })} · {authorLabel}</span>
+        <span className={css.meta}>{t('versionShort', { version })} · {authorLabel(author, t)}</span>
       </footer>
       {showProblems && all.length > 0 && (
         <section className={css.problems} aria-label={t('problemsTitle')}>

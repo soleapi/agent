@@ -33,7 +33,7 @@ Match the mood: calm, formal, or tender subjects want few hues and air; only gam
 - Otherwise use one of the house palettes at the end. Do not invent a blue-violet gradient.
 - One colour dominates, one supports, one sharp accent marks what matters. Neutrals lean toward the dominant hue. Use colour in large flat fields, not in glows and gradients.
 - Text is plainly dark on light or light on dark. Nothing sits on a pattern, image, or translucent glass.
-- Support light and dark: define every colour once with `light-dark()`, and give `body` an explicit background. The dark theme is the same idea at night, not an inverted page.
+- Support light and dark: define every colour once with `light-dark()`, and give `body` an explicit background. The dark theme is the same idea at night, not an inverted page. The page follows the user's appearance, which can change while it is open; charts and canvases take their colours from `data-theme` on `<html>` and redraw when it changes.
 
 ## Type
 

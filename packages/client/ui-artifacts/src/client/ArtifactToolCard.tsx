@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import { buildPreviewDocument } from './frame/document.ts'
 import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
@@ -108,11 +109,15 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
  * with its size and last lines, and previews its page without running scripts; while an edit streams, it names the
  * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once; a
  * card mounted on a settled call, such as a reloaded transcript, does not.
- * @param props - the tool call at its current stage, the panel opener, and copy.
+ *
+ * The preview follows the application theme: its frame's `color-scheme` changes in place, and because the preview runs
+ * no scripts, its document is rebuilt with the new `data-theme` on its root element.
+ * @param props - the tool call at its current stage, the application theme, the panel opener, and copy.
  * @returns the card.
  */
 export function ArtifactToolCard(props: ArtifactToolCardProps) {
-  const { t, open } = props
+  const { t, open, useTheme } = props
+  const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const editing = props.toolName === 'artifact_edit'
   const running = props.phase !== 'result'
   const meta = props.phase === 'result' && !props.block.isError ? cardMeta(props.block.meta) : undefined
@@ -129,8 +134,8 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
   const { entry, files } = previewSource
   const preview = useMemo(
-    () => !editing && previewing && entry !== undefined ? buildPreviewDocument({ entry, files }) : undefined,
-    [editing, previewing, entry, files],
+    () => !editing && previewing && entry !== undefined ? buildPreviewDocument({ entry, files, theme }) : undefined,
+    [editing, previewing, entry, files, theme],
   )
   const tail = progress.current === undefined ? '' : codeTail(progress.current.text)
   const tailView = useRef<HTMLPreElement | null>(null)
@@ -168,6 +173,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
               referrerPolicy="no-referrer"
               title={t('livePreviewTitle', { path: entry })}
               tabIndex={-1}
+              style={{ colorScheme: theme }}
             />
           )}
           {tail !== '' && <pre ref={tailView} className={css.tail} aria-label={t('liveCode')}>{tail}</pre>}

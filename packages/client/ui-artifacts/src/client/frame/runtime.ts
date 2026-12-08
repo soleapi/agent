@@ -7,9 +7,13 @@
  * write to the parent; `sessionStorage` and cookies live in memory; `indexedDB` throws an error that names the
  * alternative. It answers `fetch` of the artifact's own files from embedded text, reports errors and CSP violations,
  * reports the document's content height, asks the parent to open outbound links, answers the parent's questions about
- * the element at a point, and forwards `window.dsh.ask` model requests. Messages travel only over the `MessagePort` the
- * parent transfers with the matching nonce; until it arrives, outgoing messages queue.
+ * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
+ * element to the application theme the parent announces. Messages travel only over the `MessagePort` the parent
+ * transfers with the matching nonce; until it arrives, outgoing messages queue.
  */
+
+/** Light or dark application theme a frame follows. */
+export type FrameTheme = 'light' | 'dark'
 
 /** Values the parent embeds for one frame. */
 export interface FrameRuntimeInit {
@@ -57,6 +61,8 @@ export type ParentMessage =
   | { readonly type: 'inspect'; readonly id: number; readonly x: number; readonly y: number }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: true; readonly text: string }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: false; readonly error: string }
+  /** The application theme changed; the frame sets it as `data-theme` on its root element. */
+  | { readonly type: 'theme'; readonly theme: FrameTheme }
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -198,6 +204,9 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         else pending?.reject(new Error(message.error))
         return
       }
+      case 'theme':
+        win.document.documentElement.setAttribute('data-theme', message.theme)
+        return
     }
   }
 
