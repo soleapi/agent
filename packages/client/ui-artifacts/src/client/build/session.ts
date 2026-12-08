@@ -79,7 +79,8 @@ export interface BuildBoardOptions {
 export interface BuildBoardHandle extends FrameBuildHandlers {
   /**
    * Attach the board's frame link once connected, or detach it with undefined; reveals and the build's end go to the
-   * attached link.
+   * attached link. A link attached after units were revealed, such as a rebuilt frame's, first receives those units
+   * to show at once.
    */
   readonly attach: (link: FrameLink | undefined) => void
 }
@@ -98,6 +99,8 @@ interface BoardState {
   replayed: ReadonlySet<string>
   cancelSettle: (() => void) | undefined
   ended: boolean
+  /** Units revealed so far; a frame attached later, such as a draft frame rebuilt for a new size, shows them at once. */
+  readonly shown: Set<string>
 }
 
 /** The session of one live call or one replay; see the module description. */
@@ -134,7 +137,7 @@ export class BuildSession {
   board(board: BuildBoard, options: BuildBoardOptions): BuildBoardHandle {
     const state: BoardState = {
       spec: board, options, link: undefined, pending: new Map(), settled: this.options.mode === 'stream',
-      replayed: new Set(), cancelSettle: undefined, ended: false,
+      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(),
     }
     this.boards.set(board.id, state)
     if (!this.over && !this.options.reducedMotion && this.options.mode === 'stream') {
@@ -147,6 +150,7 @@ export class BuildSession {
         if (link === undefined) return
         if (this.over || this.options.reducedMotion) { this.endBoard(state); return }
         if (!state.settled) this.waitForSettle(state, this.options.holdLimitMs)
+        else if (state.shown.size > 0) link.reveal([...state.shown].map(id => ({ id, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
       onMalformed: () => {
@@ -154,6 +158,16 @@ export class BuildSession {
         this.endBoard(state)
       },
     }
+  }
+
+  /**
+   * Rename a board in cursor labels, avatars, and progress, keeping what it has drawn.
+   * @param board - the board's id in the session.
+   * @param name - the new name.
+   * @param width - the width its progress shows.
+   */
+  rename(board: string, name: string, width: number): void {
+    this.scheduler.rename(board, name, width)
   }
 
   /**
@@ -194,7 +208,7 @@ export class BuildSession {
     if (this.options.mode === 'replay') {
       // A page that changes after its replay started shows its new units at once.
       const late = batch.units.filter(unit => !state.replayed.has(unit.id))
-      if (late.length > 0) state.link?.reveal(late.map(unit => ({ id: unit.id, ms: 0 })))
+      if (late.length > 0) this.reveal(state, late.map(unit => ({ id: unit.id, ms: 0 })))
       this.scheduler.units(state.spec.id, batch.units.filter(unit => state.replayed.has(unit.id)), batch.removed, now, this.options.zoom())
     } else {
       this.scheduler.units(state.spec.id, batch.units, batch.removed, now, this.options.zoom())
@@ -217,7 +231,7 @@ export class BuildSession {
     const changed = state.options.previous === undefined ? new Set(units.map(unit => unit.id)) : changedUnits(state.options.previous, units)
     state.replayed = changed
     // The first reveal also ends the page's hold, so it is sent even when every unit replays.
-    state.link?.reveal(units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
+    this.reveal(state, units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
     const now = this.options.clock.now()
     this.scheduler.board(state.spec, now, state.options.frame, this.options.zoom())
     this.scheduler.units(state.spec.id, units.filter(unit => changed.has(unit.id)), [], now, this.options.zoom())
@@ -250,11 +264,20 @@ export class BuildSession {
       // The board's own frame is drawn over the canvas, not in the page.
       if (id !== BOARD_UNIT) reveals.set(board, [...reveals.get(board) ?? [], { id, ms }])
     }
-    for (const [board, units] of reveals) this.boards.get(board)?.link?.reveal(units)
+    for (const [board, units] of reveals) {
+      const state = this.boards.get(board)
+      if (state !== undefined) this.reveal(state, units)
+    }
     this.last = frame
     for (const listener of this.listeners) listener(frame)
     if (frame.done) this.finish()
     else this.run()
+  }
+
+  /** Reveal units in a board's frame, remembering them for a frame attached later. */
+  private reveal(state: BoardState, units: readonly { readonly id: string; readonly ms: number }[]): void {
+    for (const { id } of units) state.shown.add(id)
+    state.link?.reveal(units)
   }
 
   /** End a board's build: its frame shows every unit, and a replay no longer waits for it. */

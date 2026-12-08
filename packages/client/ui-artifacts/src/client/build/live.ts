@@ -279,8 +279,8 @@ export class LiveBuilds {
 
   /**
    * A draft board's part in its call's stream session, added on first use. A creation drafts the Host's default board
-   * until the call names its boards; the first named board with the same entry takes that board over, so the cursors
-   * already drawing it continue on the named board.
+   * until the call names its boards; the first named board with the same entry takes that board over, with its name
+   * and width, so the cursors already drawing it continue on the named board.
    * @param call - the call.
    * @param board - the draft board.
    * @param frame - whether the Layout cursor first draws the board's frame, as for a board the call creates.
@@ -294,6 +294,8 @@ export class LiveBuilds {
     if (orphan !== undefined) {
       call.streamBoards.delete(orphan[0])
       call.streamBoards.set(board.id, orphan[1])
+      // Cursors and progress take the named board's name from here on.
+      call.stream?.rename(orphan[1].board, board.name, board.width)
       return orphan[1]
     }
     const handle = this.session(call, 'stream').board({ id: board.id, name: board.name, width: board.width, height: board.height }, { frame })

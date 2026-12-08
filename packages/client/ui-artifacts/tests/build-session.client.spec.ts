@@ -49,6 +49,21 @@ describe('streams', () => {
     expect(link.reveal).toHaveBeenCalledTimes(2)
   })
 
+  it('shows the units revealed so far in a frame attached later, such as a rebuilt draft frame', () => {
+    const { built, advance } = session()
+    const handle = built.board(HOME, { frame: false })
+    const first = fakeLink()
+    handle.attach(first.link)
+    handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40)], removed: [] })
+    advance(3000)
+    expect(first.revealed()).toEqual(['0:p', '1:p'])
+    handle.attach(undefined)
+    const rebuilt = fakeLink()
+    handle.attach(rebuilt.link)
+    expect(rebuilt.link.reveal).toHaveBeenCalledWith([{ id: '0:p', ms: 0 }, { id: '1:p', ms: 0 }])
+    built.stop()
+  })
+
   it('ends the build of a frame whose report is malformed, and of one attached after the end', () => {
     const { built, advance } = session()
     const handle = built.board(HOME, { frame: false })

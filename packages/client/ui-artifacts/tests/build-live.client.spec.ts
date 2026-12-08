@@ -160,15 +160,18 @@ describe('live calls', () => {
   })
 
   it('gives each draft board one part in the stream, and lets a named board take over the default board of its entry', () => {
-    const { builds } = registry()
+    const { builds, advance } = registry()
     builds.report(report('c'))
     const call = builds.call('c')!
     const main = builds.streamBoard(call, draft('main'), true)
     expect(builds.streamBoard(call, draft('main'), true)).toBe(main)
     call.text = text({ boards: [{ id: 'desktop', entry: 'index.html' }, { id: 'phone', entry: 'index.html' }] })
-    const desktop = builds.streamBoard(call, draft('desktop'), true)
+    const desktop = builds.streamBoard(call, { ...draft('desktop'), name: 'Desktop', width: 1440 }, true)
     expect(desktop).toBe(main)
     expect(desktop.board).toBe('main')
+    // The cursors and progress of the board taken over carry the named board's name and width.
+    advance(50)
+    expect(call.stream!.current!.boards.map(board => [board.id, board.name, board.width])).toEqual([['main', 'Desktop', 1440]])
     const phone = builds.streamBoard(call, draft('phone'), true)
     expect(phone.board).toBe('phone')
     expect([...call.streamBoards.keys()]).toEqual(['desktop', 'phone'])

@@ -298,7 +298,7 @@ interface Cursor {
 }
 
 interface Board {
-  readonly spec: BuildBoard
+  spec: BuildBoard
   readonly items: Map<string, Item>
   readonly cursors: Map<BuildRole, Cursor>
 }
@@ -353,6 +353,18 @@ export class BuildScheduler {
     if (frame) {
       this.add(board.id, [{ id: BOARD_UNIT, kind: 'board', x: 0, y: 0, width: board.width, height: board.height, text: 0, digest: '00000000' }], [], zoom)
     }
+  }
+
+  /**
+   * Rename a board and change the width its labels show, as when a named board takes over the board a call drafted
+   * before it named any; the board's planned units stay.
+   * @param board - board id, added before.
+   * @param name - the new name.
+   * @param width - the new width shown.
+   */
+  rename(board: string, name: string, width: number): void {
+    const known = this.boards.get(board)
+    if (known !== undefined) known.spec = { ...known.spec, name, width }
   }
 
   /**
