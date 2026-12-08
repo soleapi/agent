@@ -549,6 +549,14 @@ describe('canvas input', () => {
       keyMessage('+', 'Equal', { shiftKey: true }), keyMessage('+', 'Equal', { shiftKey: true, repeat: true }),
       keyMessage('+', 'Equal', { shiftKey: true }, 'up'),
     ])
+    // A pointer press in the page releases a held zoom key once; its later release sends nothing more.
+    sent.length = 0
+    press(document.body, { key: '-', code: 'Minus' })
+    point(document.body, 'pointerdown', { button: 0, pointerId: 3 })
+    point(document.body, 'pointerdown', { button: 0, pointerId: 3 })
+    press(document.body, { key: '-', code: 'Minus' }, 'keyup')
+    await settle()
+    expect(sent).toEqual([keyMessage('-', 'Minus'), keyMessage('-', 'Minus', {}, 'up')])
   })
 
   it('forwards Ctrl/⌘ wheels and wheels no scroll container can use, and cancels them', async () => {

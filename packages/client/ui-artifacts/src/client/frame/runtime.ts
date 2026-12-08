@@ -11,12 +11,12 @@
  * element to the application theme the parent announces. Once the parent asks, it forwards to the parent the input the
  * page leaves to the canvas: key presses that may be canvas shortcuts, outside editable elements and not handled by
  * the page, marked when they are key repeats; the release of Space, and of each zoom key whose press it forwarded,
- * which it also sends when the page loses focus with the key down; Ctrl/⌘ wheel events and pinches, which it cancels
- * so the browser never zooms the application; wheel events that no scroll container under the pointer can use in their
- * main direction, which it cancels so the scroll does not chain to the application; and middle-button drags. It also
- * cancels Safari's pinch gesture events, so a pinch never zooms the application. Space on a focused control is left to
- * the control. Messages travel only over the `MessagePort` the parent transfers with the matching nonce; until it
- * arrives, outgoing messages queue.
+ * which it also sends when the page loses focus or takes a pointer press with the key down; Ctrl/⌘ wheel events and
+ * pinches, which it cancels so the browser never zooms the application; wheel events that no scroll container under
+ * the pointer can use in their main direction, which it cancels so the scroll does not chain to the application; and
+ * middle-button drags. It also cancels Safari's pinch gesture events, so a pinch never zooms the application. Space on
+ * a focused control is left to the control. Messages travel only over the `MessagePort` the parent transfers with the
+ * matching nonce; until it arrives, outgoing messages queue.
  *
  * While the parent sets a board viewport, the page is laid out as if its viewport had that size however tall the frame
  * grows: viewport-relative lengths resolve to it, and `innerWidth`, `innerHeight`, and the visual viewport's `width`
@@ -74,7 +74,7 @@ export type FrameMessage =
   | { readonly type: 'ask'; readonly id: number; readonly prompt: string }
   /**
    * A key press the page left alone that may be a canvas shortcut; `up` is sent for Space, and for a zoom key whose press
-   * was sent, when it is released or the page loses focus.
+   * was sent, when it is released, the page loses focus, or the page takes a pointer press.
    */
   | {
     readonly type: 'key'
@@ -516,11 +516,14 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       if (release !== undefined) send(release)
       else if (event.key === ' ') send(keyMessage(event, 'up'))
     })
-    // A page that loses focus never sees its held zoom keys released, so their release is sent now.
-    win.addEventListener('blur', () => {
+    // A page that loses focus never sees its held zoom keys released, and a pointer press ends a held key's zoom, so
+    // their release is sent now.
+    const releaseZoomKeys = (): void => {
       for (const release of heldZoom.values()) send(release)
       heldZoom.clear()
-    })
+    }
+    win.addEventListener('blur', releaseZoomKeys)
+    win.addEventListener('pointerdown', releaseZoomKeys, true)
     /** Whether an element can scroll further along an axis in the direction of a distance. */
     const scrollsFurther = (element: Element, vertical: boolean, distance: number): boolean => {
       const root = element === win.document.scrollingElement
