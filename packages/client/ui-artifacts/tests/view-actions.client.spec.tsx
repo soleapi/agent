@@ -30,6 +30,13 @@ const frameOf = (id: string): Promise<HTMLIFrameElement> => waitFor(() => {
   return frame
 })
 
+/** Drag a board by its label 400 pixels right and down. */
+function dragBy400(label: HTMLElement): void {
+  fireEvent.pointerDown(label, { button: 0, pointerId: 1, clientX: 0, clientY: 0 })
+  fireEvent.pointerMove(label, { pointerId: 1, clientX: 400, clientY: 400 })
+  fireEvent.pointerUp(label, { pointerId: 1 })
+}
+
 async function loadedFrame(title = 'MAIN'): Promise<HTMLElement> {
   const frame = await screen.findByTitle(title)
   await settled()
@@ -212,11 +219,7 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   expect(data.layout).not.toHaveBeenCalled()
-  const drag = (): void => {
-    fireEvent.pointerDown(label, { button: 0, pointerId: 1, clientX: 0, clientY: 0 })
-    fireEvent.pointerMove(label, { pointerId: 1, clientX: 400, clientY: 400 })
-    fireEvent.pointerUp(label, { pointerId: 1 })
-  }
+  const drag = (): void => { dragBy400(label) }
   vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('no such board'))
   drag()
   expect(left()).not.toBe('500px')
@@ -253,6 +256,49 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(6) })
   fireEvent.change(screen.getByRole('combobox', { name: en.versionLabel }), { target: { value: '1' } })
   await waitFor(() => { expect(screen.getByRole('button', { name: /^DOC/u }).hasAttribute('data-movable')).toBe(false) })
+})
+
+it('shows only the newest move\'s result and returns a refused board to its saved position', async () => {
+  const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
+  const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })
+  const view = render(<ArtifactView id={ID} head={1} updatedAt={1} data={data} t={t} />)
+  const label = await screen.findByRole('button', { name: /^DOC/u })
+  const left = (): string => (label.closest('section') as HTMLElement).style.left
+  const drag = (): void => { dragBy400(label) }
+  const first = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  const second = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  vi.mocked(data.moveBoard).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  drag()
+  const dropped = left()
+  drag()
+  const latest = left()
+  expect(latest).not.toBe(dropped)
+  const [, , x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
+  // A reading taken while the moves save, and the first move's result, are older than the second drop.
+  vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 1, y: 1 }])
+  view.rerender(<ArtifactView id={ID} head={1} updatedAt={2} data={data} t={t} />)
+  await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(1) })
+  await act(async () => { first.resolve([{ board: 'doc', x: 2, y: 2 }]); await first.promise })
+  expect(left()).toBe(latest)
+  await act(async () => { second.resolve([{ board: 'doc', x, y }]); await second.promise })
+  expect(left()).toBe(`${String(x)}px`)
+
+  // A reading that began before a drop does not undo it.
+  const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
+  vi.mocked(data.layout).mockReturnValueOnce(late.promise)
+  view.rerender(<ArtifactView id={ID} head={1} updatedAt={3} data={data} t={t} />)
+  await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(2) })
+  drag()
+  const third = left()
+  await act(async () => { late.resolve([]); await late.promise })
+  expect(left()).toBe(third)
+  await waitFor(() => { expect(data.moveBoard).toHaveBeenCalledTimes(3) })
+
+  vi.mocked(data.moveBoard).mockRejectedValueOnce(new Error('disk full'))
+  vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
+  drag()
+  expect(await screen.findByText('Not saved: disk full')).toBeTruthy()
+  await waitFor(() => { expect(left()).toBe(third) })
 })
 
 it('hands errors of the newest version to the agent after sending the waiting report', async () => {

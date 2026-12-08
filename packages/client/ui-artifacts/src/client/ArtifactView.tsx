@@ -100,6 +100,9 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, discuss,
   const lastLoad = useRef<{ readonly id: string; readonly version: number; readonly reloads: number } | undefined>(undefined)
   // Library change time whose board positions the view has read.
   const layoutChange = useRef(updatedAt)
+  // Counts the moves started in this view and those still saving: a reading or a move result is shown only when no
+  // move started after it began and none is still saving, so an older result never undoes a newer drop.
+  const moves = useRef({ started: 0, saving: 0 })
   // Sends the problems waiting for the report delay at once; undefined when none are waiting.
   const sendReport = useRef<(() => void) | undefined>(undefined)
   const target = picked ?? head
@@ -156,8 +159,11 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, discuss,
     if (layoutChange.current === updatedAt) return
     layoutChange.current = updatedAt
     const stale = new AbortController()
+    const started = moves.current.started
     data.layout(id).then(
-      (positions) => { if (!stale.signal.aborted) keepLayout(positions) },
+      (positions) => {
+        if (!stale.signal.aborted && started === moves.current.started && moves.current.saving === 0) keepLayout(positions)
+      },
       // The positions shown stay until the library reports the next change.
       (_error: unknown) => {},
     )
@@ -248,14 +254,31 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, discuss,
   const move = latest && boards.length > 1
     ? (board: ArtifactBoard, x: number, y: number): void => {
       // The board stays where it was dropped while the Host saves it.
+      const previous = layout
       setLayout(current => [...current.filter(position => position.board !== board.id), { board: board.id, x, y }])
+      const started = moves.current.started += 1
+      moves.current.saving += 1
+      // Only the newest move's result is shown; it carries every position the Host holds after it.
+      const newest = (): boolean => {
+        moves.current.saving -= 1
+        return started === moves.current.started
+      }
       data.moveBoard(id, board.id, x, y).then(
-        (positions) => { keepLayout(positions); setNotice(null) },
+        (positions) => {
+          if (!newest()) return
+          keepLayout(positions)
+          setNotice(null)
+        },
         (error: unknown) => {
+          if (!newest()) return
           setNotice(t('saveFailed', { reason: error instanceof Error ? error.message : String(error) }))
-          data.layout(id).then(keepLayout, (_unreadable: unknown) => {
-            // The saved positions cannot be read; the dropped position stays until the library reports the next change.
-          })
+          setLayout(previous)
+          data.layout(id).then(
+            (positions) => { if (started === moves.current.started) keepLayout(positions) },
+            (_unreadable: unknown) => {
+              // The saved positions cannot be read; the positions from before the drop stay until the next change.
+            },
+          )
         },
       )
     }
