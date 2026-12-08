@@ -5,7 +5,10 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BuildUnit } from '../src/client/build/units.ts'
-import { artifactBuildRuntime, type BuildParentMessage, type FrameBuildControl, type FrameBuildInit, type FrameUnitsMessage } from '../src/client/frame/build.ts'
+import {
+  artifactBuildRuntime, type BuildParentMessage, type FrameBuildControl, type FrameBuildInit, type FrameScannedMessage,
+  type FrameUnitsMessage,
+} from '../src/client/frame/build.ts'
 
 const INLINE = new Set(['span', 'a', 'strong', 'b', 'em', 'i', 'img', 'svg', 'button', 'input', 'select', 'textarea', 'label', 'code', 'small', 'br'])
 
@@ -85,7 +88,11 @@ const INIT: FrameBuildInit = { mode: 'draft', unitLimit: 400, minSize: 6, hold: 
 /** Install a runtime and collect what it sends. */
 function install(init: Partial<FrameBuildInit> = {}, fix = (css: string) => css.replace(/100vh/gu, 'var(--h)')) {
   const sent: FrameUnitsMessage[] = []
-  const control = artifactBuildRuntime({ ...INIT, ...init }, window, (message) => { sent.push(message) }, fix)
+  const scanned: FrameScannedMessage[] = []
+  const control = artifactBuildRuntime({ ...INIT, ...init }, window, (message) => {
+    if (message.type === 'scanned') scanned.push(message)
+    else sent.push(message)
+  }, fix)
   controls.push(control)
   const receive = (message: BuildParentMessage): void => { control.receive(message) }
   const units = (): Map<string, BuildUnit> => {
@@ -96,7 +103,7 @@ function install(init: Partial<FrameBuildInit> = {}, fix = (css: string) => css.
     }
     return all
   }
-  return { sent, receive, units, scan: async () => { await vi.runAllTimersAsync() } }
+  return { sent, scanned, receive, units, scan: async () => { await vi.runAllTimersAsync() } }
 }
 
 const draft = (html: string, extra: Partial<Extract<BuildParentMessage, { type: 'draft' }>> = {}): BuildParentMessage =>
@@ -363,6 +370,25 @@ describe('units', () => {
     await frame.scan()
     expect(frame.sent).toHaveLength(count)
     Reflect.deleteProperty(document, 'fonts')
+  })
+
+  it('answers the parent\'s scans in any mode, and in scan mode hides nothing and reports nothing on its own', async () => {
+    document.body.innerHTML = `<section data-rect="0 0 800 400"><h1 data-rect="10 10 300 40">Title</h1>
+      <p data-rect="10 60 300 20">Body</p></section>`
+    const frame = install({ mode: 'scan', unitLimit: 2 })
+    window.dispatchEvent(new Event('load'))
+    await frame.scan()
+    expect(frame.sent).toEqual([])
+    expect(document.querySelector('[data-dsh-unit]')).toBeNull()
+    expect(document.adoptedStyleSheets).toEqual([])
+    frame.receive({ type: 'build-scan', id: 3 })
+    expect(frame.scanned.map(message => [message.id, message.units.map(unit => unit.id)])).toEqual([[3, ['0:section', '0.0:h1']]])
+    frame.receive({ type: 'build-reveal', units: [{ id: '0:section', ms: 0 }] })
+    frame.receive(draft('<p>ignored</p>'))
+    expect(document.querySelector('h1')!.textContent).toBe('Title')
+    const page = install({ mode: 'page' })
+    page.receive({ type: 'build-scan', id: 4 })
+    expect(page.scanned.map(message => message.id)).toEqual([4])
   })
 
   it('reports nothing while the document has no body', async () => {

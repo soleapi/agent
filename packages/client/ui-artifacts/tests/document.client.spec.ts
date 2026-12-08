@@ -246,9 +246,9 @@ it('starts a page-mode build in a framed page that names one', () => {
   const files = new Map([['index.html', '<h1>Hi</h1>']])
   const plain = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files })
   expect(parse(plain.html).querySelector('script')!.textContent).toMatch(/,undefined\);document\.currentScript\.remove\(\);$/u)
-  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, build: { unitLimit: 300, minSize: 6, hold: true } })
+  const built = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, build: { mode: 'page', unitLimit: 300, minSize: 6, hold: true } })
   const runtime = parse(built.html).querySelector('script')!.textContent
-  expect(runtime).toContain('\\"build\\":{\\"mode\\":\\"page\\",\\"entry\\":\\"index.html\\",\\"scriptNonce\\":\\"\\",\\"unitLimit\\":300,\\"minSize\\":6,\\"hold\\":true}')
+  expect(runtime).toContain('\\"build\\":{\\"entry\\":\\"index.html\\",\\"scriptNonce\\":\\"\\",\\"mode\\":\\"page\\",\\"unitLimit\\":300,\\"minSize\\":6,\\"hold\\":true}')
   expect(runtime).not.toMatch(/,undefined\);document\.currentScript\.remove\(\);$/u)
 })
 

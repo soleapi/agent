@@ -29,11 +29,12 @@
  * the page follows its frame.
  *
  * When its init names a build, the runtime also installs the build runtime of `build.ts`, passed to it as an argument,
- * which reports the page's build units and hides them until the parent reveals them; the parent's `draft`,
- * `build-reveal`, and `build-end` messages go to it, and without a build they are ignored.
+ * which reports the page's build units and hides them until the parent reveals them, or answers the parent's scans;
+ * the parent's `draft`, `build-reveal`, `build-end`, and `build-scan` messages go to it, and without a build they are
+ * ignored.
  */
 
-import type { artifactBuildRuntime, BuildParentMessage, FrameBuildInit, FrameUnitsMessage } from './build.ts'
+import type { artifactBuildRuntime, BuildParentMessage, FrameBuildInit, FrameScannedMessage, FrameUnitsMessage } from './build.ts'
 import type { FrameViewport, rewriteViewportUnits } from './viewport.ts'
 
 /** Light or dark application theme a frame follows. */
@@ -111,6 +112,8 @@ export type FrameMessage =
   | { readonly type: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
   /** New and changed build units of the page, and removed ids; sent only by a frame with a build. */
   | FrameUnitsMessage
+  /** The page's units at the parent's scan; sent only by a frame with a build. */
+  | FrameScannedMessage
 
 /** One message the parent sends to the frame. */
 export type ParentMessage =
@@ -417,6 +420,7 @@ export function artifactFrameRuntime(
       case 'draft':
       case 'build-reveal':
       case 'build-end':
+      case 'build-scan':
         builder?.receive(message)
         return
     }

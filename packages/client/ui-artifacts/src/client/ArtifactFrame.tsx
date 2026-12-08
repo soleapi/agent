@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { BuildBoardHandle } from './build/session.ts'
+import type { FrameBuildInit } from './frame/build.ts'
 import type { FrameAccess, FrameDiagnostic, FrameHub, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildFrameDocument } from './frame/document.ts'
 import { SUPPORTED_IMPORTS } from './frame/libraries.ts'
@@ -42,7 +44,18 @@ export interface InteractiveFrameAccess {
    * @param input - the validated input.
    */
   readonly onInput: (board: string, input: FrameInput) => void
+  /** The document finished its first load, so its page is laid out; called once per document. */
+  readonly onLoaded?: ((board: string) => void) | undefined
 }
+
+/**
+ * The build a published page takes part in (see `frame/build.ts`): `scan` answers the owner's scans and changes nothing
+ * else; `page` replays the page, which stays hidden until the handle's session first reveals units and reports its
+ * units to that handle.
+ */
+export type ArtifactFrameBuild =
+  | ({ readonly mode: 'scan' } & Pick<FrameBuildInit, 'unitLimit' | 'minSize'>)
+  | ({ readonly mode: 'page'; readonly handle: BuildBoardHandle } & Pick<FrameBuildInit, 'unitLimit' | 'minSize'>)
 
 /**
  * Callbacks of a preview frame. Its channel is read-only (see {@link FrameAccess}): nothing it does reaches the Host
@@ -75,6 +88,11 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
    * without reloading it.
    */
   readonly viewport: 'board' | 'frame'
+  /**
+   * The page's build; absent for a page that takes no part in one. A change of mode or handle rebuilds the document,
+   * so the owner keeps it for the version's life.
+   */
+  readonly build?: ArtifactFrameBuild | undefined
 }
 
 /** Channel state of the frame built for one document. */
@@ -177,7 +195,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  * dropped, so the problem is listed once.
  */
 function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedSources }) {
-  const { artifact, board, files, hub, access, inert, theme, viewport, t, sources } = props
+  const { artifact, board, files, hub, access, inert, theme, viewport, t, sources, build } = props
   const { mode } = access
   const [navigated, setNavigated] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
@@ -194,9 +212,11 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
       kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, fonts: ready.fonts,
       storage: hub.storage(artifact), nonce,
       theme: shownTheme.current, viewport: shownViewport.current(),
+      ...build === undefined ? {} : { build: { mode: build.mode, unitLimit: build.unitLimit, minSize: build.minSize, hold: build.mode === 'page' } },
     })
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }
-  }, [artifact, board.kind, board.entry, files, hub, sources])
+  }, [artifact, board.kind, board.entry, files, hub, sources, build?.mode, build?.mode === 'page' ? build.handle : undefined])
+  const handle = build?.mode === 'page' ? build.handle : undefined
   // Callbacks change identity with their owner's renders; the channel reads the newest through this ref.
   const latest = useRef(access)
   latest.current = access
@@ -260,7 +280,10 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
           },
         },
       }
-      current.link = hub.connect(artifact, target, built.nonce, channel)
+      current.link = handle === undefined
+        ? hub.connect(artifact, target, built.nonce, channel)
+        : hub.connect(artifact, target, built.nonce, channel, handle)
+      handle?.attach(current.link)
       // The theme and the viewport may have changed between the build and the connection.
       current.link.theme(shownTheme.current)
       current.link.viewport(shownViewport.current())
@@ -273,10 +296,11 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
       URL.revokeObjectURL(built.url)
       if (current.link !== undefined) {
         current.link.disconnect()
+        handle?.attach(undefined)
         announce(undefined)
       }
     }
-  }, [artifact, board.id, built, hub, mode])
+  }, [artifact, board.id, built, hub, mode, handle])
   useEffect(() => { connection.current.link?.theme(theme) }, [theme])
   useEffect(() => { connection.current.link?.viewport(shownViewport.current()) }, [viewport, board.width, board.height])
   // The page can report problems before this effect runs; they stay after the document's own problems.
@@ -289,8 +313,11 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     if (current.link !== undefined) {
       current.link.disconnect()
       current.link = undefined
+      handle?.attach(undefined)
       announce(undefined)
     }
+    // A removed page no longer takes part in its replay.
+    handle?.onMalformed()
     setNavigated(true)
     if (latest.current.mode === 'read-only') latest.current.onStopped()
   }
@@ -318,6 +345,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
         current.loads += 1
         if (current.loads > 1) { stop(current); return }
         if (latest.current.mode === 'read-only') latest.current.onLoaded()
+        else latest.current.onLoaded?.(board.id)
         // The runtime asks for the port while the document parses, so the request normally arrives before this load.
         // A request arriving later clears this timer.
         if (current.link === undefined) current.timer = setTimeout(() => { stop(current) }, HELLO_TIMEOUT_MS)

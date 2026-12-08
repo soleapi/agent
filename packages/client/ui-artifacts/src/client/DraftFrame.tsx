@@ -10,6 +10,7 @@ import { buildDraftDocument } from './frame/document.ts'
 import { fontsOfFiles, fontStylesheet, loadFrameFonts, type FrameFontName } from './frame/fonts.ts'
 import { FRAME_LIBRARIES, libraryOfScript, type FrameLibraryName } from './frame/libraries.ts'
 import type { FrameTheme } from './frame/runtime.ts'
+import type { PageSize } from './page-height.ts'
 import css from './ArtifactView.module.css'
 
 /** Inputs of one draft board. */
@@ -27,6 +28,8 @@ export interface DraftFrameProps {
   readonly interval: number
   /** Unit limit and minimum unit size of the frame's build. */
   readonly build: Pick<FrameBuildInit, 'unitLimit' | 'minSize'>
+  /** The page's content height and the viewport height it was measured at, after each change it reports. */
+  readonly onPageSize?: ((size: PageSize) => void) | undefined
 }
 
 /** Bundled classic scripts a page names by `src`, by library. */
@@ -45,15 +48,18 @@ function namedLibraries(html: string): FrameLibraryName[] {
  * the page without reloading (see `frame/build.ts`). The page's linked stylesheets, the bundled fonts its files name,
  * and the bundled style libraries it names by script, such as Tailwind, apply as they would on the published board;
  * its own scripts never run. The board viewport is the board's set size and the frame follows the application theme
- * over the channel. The frame takes no pointer input, so the canvas under it keeps panning and zooming.
- * @param props - board, files, hub, build handle, theme, update interval, and build limits.
+ * over the channel. The frame takes no pointer input, so the canvas under it keeps panning and zooming. The page's
+ * content heights reach `onPageSize`, so its board can grow with it.
+ * @param props - board, files, hub, build handle, theme, update interval, build limits, and the size handler.
  * @returns the frame.
  */
-export function DraftFrame({ artifact, board, files, hub, handle, theme, interval, build }: DraftFrameProps) {
+export function DraftFrame({ artifact, board, files, hub, handle, theme, interval, build, onPageSize }: DraftFrameProps) {
   const frame = useRef<HTMLIFrameElement | null>(null)
   const shownTheme = useRef(theme)
   shownTheme.current = theme
   const limits = useRef(build)
+  const sizes = useRef(onPageSize)
+  sizes.current = onPageSize
   const built = useMemo(() => {
     const nonce = randomUUID()
     const html = buildDraftDocument({
@@ -70,7 +76,7 @@ export function DraftFrame({ artifact, board, files, hub, handle, theme, interva
       if (connected !== undefined) return
       const target = helloSource(frame.current, event, built.nonce)
       if (target === undefined) return
-      connected = hub.connect(artifact, target, built.nonce, { mode: 'read-only' }, handle)
+      connected = hub.connect(artifact, target, built.nonce, { mode: 'read-only' }, { ...handle, onPageSize: (size) => { sizes.current?.(size) } })
       connected.theme(shownTheme.current)
       handle.attach(connected)
       setLink(connected)

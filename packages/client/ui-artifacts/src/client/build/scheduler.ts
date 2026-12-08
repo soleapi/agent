@@ -108,7 +108,8 @@ export interface UnitView {
 /** The size badge of a box being drawn or just released. */
 export interface BadgeView {
   readonly board: string
-  readonly unit: string
+  /** The unit's id. */
+  readonly id: string
   readonly color: string
   /** Bottom-right corner of the box, in the board's CSS pixels. */
   readonly x: number
@@ -116,6 +117,8 @@ export interface BadgeView {
   /** Size shown, in whole CSS pixels. */
   readonly width: number
   readonly height: number
+  /** The unit's whole size in CSS pixels, which decides whether the badge fits (see {@link badgeFits}). */
+  readonly unit: Pick<BuildRect, 'width' | 'height'>
   readonly opacity: number
 }
 
@@ -405,7 +408,7 @@ export class BuildScheduler {
         if (opacity > 0) {
           const shownRect = view.phase === 'drawing' ? view.rect : item.rect
           badges.push({
-            board: item.board, unit: item.id, color, opacity,
+            board: item.board, id: item.id, color, opacity, unit: { width: item.rect.width, height: item.rect.height },
             x: shownRect.x + shownRect.width, y: shownRect.y + shownRect.height,
             width: Math.round(shownRect.width), height: Math.round(shownRect.height),
           })

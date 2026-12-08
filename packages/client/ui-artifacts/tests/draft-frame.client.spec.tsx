@@ -28,7 +28,7 @@ const BOARD: DraftBoard = { id: 'home', name: 'Home', kind: 'html', entry: 'inde
 function fixture() {
   const link: FrameLink = {
     disconnect: vi.fn(), inspect: vi.fn(async () => undefined), theme: vi.fn(), viewport: vi.fn(),
-    draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(),
+    draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => undefined),
   }
   const connect = vi.fn((..._args: Parameters<FrameHub['connect']>) => link)
   const hub = { connect } as Pick<FrameHub, 'connect'> as FrameHub
@@ -57,7 +57,8 @@ const settle = async (): Promise<void> => { await act(async () => { await new Pr
 it('loads one sandboxed frame without pointer input and connects on its own hello only', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const { link, connect, hub, handle } = fixture()
-  const props = { artifact: 'call_1', board: BOARD, files: new Map([['index.html', '<h1>Hi']]), hub, handle, theme: 'light' as const, interval: 150, build: { unitLimit: 400, minSize: 6 } }
+  const props = { artifact: 'call_1', board: BOARD, files: new Map([['index.html', '<h1>Hi']]), hub, handle, theme: 'light' as const, interval: 150, build: { unitLimit: 400, minSize: 6 }, onPageSize: vi.fn() }
+  const { onPageSize } = props
   const view = render(<DraftFrame {...props} />)
   const frame = view.container.querySelector('iframe')!
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
@@ -77,7 +78,15 @@ it('loads one sandboxed frame without pointer input and connects on its own hell
   act(() => { hello(frame) })
   expect(connect).toHaveBeenCalledTimes(1)
   const [artifact, target, nonce, access, handlers] = connect.mock.calls[0]!
-  expect([artifact, target === frame.contentWindow, nonce, access, handlers === handle]).toEqual(['call_1', true, NONCE, { mode: 'read-only' }, true])
+  expect([artifact, target === frame.contentWindow, nonce, access]).toEqual(['call_1', true, NONCE, { mode: 'read-only' }])
+  expect([handlers?.onUnits, handlers?.onMalformed]).toEqual([handle.onUnits, handle.onMalformed])
+  // Page sizes reach the size handler of the newest render, and none is required.
+  handlers?.onPageSize?.({ height: 900, viewport: 800 })
+  expect(onPageSize).toHaveBeenCalledWith({ height: 900, viewport: 800 })
+  view.rerender(<DraftFrame {...props} onPageSize={undefined} />)
+  handlers?.onPageSize?.({ height: 950, viewport: 800 })
+  expect(onPageSize).toHaveBeenCalledTimes(1)
+  view.rerender(<DraftFrame {...props} />)
   expect(handle.attach).toHaveBeenCalledWith(link)
   expect(link.theme).toHaveBeenCalledWith('light')
   expect(link.draft).toHaveBeenCalledWith({ html: '<h1>Hi', styles: {}, fonts: '', scripts: {} })

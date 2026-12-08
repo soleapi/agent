@@ -56,10 +56,10 @@ export interface FrameDocumentInput {
    */
   readonly viewport: FrameViewport | null
   /**
-   * Unit limit, minimum unit size, and hold of a published page being replayed (see `build.ts`); absent for a page
-   * that is not.
+   * Mode, unit limit, minimum unit size, and hold of a published page's build (see `build.ts`): `page` for a page being
+   * replayed, `scan` for a page that answers scans; absent for a page that takes no part in a build.
    */
-  readonly build?: Pick<FrameBuildInit, 'unitLimit' | 'minSize' | 'hold'> | undefined
+  readonly build?: Pick<FrameBuildInit, 'unitLimit' | 'minSize' | 'hold'> & { readonly mode: 'page' | 'scan' } | undefined
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
@@ -86,7 +86,7 @@ export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   doc.documentElement.setAttribute('data-theme', input.theme)
   const init: FrameRuntimeInit = {
     nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry, viewport: input.viewport,
-    ...input.build === undefined ? {} : { build: { mode: 'page', entry: input.entry, scriptNonce: '', ...input.build } },
+    ...input.build === undefined ? {} : { build: { entry: input.entry, scriptNonce: '', ...input.build } },
   }
   doc.head.prepend(...policyMetas(doc, FRAME_CSP), runtimeScript(doc, init))
   return finish(doc, missing)

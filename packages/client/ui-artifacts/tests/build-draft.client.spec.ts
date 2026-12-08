@@ -3,7 +3,7 @@
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { describe, expect, it } from 'vitest'
-import { callDraft, scriptBuilt } from '../src/client/build/draft.ts'
+import { callDraft, readCall, sameCall, scriptBuilt } from '../src/client/build/draft.ts'
 
 const DEFAULTS = { width: 1280, height: 800, gap: 160 }
 
@@ -99,5 +99,21 @@ describe('scriptBuilt', () => {
     expect(scriptBuilt('index.html', '<body><div id="root"></div></body>', true)).toBe(false)
     expect(scriptBuilt('index.html', '<body><h1>Hi</h1><script>go()</script>', true)).toBe(false)
     expect(scriptBuilt('index.html', '<body><canvas></canvas><script>draw()</script>', true)).toBe(false)
+  })
+})
+
+describe('readings', () => {
+  it('compares two readings of a call field by field', () => {
+    const read = (text: string, toolName = 'artifact_create') => readCall(toolName, streaming(text))
+    const base = '{"title":"T","boards":[{"id":"a","entry":"index.html"}],"files":[{"path":"index.html","content":"<h1>'
+    expect(sameCall(read(base), read(base))).toBe(true)
+    expect(sameCall(read(base), read(`${base}x`))).toBe(false)
+    expect(sameCall(read(base), read(base.replace('"T"', '"U"')))).toBe(false)
+    expect(sameCall(read(base), read(base.replace('"a"', '"b"')))).toBe(false)
+    expect(sameCall(read(base), read(`${base}"},{"path":"b.css"`))).toBe(false)
+    expect(sameCall(read(base), read(base, 'artifact_edit'))).toBe(false)
+    const edit = '{"id":"art_a","write":[{"path":"index.html","content":"x"}]'
+    expect(sameCall(read(edit, 'artifact_edit'), read(`${edit},"edits":[`, 'artifact_edit'))).toBe(false)
+    expect(sameCall(read(edit, 'artifact_edit'), read(edit.replace('art_a', 'art_b'), 'artifact_edit'))).toBe(false)
   })
 })

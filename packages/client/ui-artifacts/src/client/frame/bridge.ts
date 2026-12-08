@@ -7,12 +7,13 @@
  * forwards go to the owner, which moves the canvas. The owner announces application theme and board viewport changes
  * to every frame, read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an
  * owner, and is never asked to forward input. A frame connected with build handlers reports its build units to them,
- * each batch validated field by field, and receives the page text of a draft, unit reveals, and the build's end;
- * a frame without build handlers has its unit reports dropped.
+ * each batch validated field by field, and its content heights, and receives the page text of a draft, unit reveals,
+ * and the build's end; a frame without build handlers has its unit reports dropped. A published page with a build in
+ * `scan` mode answers the owner's scans with its units, validated the same way.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
 import { canvasShortcut, zoomDirection, type KeyInput, type WheelInput } from '../canvas-input.ts'
-import { parseUnitBatch, type UnitBatch } from '../build/units.ts'
+import { parseUnitBatch, type BuildUnit, type UnitBatch } from '../build/units.ts'
 import type { PageSize } from '../page-height.ts'
 import type { BuildParentMessage } from './build.ts'
 import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
@@ -27,7 +28,7 @@ const MAX_PROMPT = 100_000
 /** Longest selector and snippet kept from an inspection. */
 const MAX_SELECTOR = 500
 const MAX_SNIPPET = 200
-/** How long an inspection waits for the frame before giving up. */
+/** How long an inspection or a scan waits for the frame before giving up. */
 const INSPECT_TIMEOUT_MS = 1000
 /** Largest pointer or screen coordinate a forwarded event may carry, in CSS pixels. */
 const MAX_COORDINATE = 1_000_000
@@ -94,6 +95,12 @@ export interface FrameLink {
   readonly reveal: (units: readonly { readonly id: string; readonly ms: number }[]) => void
   /** End the frame's build: every unit shows and no more units are reported. */
   readonly endBuild: () => void
+  /**
+   * Ask a published page with a build in `scan` mode for its units now.
+   * @returns the validated units in document order, or undefined when the frame does not answer in time or answers
+   *   with a malformed list.
+   */
+  readonly scan: () => Promise<readonly BuildUnit[] | undefined>
 }
 
 /** Where a frame that takes part in a build animation reports its units. */
@@ -102,6 +109,11 @@ export interface FrameBuildHandlers {
   readonly onUnits: (batch: UnitBatch) => void
   /** The frame sent a malformed batch, which was dropped. */
   readonly onMalformed: () => void
+  /**
+   * The document's content height and the viewport height it was measured at, for a frame whose access drops them,
+   * such as a draft; both finite and not negative.
+   */
+  readonly onPageSize?: ((size: PageSize) => void) | undefined
 }
 
 /** One problem a frame reported. */
@@ -153,6 +165,7 @@ interface Connection {
   readonly access: FrameAccess
   readonly build: FrameBuildHandlers | undefined
   readonly inspections: Map<number, (inspection: FrameInspection | undefined) => void>
+  readonly scans: Map<number, (units: readonly BuildUnit[] | undefined) => void>
 }
 
 /** Storage writes of one interactive frame waiting to be saved, newest value per key. */
@@ -238,7 +251,7 @@ export class FrameHub {
    */
   connect(artifact: string, target: Window, nonce: string, access: FrameAccess, build?: FrameBuildHandlers): FrameLink {
     const channel = new MessageChannel()
-    const connection: Connection = { port: channel.port1, access, build, inspections: new Map() }
+    const connection: Connection = { port: channel.port1, access, build, inspections: new Map(), scans: new Map() }
     const peers = this.frames.get(artifact) ?? new Set<Connection>()
     this.frames.set(artifact, peers)
     peers.add(connection)
@@ -249,6 +262,7 @@ export class FrameHub {
     // A page forwards canvas input only once asked, so a preview never withholds a wheel or key from its own owner.
     if (access.mode === 'interactive') this.reply(connection, { type: 'forward-input' })
     let nextInspection = 0
+    let nextScan = 0
     return {
       disconnect: () => {
         channel.port1.onmessage = null
@@ -257,6 +271,8 @@ export class FrameHub {
         if (peers.size === 0) this.frames.delete(artifact)
         for (const settle of connection.inspections.values()) settle(undefined)
         connection.inspections.clear()
+        for (const settle of connection.scans.values()) settle(undefined)
+        connection.scans.clear()
       },
       inspect: (x, y) => new Promise((resolve) => {
         nextInspection += 1
@@ -271,6 +287,13 @@ export class FrameHub {
       draft: (draft) => { this.reply(connection, { type: 'draft', ...draft }) },
       reveal: (units) => { this.reply(connection, { type: 'build-reveal', units }) },
       endBuild: () => { this.reply(connection, { type: 'build-end' }) },
+      scan: () => new Promise((resolve) => {
+        nextScan += 1
+        const id = nextScan
+        const timer = setTimeout(() => { connection.scans.delete(id); resolve(undefined) }, INSPECT_TIMEOUT_MS)
+        connection.scans.set(id, (units) => { clearTimeout(timer); resolve(units) })
+        this.reply(connection, { type: 'build-scan', id })
+      }),
     }
   }
 
@@ -308,7 +331,9 @@ export class FrameHub {
       case 'size': {
         const height = 'height' in data ? measure(data.height) : undefined
         const viewport = 'viewport' in data ? measure(data.viewport) : undefined
-        if (height !== undefined && viewport !== undefined) handlers?.onPageSize({ height, viewport })
+        if (height === undefined || viewport === undefined) return
+        if (handlers === undefined) from.build?.onPageSize?.({ height, viewport })
+        else handlers.onPageSize({ height, viewport })
         return
       }
       case 'key':
@@ -323,6 +348,14 @@ export class FrameHub {
         const batch = parseUnitBatch(data)
         if (batch === undefined) from.build.onMalformed()
         else from.build.onUnits(batch)
+        return
+      }
+      case 'scanned': {
+        const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
+        const settle = id === undefined ? undefined : from.scans.get(id)
+        if (id === undefined || settle === undefined) return
+        from.scans.delete(id)
+        settle(parseUnitBatch({ units: 'units' in data ? data.units : undefined, removed: [] })?.units)
         return
       }
       case 'inspected': {

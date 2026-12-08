@@ -1,57 +1,9 @@
 /** A build session drives the scheduler from its frames' unit reports and sends each frame its reveals and its end. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FrameLink } from '../src/client/frame/bridge.ts'
-import { browserClock, BuildSession, type BuildClock, type BuildSessionOptions } from '../src/client/build/session.ts'
+import { browserClock, BuildSession, type BuildSessionOptions } from '../src/client/build/session.ts'
 import type { BuildFrame } from '../src/client/build/scheduler.ts'
 import { BUILD_PALETTE } from '../src/client/build/settings.ts'
-import type { BuildUnit } from '../src/client/build/units.ts'
-
-/** A clock whose time, display frames, and timers advance only when the test says so. */
-function fakeClock() {
-  let time = 0
-  let frames: (() => void)[] = []
-  let timers: { at: number; callback: () => void }[] = []
-  const clock: BuildClock = {
-    now: () => time,
-    frame: (callback) => {
-      frames.push(callback)
-      return () => { frames = frames.filter(item => item !== callback) }
-    },
-    after: (ms, callback) => {
-      const timer = { at: time + ms, callback }
-      timers.push(timer)
-      return () => { timers = timers.filter(item => item !== timer) }
-    },
-  }
-  /** Advance by `ms` in 16 ms display frames, running due timers and frame callbacks. */
-  const advance = (ms: number): void => {
-    const end = time + ms
-    while (time < end) {
-      time = Math.min(end, time + 16)
-      for (const timer of timers.filter(item => item.at <= time)) {
-        timers = timers.filter(item => item !== timer)
-        timer.callback()
-      }
-      const due = frames
-      frames = []
-      for (const callback of due) callback()
-    }
-  }
-  return { clock, advance, pending: () => frames.length + timers.length }
-}
-
-function fakeLink() {
-  const link: FrameLink = {
-    disconnect: vi.fn(), inspect: vi.fn(async () => undefined), theme: vi.fn(), viewport: vi.fn(),
-    draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(),
-  }
-  const revealed = (): string[] => vi.mocked(link.reveal).mock.calls.flatMap(([units]) => units.map(unit => unit.id))
-  return { link, revealed }
-}
-
-function unit(id: string, y: number, digest = '00000000'): BuildUnit {
-  return { id, kind: 'paragraph', x: 0, y, width: 400, height: 30, text: 20, digest }
-}
+import { fakeClock, fakeLink, unit } from './build-fixture.client.ts'
 
 const HOME = { id: 'home', name: 'Home', width: 1280, height: 800 }
 

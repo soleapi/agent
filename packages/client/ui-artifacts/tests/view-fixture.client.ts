@@ -10,7 +10,7 @@ import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { vi } from 'vitest'
 import { createBoardViews } from '../src/client/board-views.ts'
 import type { ArtifactData } from '../src/client/data.ts'
-import type { FrameAccess, FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
+import type { FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
 import { en } from '../src/client/locales.ts'
 
 export const t = makeTranslate(en)
@@ -99,9 +99,9 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
   const disconnect = vi.fn()
   const theme = vi.fn()
   const viewport = vi.fn()
-  const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, access: FrameAccess) => {
+  const connect = vi.fn((...[, , , access]: Parameters<ArtifactData['hub']['connect']>) => {
     if (access.mode === 'interactive') handlers.push(access.handlers)
-    return { disconnect, inspect, theme, viewport, draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn() }
+    return { disconnect, inspect, theme, viewport, draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => undefined) }
   })
   const openLink = vi.fn()
   let stored = [...comments]

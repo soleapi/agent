@@ -31,6 +31,11 @@
  * Past the unit limit, the smallest units are merged into the nearest unit they are inside, which reveals them with
  * itself; a unit inside none is dropped and shows at once.
  *
+ * A published page the user works with carries the build runtime in `scan` mode, which hides nothing and reports
+ * nothing by itself: the parent asks it for the page's units once, before an edit's new version replaces the page, so
+ * the replay can tell the units the edit changed. A page in any mode answers scans, and scanned units pass the same
+ * unit limit as reported ones.
+ *
  * A unit is hidden until the parent reveals it: a layout unit loses its background, border, and shadow, so its
  * children show on their own schedule, and any other unit is hidden with `visibility`, which keeps the layout. A
  * reveal wipes the unit in from left to right. A published page asked to hold stays hidden as a whole until the parent's
@@ -41,8 +46,11 @@ import type { BuildUnit, UnitKind } from '../build/units.ts'
 
 /** Build values the parent embeds for one frame. */
 export interface FrameBuildInit {
-  /** `draft`: the parent sends the page's text; `page`: the page is the frame's own published document. */
-  readonly mode: 'draft' | 'page'
+  /**
+   * `draft`: the parent sends the page's text; `page`: the page is the frame's own published document, being replayed;
+   * `scan`: a published page that only answers the parent's scans.
+   */
+  readonly mode: 'draft' | 'page' | 'scan'
   /** Most units reported; smaller units past it are merged into their parents. */
   readonly unitLimit: number
   /** Elements smaller than this on both axes, in CSS pixels, are no units. */
@@ -72,12 +80,21 @@ export type BuildParentMessage =
   | { readonly type: 'build-reveal'; readonly units: readonly { readonly id: string; readonly ms: number }[] }
   /** Show everything and stop reporting units. */
   | { readonly type: 'build-end' }
+  /** Report the page's units now, without hiding any; answered with `scanned` carrying the same id. */
+  | { readonly type: 'build-scan'; readonly id: number }
 
 /** Build message a frame sends to the parent. */
 export interface FrameUnitsMessage {
   readonly type: 'units'
   readonly units: readonly BuildUnit[]
   readonly removed: readonly string[]
+}
+
+/** The page's units at a scan's request, after the unit limit, in document order. */
+export interface FrameScannedMessage {
+  readonly type: 'scanned'
+  readonly id: number
+  readonly units: readonly BuildUnit[]
 }
 
 /** What the frame runtime calls on the build runtime. */
@@ -97,7 +114,7 @@ export interface FrameBuildControl {
 export function artifactBuildRuntime(
   init: FrameBuildInit,
   win: Window & typeof globalThis,
-  send: (message: FrameUnitsMessage) => void,
+  send: (message: FrameUnitsMessage | FrameScannedMessage) => void,
   fix: (css: string) => string,
 ): FrameBuildControl {
   const doc = win.document
@@ -112,7 +129,8 @@ export function artifactBuildRuntime(
   const adopt = (): void => {
     if (!doc.adoptedStyleSheets.includes(sheet)) doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet]
   }
-  adopt()
+  const scanning = init.mode === 'scan'
+  if (!scanning) adopt()
   if (init.mode === 'page' && init.hold) doc.documentElement.setAttribute('data-dsh-hold', '')
 
   let ended = false
@@ -409,16 +427,20 @@ export function artifactBuildRuntime(
     }
   }
   const hideValue = (unit: BuildUnit): string => layout(unit.kind) ? 'box' : 'hidden'
-  const report = (): void => {
-    adopt()
-    const found = scan()
-    // Past the limit, the smallest units merge into the nearest kept unit they are inside.
+  /** Which found units stay units: past the limit, the smallest merge into the nearest kept unit they are inside. */
+  const keep = (found: readonly Found[]): boolean[] => {
     const kept = found.map(() => true)
     const excess = found.length - init.unitLimit
     if (excess > 0) {
       const order = found.map((_item, index) => index).sort((a, b) => (found[a] as Found).area - (found[b] as Found).area || b - a)
       for (const index of order.slice(0, excess)) kept[index] = false
     }
+    return kept
+  }
+  const report = (): void => {
+    adopt()
+    const found = scan()
+    const kept = keep(found)
     const nextCurrent = new Map<string, Element>()
     const nextMerged = new Map<string, Element[]>()
     const seen = new Set<Element>()
@@ -462,14 +484,16 @@ export function artifactBuildRuntime(
     }, delay)
   }
   const resized = new win.ResizeObserver(() => { schedule(50) })
-  resized.observe(doc.documentElement)
   const changed = new win.MutationObserver(() => { schedule(120) })
-  if (init.mode === 'page') {
-    changed.observe(doc.documentElement, { subtree: true, childList: true, characterData: true })
-    win.addEventListener('load', () => { schedule(0) })
+  if (!scanning) {
+    resized.observe(doc.documentElement)
+    if (init.mode === 'page') {
+      changed.observe(doc.documentElement, { subtree: true, childList: true, characterData: true })
+      win.addEventListener('load', () => { schedule(0) })
+    }
+    // Text reflows once web fonts load.
+    void (doc.fonts as FontFaceSet | undefined)?.ready.then(() => { schedule(0) })
   }
-  // Text reflows once web fonts load.
-  void (doc.fonts as FontFaceSet | undefined)?.ready.then(() => { schedule(0) })
 
   const wipe = (element: Element, ms: number): void => {
     if (ms <= 0 || typeof element.animate !== 'function') return
@@ -494,6 +518,14 @@ export function artifactBuildRuntime(
 
   return {
     receive: (message) => {
+      // Any build answers a scan, so a replayed page can be compared again by the next edit.
+      if (message.type === 'build-scan') {
+        const found = scan()
+        const kept = keep(found)
+        send({ type: 'scanned', id: message.id, units: found.flatMap((item, index) => kept[index] ? [item.unit] : []) })
+        return
+      }
+      if (scanning) return
       switch (message.type) {
         case 'draft':
           if (init.mode !== 'draft' || ended) return

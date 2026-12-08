@@ -480,3 +480,49 @@ describe('build units', () => {
     ])
   })
 })
+
+describe('scans', () => {
+  const unit = { id: '1.0:h1', kind: 'heading', x: 80, y: 168, width: 600, height: 84, text: 37, digest: '0a1b2c3d' }
+
+  it('asks the frame for its units and settles unanswered, malformed, and closed scans', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const link = hub.connect('art_1', a.target, 'n', { mode: 'read-only' })
+    const answered = link.scan()
+    const malformed = link.scan()
+    await settle()
+    expect(a.received).toEqual([{ type: 'build-scan', id: 1 }, { type: 'build-scan', id: 2 }])
+    a.send({ type: 'scanned', id: 99, units: [unit] })
+    a.send({ type: 'scanned', units: [unit] })
+    a.send({ type: 'scanned', id: 1, units: [unit] })
+    a.send({ type: 'scanned', id: 2 })
+    expect(await answered).toEqual([unit])
+    expect(await malformed).toBeUndefined()
+    const closed = link.scan()
+    link.disconnect()
+    expect(await closed).toBeUndefined()
+  })
+
+  it('settles a scan the frame never answers after a second', async () => {
+    vi.useFakeTimers()
+    try {
+      const hub = new FrameHub({ writeStorage: async () => {} })
+      const link = hub.connect('art_1', frame().target, 'n', { mode: 'read-only' })
+      const unanswered = link.scan()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await unanswered).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('passes a read-only frame\'s page size to its build', async () => {
+    const hub = new FrameHub({ writeStorage: async () => {} })
+    const a = frame()
+    const onPageSize = vi.fn()
+    hub.connect('art_1', a.target, 'n', { mode: 'read-only' }, { onUnits: vi.fn(), onMalformed: vi.fn(), onPageSize })
+    a.send({ type: 'size', height: 900, viewport: 800 })
+    await settle()
+    expect(onPageSize).toHaveBeenCalledWith({ height: 900, viewport: 800 })
+  })
+})

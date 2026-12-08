@@ -5,17 +5,12 @@
  * drafts each html board whose entry it writes whole with `write`, at the board's place in the version it edits. Edits by
  * `old_text` and `new_text` draft nothing; their changes are replayed once the version is published.
  */
-import type { ArtifactBoard, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import type { ArtifactBoard, ArtifactBoardDefaults, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import type { ToolArgs } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { items } from '../live-call.ts'
 
-/** Size and spacing the Host gives boards whose call omits them. */
-export interface BoardDefaults {
-  readonly width: number
-  readonly height: number
-  /** Gap between boards placed left to right. */
-  readonly gap: number
-}
+/** Size and spacing the Host gives boards whose call omits them; see the Host's `boardDefaults` Remote method. */
+export type BoardDefaults = ArtifactBoardDefaults
 
 /** One board drawn while its entry is written. */
 export interface DraftBoard extends ArtifactBoard {
@@ -38,7 +33,7 @@ export interface CallDraft {
 }
 
 /** Board fields as the model writes them, each possibly not streamed yet. */
-interface PartialBoard {
+export interface PartialBoard {
   readonly id?: string
   readonly name?: string
   readonly kind?: string
@@ -133,6 +128,97 @@ export function scriptBuilt(entry: string, html: string, complete: boolean): boo
 }
 
 /**
+ * What a running call has written so far, read from its arguments as plain values, so it can be kept and compared
+ * outside the render that read it.
+ */
+export interface CallText {
+  readonly toolName: string
+  /** The title once the model began writing it. */
+  readonly title: string | undefined
+  /** For an edit, the id of the artifact it edits once streamed. */
+  readonly artifact: string | undefined
+  /** Text of each file written so far, in writing order: `files` of a creation, `write` of an edit. */
+  readonly written: ReadonlyMap<string, string>
+  /** Path of the file written last. */
+  readonly writing: string | undefined
+  /** Boards the call names, each with the fields streamed so far. */
+  readonly boards: readonly PartialBoard[]
+  /** Whether the argument holding the files is complete, because a later argument began. */
+  readonly filesEnded: boolean
+  /** Whether an edit changes text by `old_text` and `new_text`, which drafts nothing and is replayed once published. */
+  readonly edits: boolean
+}
+
+/**
+ * Read what a running call has written so far.
+ * @param toolName - `artifact_create` or `artifact_edit`.
+ * @param args - the call's arguments at their current length.
+ * @returns the title, the edited artifact, the files written, the boards named, and whether the files are complete.
+ */
+export function readCall(toolName: string, args: ToolArgs): CallText {
+  const editing = toolName === 'artifact_edit'
+  const key = editing ? 'write' : 'files'
+  const written = new Map<string, string>()
+  let writing: string | undefined
+  for (const item of items(args, key)) {
+    const path = text(item, 'path')
+    if (path === undefined) continue
+    written.set(path, typeof item.content === 'string' ? item.content : '')
+    writing = path
+  }
+  const keys = args.keys()
+  const at = keys.indexOf(key)
+  return {
+    toolName, title: args.text('title'), artifact: editing ? args.text('id') : undefined, written, writing,
+    boards: partialBoards(args), filesEnded: at >= 0 && at < keys.length - 1, edits: editing && keys.includes('edits'),
+  }
+}
+
+/**
+ * Whether two readings of a call show the same.
+ * @param a - one reading.
+ * @param b - another reading.
+ * @returns true when every field is equal.
+ */
+export function sameCall(a: CallText, b: CallText): boolean {
+  return a.toolName === b.toolName && a.title === b.title && a.artifact === b.artifact && a.writing === b.writing
+    && a.filesEnded === b.filesEnded && a.edits === b.edits && JSON.stringify(a.boards) === JSON.stringify(b.boards)
+    && a.written.size === b.written.size && [...a.written].every(([path, value]) => b.written.get(path) === value)
+}
+
+/**
+ * The draft boards of what a call has written.
+ * @param call - the call's text so far.
+ * @param defaults - the Host's board defaults.
+ * @param base - for an edit, the boards and files of the version it edits; ignored for a creation.
+ * @returns the html boards being written, the files written so far over the base files, and the path being written.
+ */
+export function draftOf(
+  call: CallText,
+  defaults: BoardDefaults,
+  base?: { readonly boards: readonly ArtifactBoard[]; readonly files: ReadonlyMap<string, string> },
+): CallDraft {
+  const editing = call.toolName === 'artifact_edit'
+  const { written, writing } = call
+  const files = new Map([...editing ? base?.files ?? [] : [], ...written])
+  let boards: readonly ArtifactBoard[]
+  if (call.boards.some(board => board.id !== undefined && board.entry !== undefined)) boards = layOut(call.boards, defaults)
+  else if (editing) boards = base?.boards ?? []
+  else {
+    const fallback = defaultBoard(call.title ?? '', [...written.keys()], defaults)
+    boards = fallback === undefined ? [] : [fallback]
+  }
+  const drafts = boards.flatMap((board): DraftBoard[] => {
+    const html = written.get(board.entry)
+    if (board.kind !== 'html' || html === undefined) return []
+    // The entry is complete once another file follows it, or the argument after the files began.
+    const complete = writing !== board.entry || call.filesEnded
+    return [{ ...board, text: html, scriptBuilt: scriptBuilt(board.entry, html, complete) }]
+  })
+  return { boards: drafts, files, writing }
+}
+
+/**
  * Read the draft boards of a running call.
  * @param toolName - `artifact_create` or `artifact_edit`.
  * @param args - the call's arguments at their current length.
@@ -146,31 +232,5 @@ export function callDraft(
   defaults: BoardDefaults,
   base?: { readonly boards: readonly ArtifactBoard[]; readonly files: ReadonlyMap<string, string> },
 ): CallDraft {
-  const editing = toolName === 'artifact_edit'
-  const written = new Map<string, string>()
-  let writing: string | undefined
-  for (const item of items(args, editing ? 'write' : 'files')) {
-    const path = text(item, 'path')
-    if (path === undefined) continue
-    written.set(path, typeof item.content === 'string' ? item.content : '')
-    writing = path
-  }
-  const files = new Map([...editing ? base?.files ?? [] : [], ...written])
-  const named = partialBoards(args)
-  let boards: readonly ArtifactBoard[]
-  if (named.some(board => board.id !== undefined && board.entry !== undefined)) boards = layOut(named, defaults)
-  else if (editing) boards = base?.boards ?? []
-  else {
-    const fallback = defaultBoard(args.text('title') ?? '', [...written.keys()], defaults)
-    boards = fallback === undefined ? [] : [fallback]
-  }
-  const keys = args.keys()
-  const drafts = boards.flatMap((board): DraftBoard[] => {
-    const html = written.get(board.entry)
-    if (board.kind !== 'html' || html === undefined) return []
-    // The entry is complete once another file follows it, or the argument after the files began.
-    const complete = writing !== board.entry || keys.indexOf(editing ? 'write' : 'files') < keys.length - 1
-    return [{ ...board, text: html, scriptBuilt: scriptBuilt(board.entry, html, complete) }]
-  })
-  return { boards: drafts, files, writing }
+  return draftOf(readCall(toolName, args), defaults, base)
 }

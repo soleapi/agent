@@ -214,7 +214,7 @@ describe('a published page asked to hold', () => {
     </script></body></html>`
     const built = buildFrameDocument({
       kind: 'html', entry: 'index.html', files: new Map([['index.html', page]]), storage: {}, nonce: 'n', theme: 'light',
-      viewport: { width: 1280, height: 800 }, build: { unitLimit: 400, minSize: 6, hold: true },
+      viewport: { width: 1280, height: 800 }, build: { mode: 'page', unitLimit: 400, minSize: 6, hold: true },
     })
     const harness = await open(built.html)
     await harness.settle()

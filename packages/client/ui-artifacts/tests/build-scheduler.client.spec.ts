@@ -154,9 +154,9 @@ describe('playing', () => {
       expect(cursor!.x).toBeCloseTo(view.rect.x + view.rect.width, 6)
       expect(cursor!.y).toBeCloseTo(view.rect.y + view.rect.height, 6)
       if (cursor!.scale < 0.9) pressedSeen = true
-      const badge = frame.badges.find(item => item.unit === '0:h1')!
+      const badge = frame.badges.find(item => item.id === '0:h1')!
       const size = { width: Math.round(view.rect.width), height: Math.round(view.rect.height) }
-      expect(badge).toMatchObject({ opacity: 1, ...size, color: cursor!.color })
+      expect(badge).toMatchObject({ opacity: 1, ...size, color: cursor!.color, unit: { width: 600, height: 80 } })
     }
     expect(drawing).toBeGreaterThan(5)
     expect(pressedSeen).toBe(true)
