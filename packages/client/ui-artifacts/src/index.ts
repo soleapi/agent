@@ -3,14 +3,23 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ArtifactsUiConfig } from './types.ts'
 
-/** Library page and board limits; the browser receives them through its synced Config. */
+/** Library page and board limits and build animation settings; the browser receives them through its synced Config. */
 export type Config = ArtifactsUiConfig
 
-/** Library page and board limits synced to the browser. */
+/** Library page and board limits and build animation settings, synced to the browser. */
 export const Config = z.object({
   thumbnailLoads: z.natural().max(16).default(4).volatile(),
   liveThumbnails: z.natural().max(32).default(12).volatile(),
   pageHeightLimit: z.natural().min(1000).max(100_000).default(20_000).volatile(),
+  buildUpdateInterval: z.natural().min(16).max(2000).default(150).volatile(),
+  buildUnitLimit: z.natural().min(20).max(2000).default(400).volatile(),
+  buildSpeed: z.number().step(0.01).min(0.25).max(4).default(1.4).volatile(),
+  buildCatchUpLimit: z.number().step(0.01).min(1).max(10).default(3).volatile(),
+  buildLagSeconds: z.number().step(0.01).min(0.5).max(30).default(3).volatile(),
+  buildFinishSeconds: z.number().step(0.01).min(0.25).max(30).default(2).volatile(),
+  buildReplaySeconds: z.number().step(0.01).min(0.5).max(30).default(4).volatile(),
+  buildSettleMs: z.natural().min(50).max(5000).default(400).volatile(),
+  buildHoldLimitMs: z.natural().min(100).max(10_000).default(2000).volatile(),
 })
 
 /**

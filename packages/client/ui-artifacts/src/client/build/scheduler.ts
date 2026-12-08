@@ -1,0 +1,710 @@
+/**
+ * Plans and plays the build animation of one live call: on each board a team of named cursors, one per role that has
+ * work, drags a box from each unit's top-left to its bottom-right corner, after which the frame reveals the unit's
+ * content. The scheduler is deterministic and touches no DOM and no clock: the caller passes the time of every change
+ * and every frame, and the same sequence of calls gives the same result.
+ *
+ * Motion. Time runs on an animation clock that advances by the real time between frames, at most 0.1 s per frame,
+ * times {@link BuildTiming.speed} and the catch-up factor. A cursor flies to the next start corner along a quadratic
+ * Bezier curve whose bend varies per unit, eased in-out cubic, for 0.22 to 0.75 s by on-screen distance; it then drags
+ * for 0.26 to 0.7 s by on-screen diagonal, eased in-out on a time warp of q^0.85 with an overshoot bump of
+ * 0.035·sin(π·(q−0.55)/0.45), and the box follows it exactly. Thin horizontal bars drag left to right at full height,
+ * vertical bars from the bottom-left corner up. After the release the content reveals with a left-to-right wipe lasting
+ * 0.25 to 0.8 s by text length, or 0.32 s without text, while the cursor drifts 14, 12 screen pixels and sways gently
+ * until its next unit. The cursor shows at 0.88 of its size while pressed. Each unit starts up to 0.3 s after it
+ * arrives, by a hash of its id, and a cursor rests 0.06 to 0.18 s between units, so cursors never move in lockstep.
+ * The badge of a drawing box shows its live size and fades 0.35 s after the release. Distances are measured at the
+ * canvas zoom given with the units, because durations follow what the user sees.
+ *
+ * Teams. Each board's units go to its role cursors in the order they arrive, which is document order. A board's team
+ * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Cursor colors come from
+ * the palette in order, unique among the cursors on screen while the palette lasts; a color is free again once its
+ * cursor faded out.
+ *
+ * Pace. While the call streams, the drawing falls behind when units arrive faster than cursors draw them; once more
+ * than {@link BuildTiming.lagSeconds} of animation wait, the pace rises smoothly, up to
+ * {@link BuildTiming.catchUpLimit} times. Once the call completes, the pace rises as far as needed to finish within
+ * {@link BuildTiming.finishSeconds}; a replay finishes within {@link BuildTiming.replaySeconds} instead. With reduced
+ * motion there are no cursors and every unit is revealed when it arrives.
+ */
+import { BOARD_UNIT, UNIT_ROLES, type BuildRole, type BuildUnit, type UnitKind } from './units.ts'
+
+/** Pace of the animation; each value is a Config field (see the package Config). */
+export interface BuildTiming {
+  /** Animation seconds per real second at the normal pace. */
+  readonly speed: number
+  /** Largest factor the pace rises to while it catches up with a streaming call. */
+  readonly catchUpLimit: number
+  /** Animation seconds of drawing waiting beyond which the pace starts to rise. */
+  readonly lagSeconds: number
+  /** Real seconds within which the remaining drawing finishes once the call completes. */
+  readonly finishSeconds: number
+  /** Real seconds a replay lasts at most. */
+  readonly replaySeconds: number
+}
+
+/** What one scheduler plays. */
+export interface SchedulerOptions extends BuildTiming {
+  /**
+   * `stream` follows a call whose units arrive while it runs; `replay` draws units that all exist already, such as a
+   * page its scripts build or the units an edit changed, and is completed right after its units are added.
+   */
+  readonly mode: 'stream' | 'replay'
+  /** Cursor colors, as CSS colors, assigned in order. */
+  readonly palette: BuildPalette
+  /** Whether the user asked for reduced motion: no cursors, and units revealed at once. */
+  readonly reducedMotion: boolean
+}
+
+/** A board the scheduler draws on. */
+export interface BuildBoard {
+  readonly id: string
+  /** Name shown in cursor labels and status. */
+  readonly name: string
+  readonly width: number
+  /** First-screen height; the board-frame unit has this height. */
+  readonly height: number
+}
+
+/** A rectangle in a board's CSS pixels. */
+export interface BuildRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** One cursor at one frame. */
+export interface CursorView {
+  readonly board: string
+  readonly role: BuildRole
+  readonly color: string
+  /** Name of the cursor's board, for its label `<board> · <role>`. */
+  readonly boardName: string
+  /** Tip position in the board's CSS pixels. */
+  readonly x: number
+  readonly y: number
+  /** Offset of the tip in screen pixels, added after the canvas transform. */
+  readonly offsetX: number
+  readonly offsetY: number
+  /** Size factor: 0.88 while pressed, otherwise 1. */
+  readonly scale: number
+  readonly opacity: number
+}
+
+/** A unit drawn or revealing at one frame. */
+export interface UnitView {
+  readonly board: string
+  readonly id: string
+  readonly color: string
+  /** `drawing` while the cursor drags its box, `revealing` while its content wipes in. */
+  readonly phase: 'drawing' | 'revealing'
+  /** The box: the dragged part while drawing, the whole unit after. */
+  readonly rect: BuildRect
+  /** Wipe progress from 0 to 1, eased; 0 while drawing. */
+  readonly reveal: number
+}
+
+/** The size badge of a box being drawn or just released. */
+export interface BadgeView {
+  readonly board: string
+  readonly unit: string
+  readonly color: string
+  /** Bottom-right corner of the box, in the board's CSS pixels. */
+  readonly x: number
+  readonly y: number
+  /** Size shown, in whole CSS pixels. */
+  readonly width: number
+  readonly height: number
+  readonly opacity: number
+}
+
+/** A cursor shown as an avatar next to its board's name. */
+export interface AvatarView {
+  readonly role: BuildRole
+  readonly color: string
+}
+
+/**
+ * What one cursor is doing:
+ *
+ * - `waiting`: its first unit has not started.
+ * - `drawing`: it draws or reveals `kind` in `section`.
+ * - `between`: it finished its units so far and waits for more.
+ * - `done`: the call completed and it finished all `count` units.
+ */
+export type CursorStatus =
+  | { readonly state: 'waiting' | 'between' | 'done'; readonly count: number }
+  | { readonly state: 'drawing'; readonly count: number; readonly kind: UnitKind; readonly section?: string }
+
+/** One cursor's status line. */
+export interface StatusView {
+  readonly board: string
+  readonly role: BuildRole
+  readonly color: string
+  readonly status: CursorStatus
+}
+
+/** One board's progress. */
+export interface BoardView {
+  readonly id: string
+  readonly name: string
+  readonly width: number
+  /** Cursors working on the board now, in role order. */
+  readonly avatars: readonly AvatarView[]
+  /** Units whose reveal finished, and all units, the board frame included. */
+  readonly drawn: number
+  readonly total: number
+}
+
+/** A unit whose box was released at a frame, so its content starts to reveal; `ms` is the wipe's real duration. */
+export interface RevealEvent {
+  readonly board: string
+  readonly id: string
+  readonly ms: number
+}
+
+/** Everything to draw at one frame. */
+export interface BuildFrame {
+  /** Animation clock, in seconds. */
+  readonly time: number
+  readonly cursors: readonly CursorView[]
+  readonly units: readonly UnitView[]
+  readonly badges: readonly BadgeView[]
+  readonly boards: readonly BoardView[]
+  readonly status: readonly StatusView[]
+  /** Units released since the previous frame, in release order. */
+  readonly reveals: readonly RevealEvent[]
+  /** Whether the call completed and every cursor finished and faded out. */
+  readonly done: boolean
+}
+
+/** Detailed state of one unit at the last frame, for consumers that follow a single unit. */
+export interface UnitState {
+  readonly phase: 'waiting' | 'drawing' | 'revealing' | 'shown'
+  /** The box as drawn now; zero-sized while waiting. */
+  readonly rect: BuildRect
+  readonly reveal: number
+  readonly released: boolean
+}
+
+/** Cursor colors, at least one. */
+export type BuildPalette = readonly [string, ...string[]]
+
+/** Planned times of one unit, in animation seconds. */
+export interface UnitTimeline {
+  readonly depart: number
+  readonly press: number
+  readonly release: number
+  readonly done: number
+}
+
+/** Longest step of the animation clock per frame, in real seconds, so a stalled tab does not jump. */
+const MAX_FRAME_SECONDS = 0.1
+/** How fast the catch-up factor follows its target, per second. */
+const PACE_RATE = 1
+/** Screen offset of the point a cursor enters from, relative to its first start corner. */
+const ENTRY_X = -130
+const ENTRY_Y = -90
+/** Seconds after its last reveal before a cursor of a completed call fades, and the fade's length. */
+const FADE_DELAY = 0.4
+const FADE_SECONDS = 0.5
+
+const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(high, value))
+const unit01 = (value: number): number => clamp(value, 0, 1)
+const inOutCubic = (p: number): number => p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2
+const outCubic = (p: number): number => 1 - (1 - p) ** 3
+
+/**
+ * Drag progress at drag time q: in-out cubic over a time warp of q^0.85, plus an overshoot bump near the end.
+ * @param q - drag time from 0 to 1.
+ * @returns the share of the way from the start corner to the end corner: 0 at q = 0, 1 at q = 1, briefly past 1 near the end.
+ */
+export function dragEase(q: number): number {
+  return inOutCubic(unit01(q) ** 0.85) + 0.035 * Math.sin(Math.PI * unit01((q - 0.55) / 0.45))
+}
+
+/**
+ * A number from 0 to 1 that depends only on the text, for per-unit variation.
+ * @param text - any text.
+ * @returns the text's FNV-1a hash scaled to [0, 1).
+ */
+export function hash01(text: string): number {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0) / 0x1_0000_0000
+}
+
+/**
+ * Whether a box is large enough on screen to carry its size badge.
+ * @param rect - the unit's rectangle in CSS pixels.
+ * @param zoom - the canvas scale.
+ * @returns true for boxes at least 90 by 18 screen pixels.
+ */
+export function badgeFits(rect: Pick<BuildRect, 'width' | 'height'>, zoom: number): boolean {
+  return rect.width * zoom >= 90 && rect.height * zoom >= 18
+}
+
+/** How a unit's box is dragged. */
+type Shape = 'box' | 'hbar' | 'vbar'
+
+/** Fixed times of a planned unit, on the animation clock. */
+interface Plan {
+  /** The cursor leaves for the start corner. */
+  readonly depart: number
+  /** The cursor presses at the start corner. */
+  readonly press: number
+  /** The cursor releases at the end corner. */
+  readonly release: number
+  /** The reveal finishes. */
+  readonly done: number
+  /** Where the cursor departs from, in board pixels. */
+  readonly fromX: number
+  readonly fromY: number
+  /** Bend of the flight curve. */
+  readonly curve: number
+  /** Rest after the release before the cursor may depart again. */
+  readonly rest: number
+}
+
+interface Item {
+  readonly board: string
+  readonly id: string
+  kind: UnitKind
+  rect: BuildRect
+  text: number
+  section: string | undefined
+  /** Animation time the unit arrived. */
+  readonly arrival: number
+  /** Canvas zoom the unit arrived at. */
+  readonly zoom: number
+  plan: Plan | undefined
+  revealed: boolean
+}
+
+interface Cursor {
+  readonly board: string
+  readonly role: BuildRole
+  readonly index: number
+  color: string
+  items: Item[]
+  faded: boolean
+}
+
+interface Board {
+  readonly spec: BuildBoard
+  readonly items: Map<string, Item>
+  readonly cursors: Map<BuildRole, Cursor>
+}
+
+function shapeOf(item: Item): Shape {
+  if (item.kind !== 'bar' && item.kind !== 'divider' && item.kind !== 'meter') return 'box'
+  return item.rect.width >= item.rect.height ? 'hbar' : 'vbar'
+}
+
+/** Start and end corners of a unit's drag. */
+function corners(item: Item): readonly [number, number, number, number] {
+  const { x, y, width, height } = item.rect
+  return shapeOf(item) === 'vbar' ? [x, y + height, x + width, y] : [x, y, x + width, y + height]
+}
+
+/** Real seconds of a unit's reveal on the animation clock: by text length, or a fixed time without text. */
+function revealSeconds(item: Item): number {
+  return item.text > 0 ? clamp(0.2 + item.text * 0.014, 0.25, 0.8) : 0.32
+}
+
+/**
+ * Scheduler of one live call's build animation. Every method takes the current time in milliseconds on any monotonic
+ * clock, which must not go back.
+ */
+export class BuildScheduler {
+  private readonly boards = new Map<string, Board>()
+  private readonly cursors: Cursor[] = []
+  private clock = 0
+  private last: number | undefined
+  private pace = 1
+  /** Real time by which everything finishes, once completed. */
+  private deadline: number | undefined
+  /** Animation time the call completed at. */
+  private completedAt: number | undefined
+  private pendingReveals: RevealEvent[] = []
+  private state = new Map<string, UnitState>()
+
+  /** @param options - mode, timing, palette, and reduced motion. */
+  constructor(private readonly options: SchedulerOptions) {}
+
+  /**
+   * Add a board, once, before its units. With `frame`, the board's Layout cursor first draws the board's frame.
+   * @param board - id, name, and size.
+   * @param now - current time in milliseconds.
+   * @param frame - whether the board's own frame is drawn, as for a board the call creates.
+   * @param zoom - canvas scale, which sets the on-screen distances the frame is planned with.
+   */
+  board(board: BuildBoard, now: number, frame: boolean, zoom: number): void {
+    if (this.boards.has(board.id)) return
+    this.tick(now)
+    this.boards.set(board.id, { spec: board, items: new Map(), cursors: new Map() })
+    if (frame) {
+      this.add(board.id, [{ id: BOARD_UNIT, kind: 'board', x: 0, y: 0, width: board.width, height: board.height, text: 0, digest: '00000000' }], [], zoom)
+    }
+  }
+
+  /**
+   * Add a board's new units, update the units whose fields changed, and drop removed ones. A unit already started keeps
+   * its times and follows its new rectangle; a unit not yet started is planned again.
+   * @param board - board id, added before.
+   * @param units - new and changed units in document order.
+   * @param removed - ids of units that left the page.
+   * @param now - current time in milliseconds.
+   * @param zoom - canvas scale, which sets the on-screen distances new units are planned with.
+   */
+  units(board: string, units: readonly BuildUnit[], removed: readonly string[], now: number, zoom: number): void {
+    this.tick(now)
+    this.add(board, units, removed, zoom)
+  }
+
+  /**
+   * Mark the call complete: no more units arrive, and the rest finishes within the finish time, or within the replay
+   * time for a replay.
+   * @param now - current time in milliseconds.
+   */
+  complete(now: number): void {
+    if (this.completedAt !== undefined) return
+    this.tick(now)
+    this.completedAt = this.clock
+    const remaining = Math.max(0, this.end() - this.clock) / this.options.speed
+    const window = this.options.mode === 'replay' ? Math.min(remaining, this.options.replaySeconds) : this.options.finishSeconds
+    this.deadline = now + window * 1000
+  }
+
+  /**
+   * Advance to a time and describe the frame.
+   * @param now - current time in milliseconds.
+   * @returns the cursors, boxes, badges, board progress, status, and the units released since the last frame.
+   */
+  frame(now: number): BuildFrame {
+    this.tick(now)
+    const time = this.clock
+    const reveals = this.collectReveals()
+    const state = new Map<string, UnitState>()
+    const units: UnitView[] = []
+    const badges: BadgeView[] = []
+    const reduced = this.options.reducedMotion
+    for (const board of this.boards.values()) {
+      for (const item of board.items.values()) {
+        const view = reduced ? shown(item) : this.unitState(item, time)
+        state.set(`${item.board}\n${item.id}`, view)
+        if (reduced || view.phase === 'waiting' || view.phase === 'shown') continue
+        const color = this.cursorOf(item).color
+        units.push({ board: item.board, id: item.id, color, phase: view.phase, rect: view.rect, reveal: view.reveal })
+        const plan = item.plan as Plan
+        const opacity = view.phase === 'drawing' ? 1 : unit01(1 - (time - plan.release) / 0.35)
+        if (opacity > 0) {
+          const shownRect = view.phase === 'drawing' ? view.rect : item.rect
+          badges.push({
+            board: item.board, unit: item.id, color, opacity,
+            x: shownRect.x + shownRect.width, y: shownRect.y + shownRect.height,
+            width: Math.round(shownRect.width), height: Math.round(shownRect.height),
+          })
+        }
+      }
+    }
+    this.state = state
+    const cursors = reduced ? [] : this.cursors.flatMap(cursor => this.cursorView(cursor, time))
+    const boards = [...this.boards.values()].map(board => this.boardView(board, time))
+    const status = this.cursors.map(cursor => ({
+      board: cursor.board, role: cursor.role, color: cursor.color, status: this.status(cursor, time),
+    }))
+    return { time, cursors, units, badges, boards, status, reveals, done: this.isDone(time) }
+  }
+
+  /**
+   * State of one unit at the last frame.
+   * @param board - board id.
+   * @param id - unit id.
+   * @returns the unit's phase, box, and reveal progress, or undefined for a unit not known at the last frame.
+   */
+  unit(board: string, id: string): UnitState | undefined {
+    return this.state.get(`${board}\n${id}`)
+  }
+
+  /**
+   * Planned times of one unit on the animation clock.
+   * @param board - board id.
+   * @param id - unit id.
+   * @returns when its cursor departs for it, presses, releases, and its reveal ends; undefined for an unknown unit.
+   */
+  timeline(board: string, id: string): UnitTimeline | undefined {
+    const plan = this.boards.get(board)?.items.get(id)?.plan
+    return plan === undefined ? undefined : { depart: plan.depart, press: plan.press, release: plan.release, done: plan.done }
+  }
+
+  private tick(now: number): void {
+    const last = this.last ?? now
+    this.last = now
+    const dt = Math.min(MAX_FRAME_SECONDS, Math.max(0, now - last) / 1000)
+    const end = this.end()
+    const { speed, lagSeconds, catchUpLimit } = this.options
+    if (this.clock >= end) {
+      // Nothing waits: cursors idle at the normal pace.
+      this.pace = 1
+    } else if (this.deadline !== undefined) {
+      const left = (this.deadline - now) / 1000
+      if (left <= 0) {
+        this.clock = end
+        this.pace = 1
+        return
+      }
+      // The rate that reaches the end at the deadline, counted from the previous frame.
+      this.pace = Math.max(this.pace, (end - this.clock) / ((left + dt) * speed))
+    } else {
+      const lag = end - this.clock
+      const target = lag > lagSeconds ? Math.min(catchUpLimit, 1 + (lag - lagSeconds) / lagSeconds) : 1
+      this.pace += (target - this.pace) * (1 - Math.exp(-dt * PACE_RATE))
+    }
+    this.clock += dt * speed * this.pace
+  }
+
+  /** Animation time at which every planned unit finished its reveal. */
+  private end(): number {
+    let end = this.clock
+    for (const cursor of this.cursors) {
+      const lastItem = cursor.items.at(-1)
+      if (lastItem?.plan !== undefined) end = Math.max(end, lastItem.plan.done)
+    }
+    return end
+  }
+
+  private add(boardId: string, units: readonly BuildUnit[], removed: readonly string[], zoom: number): void {
+    const board = this.boards.get(boardId)
+    if (board === undefined) return
+    const touched = new Set<Cursor>()
+    for (const id of removed) {
+      const item = board.items.get(id)
+      if (item === undefined) continue
+      board.items.delete(id)
+      const cursor = this.cursorOf(item)
+      cursor.items = cursor.items.filter(other => other !== item)
+      touched.add(cursor)
+    }
+    for (const unit of units) {
+      const known = board.items.get(unit.id)
+      if (known !== undefined) {
+        const rectChanged = known.rect.x !== unit.x || known.rect.y !== unit.y
+          || known.rect.width !== unit.width || known.rect.height !== unit.height
+        known.rect = { x: unit.x, y: unit.y, width: unit.width, height: unit.height }
+        known.text = unit.text
+        known.section = unit.section
+        // A unit keeps the cursor it was given; a changed kind only changes its status and its drag shape.
+        known.kind = UNIT_ROLES[unit.kind] === UNIT_ROLES[known.kind] ? unit.kind : known.kind
+        if (rectChanged) touched.add(this.cursorOf(known))
+        continue
+      }
+      const item: Item = {
+        board: boardId, id: unit.id, kind: unit.kind, rect: { x: unit.x, y: unit.y, width: unit.width, height: unit.height },
+        text: unit.text, section: unit.section, arrival: this.clock, zoom, plan: undefined, revealed: false,
+      }
+      board.items.set(unit.id, item)
+      const cursor = this.team(board, UNIT_ROLES[unit.kind])
+      cursor.items.push(item)
+      touched.add(cursor)
+      if (this.options.reducedMotion) this.pendingReveals.push({ board: boardId, id: unit.id, ms: 0 })
+    }
+    for (const cursor of touched) this.replan(cursor)
+  }
+
+  /** The board's cursor of a role, created with the next free palette color. */
+  private team(board: Board, role: BuildRole): Cursor {
+    const existing = board.cursors.get(role)
+    if (existing !== undefined) return existing
+    const used = new Set(this.cursors.filter(cursor => !cursor.faded).map(cursor => cursor.color))
+    const { palette } = this.options
+    // Past the palette, colors repeat in order.
+    const reuse = this.cursors.length % palette.length
+    const color = palette.find(candidate => !used.has(candidate))
+      ?? palette.reduce((chosen, candidate, index) => (index === reuse ? candidate : chosen), palette[0])
+    const cursor: Cursor = { board: board.spec.id, role, index: this.cursors.length, color, items: [], faded: false }
+    board.cursors.set(role, cursor)
+    this.cursors.push(cursor)
+    return cursor
+  }
+
+  private cursorOf(item: Item): Cursor {
+    const board = this.boards.get(item.board) as Board
+    return board.cursors.get(UNIT_ROLES[item.kind]) as Cursor
+  }
+
+  /** Plan again every unit of the cursor that has not departed yet, after the last one that has. */
+  private replan(cursor: Cursor): void {
+    const time = this.clock
+    let free: { t: number; x: number; y: number } | undefined
+    for (const item of cursor.items) {
+      if (item.plan !== undefined && item.plan.depart <= time) {
+        const [, , ex, ey] = corners(item)
+        free = { t: item.plan.release + item.plan.rest, x: ex, y: ey }
+        continue
+      }
+      const [sx, sy, ex, ey] = corners(item)
+      const seed = `${item.board}/${item.id}`
+      const z = item.zoom
+      const from = free ?? { t: item.arrival, x: sx + ENTRY_X / z, y: sy + ENTRY_Y / z }
+      const depart = Math.max(from.t, item.arrival + hash01(seed) * 0.3, time)
+      const flight = clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75)
+      const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
+      const drag = clamp(0.22 + diagonal / 1200, 0.26, 0.7)
+      const press = depart + flight
+      const release = press + drag
+      const rest = 0.06 + hash01(`${seed}#rest`) * 0.12
+      item.plan = { depart, press, release, done: release + revealSeconds(item), fromX: from.x, fromY: from.y, curve: (hash01(`${seed}#curve`) - 0.5) * 0.7, rest }
+      free = { t: release + rest, x: ex, y: ey }
+    }
+  }
+
+  /** Point of the drag at a time. */
+  private dragPoint(item: Item, time: number): { x: number; y: number } {
+    const plan = item.plan as Plan
+    const [sx, sy, ex, ey] = corners(item)
+    const f = dragEase((time - plan.press) / (plan.release - plan.press))
+    return { x: sx + (ex - sx) * f, y: sy + (ey - sy) * f }
+  }
+
+  private unitState(item: Item, time: number): UnitState {
+    const plan = item.plan as Plan
+    if (time < plan.press) return { phase: 'waiting', rect: { ...item.rect, width: 0, height: 0 }, reveal: 0, released: false }
+    if (time < plan.release) {
+      const [sx, sy] = corners(item)
+      const point = this.dragPoint(item, time)
+      const rect = shapeOf(item) === 'hbar'
+        ? { x: Math.min(sx, point.x), y: item.rect.y, width: Math.abs(point.x - sx), height: item.rect.height }
+        : { x: Math.min(sx, point.x), y: Math.min(sy, point.y), width: Math.abs(point.x - sx), height: Math.abs(point.y - sy) }
+      return { phase: 'drawing', rect, reveal: 0, released: false }
+    }
+    const reveal = outCubic(unit01((time - plan.release) / (plan.done - plan.release)))
+    return { phase: reveal < 1 ? 'revealing' : 'shown', rect: item.rect, reveal, released: true }
+  }
+
+  /** Units released since the last frame, with their reveal's real duration at the current pace. */
+  private collectReveals(): RevealEvent[] {
+    const out = this.pendingReveals
+    this.pendingReveals = []
+    if (this.options.reducedMotion) return out
+    const released: Item[] = []
+    for (const board of this.boards.values()) {
+      for (const item of board.items.values()) {
+        if (!item.revealed && item.plan !== undefined && item.plan.release <= this.clock) released.push(item)
+      }
+    }
+    released.sort((a, b) => (a.plan as Plan).release - (b.plan as Plan).release)
+    const rate = this.options.speed * this.pace
+    for (const item of released) {
+      item.revealed = true
+      const plan = item.plan as Plan
+      // A unit released before this frame has already used part of its reveal.
+      const left = Math.max(0, plan.done - Math.max(plan.release, this.clock))
+      out.push({ board: item.board, id: item.id, ms: Math.round(left / rate * 1000) })
+    }
+    return out
+  }
+
+  private cursorView(cursor: Cursor, time: number): CursorView[] {
+    const first = cursor.items[0]
+    if (first?.plan === undefined) return []
+    let current: Item | undefined
+    for (const item of cursor.items) if ((item.plan as Plan).depart <= time) current = item
+    let x: number
+    let y: number
+    let offsetX = 0
+    let offsetY = 0
+    let scale = 1
+    if (current === undefined) {
+      x = first.plan.fromX
+      y = first.plan.fromY
+    } else {
+      const plan = current.plan as Plan
+      const [sx, sy, ex, ey] = corners(current)
+      if (time < plan.press) {
+        const p = inOutCubic(unit01((time - plan.depart) / (plan.press - plan.depart)))
+        const dx = sx - plan.fromX
+        const dy = sy - plan.fromY
+        const cx = plan.fromX + dx / 2 - dy * plan.curve
+        const cy = plan.fromY + dy / 2 + dx * plan.curve
+        x = (1 - p) * (1 - p) * plan.fromX + 2 * (1 - p) * p * cx + p * p * sx
+        y = (1 - p) * (1 - p) * plan.fromY + 2 * (1 - p) * p * cy + p * p * sy
+      } else if (time < plan.release) {
+        ({ x, y } = this.dragPoint(current, time))
+      } else {
+        x = ex
+        y = ey
+        const drift = outCubic(unit01((time - plan.release) / 0.4))
+        const sway = unit01((time - plan.release - 0.25) / 0.6)
+        offsetX = 14 * drift + Math.sin(time * 1.9 + cursor.index * 2.1) * 3 * sway
+        offsetY = 12 * drift + Math.cos(time * 1.4 + cursor.index * 1.3) * 2.5 * sway
+      }
+      scale = 1 - 0.12 * unit01((time - plan.press) / 0.08) * unit01((plan.release + 0.1 - time) / 0.1)
+    }
+    const lastPlan = cursor.items.at(-1)?.plan as Plan
+    const fadeIn = unit01((time - first.plan.depart + 0.3) / 0.3)
+    const fadeOut = this.completedAt === undefined
+      ? 1
+      : unit01(1 - (time - Math.max(lastPlan.done, this.completedAt) - FADE_DELAY) / FADE_SECONDS)
+    const opacity = fadeIn * fadeOut
+    if (this.completedAt !== undefined && opacity === 0 && time > lastPlan.done) cursor.faded = true
+    if (opacity === 0) return []
+    const board = this.boards.get(cursor.board) as Board
+    return [{
+      board: cursor.board, role: cursor.role, color: cursor.color, boardName: board.spec.name,
+      x, y, offsetX, offsetY, scale, opacity,
+    }]
+  }
+
+  private busy(cursor: Cursor, time: number): Item | undefined {
+    let found: Item | undefined
+    for (const item of cursor.items) {
+      if (item.plan !== undefined && item.plan.depart <= time && time < item.plan.done) found = item
+    }
+    return found
+  }
+
+  private boardView(board: Board, time: number): BoardView {
+    const avatars: AvatarView[] = []
+    for (const cursor of [...board.cursors.values()].sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])) {
+      if (this.options.reducedMotion || this.busy(cursor, time) === undefined) continue
+      avatars.push({ role: cursor.role, color: cursor.color })
+    }
+    let drawn = 0
+    for (const item of board.items.values()) {
+      if (this.options.reducedMotion || (item.plan !== undefined && time >= item.plan.done)) drawn += 1
+    }
+    return { id: board.spec.id, name: board.spec.name, width: board.spec.width, avatars, drawn, total: board.items.size }
+  }
+
+  private status(cursor: Cursor, time: number): CursorStatus {
+    const count = cursor.items.filter(item => this.options.reducedMotion || (item.plan !== undefined && time >= item.plan.done)).length
+    const current = this.options.reducedMotion ? undefined : this.busy(cursor, time)
+    if (current !== undefined) {
+      return { state: 'drawing', count, kind: current.kind, ...current.section === undefined ? {} : { section: current.section } }
+    }
+    if (count === cursor.items.length && this.completedAt !== undefined) return { state: 'done', count }
+    const started = this.options.reducedMotion || (cursor.items[0]?.plan !== undefined && cursor.items[0].plan.depart <= time)
+    return { state: started ? 'between' : 'waiting', count }
+  }
+
+  private isDone(time: number): boolean {
+    const completedAt = this.completedAt
+    if (completedAt === undefined) return false
+    if (this.options.reducedMotion) return true
+    return this.cursors.every((cursor) => {
+      const lastPlan = cursor.items.at(-1)?.plan
+      return lastPlan === undefined || time >= Math.max(lastPlan.done, completedAt) + FADE_DELAY + FADE_SECONDS
+    })
+  }
+}
+
+const ROLE_ORDER: Readonly<Record<BuildRole, number>> = { layout: 0, copy: 1, visual: 2, data: 3 }
+
+function shown(item: Item): UnitState {
+  return { phase: 'shown', rect: item.rect, reveal: 1, released: true }
+}

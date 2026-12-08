@@ -19,4 +19,22 @@ export interface ArtifactsUiConfig {
    * scrolls inside the board at this height.
    */
   pageHeightLimit: Volatile<number>
+  /** Shortest time between two updates of a draft board's page while its call streams, in milliseconds. */
+  buildUpdateInterval: Volatile<number>
+  /** Most build units of one board; smaller units past it are drawn with the unit they are inside. */
+  buildUnitLimit: Volatile<number>
+  /** Animation seconds per real second of the build animation at its normal pace. */
+  buildSpeed: Volatile<number>
+  /** Largest factor the build animation's pace rises to while it catches up with a streaming call. */
+  buildCatchUpLimit: Volatile<number>
+  /** Seconds of drawing waiting beyond which the build animation speeds up. */
+  buildLagSeconds: Volatile<number>
+  /** Seconds within which the build animation finishes once its call completes. */
+  buildFinishSeconds: Volatile<number>
+  /** Seconds a replay of a published page's build lasts at most. */
+  buildReplaySeconds: Volatile<number>
+  /** Quiet time after a replayed page's last change before its replay starts, in milliseconds. */
+  buildSettleMs: Volatile<number>
+  /** Longest a replayed page stays hidden without showing any unit, in milliseconds. */
+  buildHoldLimitMs: Volatile<number>
 }
