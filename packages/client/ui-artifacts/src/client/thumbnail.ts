@@ -135,7 +135,7 @@ export class PreviewCache {
 export interface SlotHolder {
   /** Called each time the holder gets a slot, possibly before `request` returns. */
   readonly start: () => void
-  /** Called when a lowered limit takes the slot back; the holder waits for a slot again. */
+  /** Called when a lowered limit or a nearer waiting holder takes the slot back; the holder waits for a slot again. */
   readonly stop: () => void
   /** The holder's current distance from the view in CSS pixels; a free slot goes to the nearest waiting holder. */
   readonly distance: () => number
@@ -165,19 +165,27 @@ export class ThumbnailSlots {
    */
   setLimit(limit: number): void {
     this.limit = limit
-    while (this.running.size > limit) {
-      // Among equally far holders, the one granted last gives its slot back.
-      const taken = [...this.running].reduce((far, entry) => entry.holder.distance() >= far.holder.distance() ? entry : far)
-      this.running.delete(taken)
-      this.waiting.push(taken)
-      taken.holder.stop()
-    }
+    while (this.running.size > limit) this.takeBack(this.farthest())
     this.pump()
   }
 
   /**
+   * Measure the holders again after the view moved: while a waiting holder is nearer the view than the farthest
+   * holder of a slot, that slot is taken back and given to the waiting holder.
+   */
+  rebalance(): void {
+    while (this.running.size > 0 && this.waiting.length > 0) {
+      const far = this.farthest()
+      const near = this.nearest()
+      if (near.holder.distance() >= far.holder.distance()) return
+      this.takeBack(far)
+      this.grant(near)
+    }
+  }
+
+  /**
    * Ask for a slot.
-   * @param holder - called when the slot is granted and when a lowered limit takes it back, and measured for order.
+   * @param holder - called when the slot is granted and when it is taken back, and measured for order.
    * @returns the release, which frees a held slot or withdraws a waiting request; later calls do nothing.
    */
   request(holder: SlotHolder): () => void {
@@ -192,12 +200,29 @@ export class ThumbnailSlots {
   }
 
   private pump(): void {
-    while (this.running.size < this.limit && this.waiting.length > 0) {
-      const next = this.waiting.reduce((near, entry) => entry.holder.distance() < near.holder.distance() ? entry : near)
-      this.waiting.splice(this.waiting.indexOf(next), 1)
-      this.running.add(next)
-      next.holder.start()
-    }
+    while (this.running.size < this.limit && this.waiting.length > 0) this.grant(this.nearest())
+  }
+
+  /** The waiting holder nearest the view; the earliest request among equally near ones. */
+  private nearest(): SlotEntry {
+    return this.waiting.reduce((near, entry) => entry.holder.distance() < near.holder.distance() ? entry : near)
+  }
+
+  /** The holder of a slot farthest from the view; the one granted last among equally far ones. */
+  private farthest(): SlotEntry {
+    return [...this.running].reduce((far, entry) => entry.holder.distance() >= far.holder.distance() ? entry : far)
+  }
+
+  private grant(entry: SlotEntry): void {
+    this.waiting.splice(this.waiting.indexOf(entry), 1)
+    this.running.add(entry)
+    entry.holder.start()
+  }
+
+  private takeBack(entry: SlotEntry): void {
+    this.running.delete(entry)
+    this.waiting.push(entry)
+    entry.holder.stop()
   }
 }
 

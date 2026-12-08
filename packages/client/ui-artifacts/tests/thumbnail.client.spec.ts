@@ -114,6 +114,25 @@ it('gives a free slot to the nearest waiting holder and takes slots back from th
   expect(events.slice(6)).toEqual(['start middle'])
 })
 
+it('moves slots from holders that drifted away to nearer waiting holders when measured again', () => {
+  const slots = new ThumbnailSlots(2)
+  const events: string[] = []
+  const distances = new Map<string, number>([['a', 0], ['b', 0], ['c', 100], ['d', 150]])
+  for (const name of distances.keys()) {
+    slots.request({ start: () => { events.push(`start ${name}`) }, stop: () => { events.push(`stop ${name}`) }, distance: () => distances.get(name)! })
+  }
+  expect(events).toEqual(['start a', 'start b'])
+  // Holders no farther than the nearest waiting one keep their slots.
+  distances.set('a', 100)
+  slots.rebalance()
+  expect(events).toHaveLength(2)
+  // The view scrolled: a and b left it, c and d came in.
+  distances.set('a', 400).set('b', 300).set('c', 0).set('d', 0)
+  slots.rebalance()
+  expect(events.slice(2)).toEqual(['stop a', 'start c', 'stop b', 'start d'])
+  new ThumbnailSlots(0).rebalance()
+})
+
 it('measures the gap between a box and the visible area', () => {
   const view = { width: 800, height: 600 }
   expect(viewDistance({ top: 10, right: 200, bottom: 110, left: 100 }, view)).toBe(0)

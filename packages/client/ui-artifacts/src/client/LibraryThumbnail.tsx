@@ -25,9 +25,9 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
  * Show the artifact's kinds as a text placeholder, then, once the card is near the view, the preview of its first
  * board: an SVG as an image, a Markdown excerpt styled as a page, or a page as a scaled, read-only live miniature once
  * it holds a live slot and, while it loads, a loading slot. A page card without a live slot keeps the placeholder. The
- * miniature unmounts when the card leaves the view, which frees its slot for the nearest waiting card, and the
- * placeholder returns when a preview cannot be read or shown. The whole thumbnail is hidden from assistive technology
- * and cannot take focus.
+ * miniature unmounts when the card leaves the loading margin around the view, which frees its slot for the nearest
+ * waiting card, or when a waiting card nearer the view takes its live slot. The placeholder returns when a preview
+ * cannot be read or shown. The whole thumbnail is hidden from assistive technology and cannot take focus.
  * @param props - artifact, shared previews and slots, the frame hub, and copy.
  * @returns the thumbnail.
  */
@@ -47,9 +47,16 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, t }: LibraryT
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) setNear(entry.isIntersecting ? box : undefined)
     }, { rootMargin: VIEW_MARGIN, scrollMargin: VIEW_MARGIN })
+    // A card entering or leaving the visible area itself changes which cards are nearest it, so the live slots move
+    // from cards scrolled out of view to nearer waiting ones; cards within the loading margin keep theirs otherwise.
+    const edge = new IntersectionObserver(() => { slots.live.rebalance() })
     observer.observe(box)
-    return () => { observer.disconnect() }
-  }, [box])
+    edge.observe(box)
+    return () => {
+      observer.disconnect()
+      edge.disconnect()
+    }
+  }, [box, slots])
 
   useEffect(() => {
     if (near === undefined) return
@@ -107,8 +114,9 @@ interface MiniatureSlots {
 /**
  * Wait for a live slot, then for a loading slot, then render the board in a read-only frame at its full size scaled
  * into the thumbnail. The loading slot is released when the document loads; both are released when the frame stops or
- * the miniature unmounts. A slot taken back by a lowered limit removes the frame until a slot is free again. The frame
- * stays hidden until its document loads.
+ * the miniature unmounts. A live slot moves to a waiting card nearer the view when cards cross the view's edge. A slot
+ * taken back by a lowered limit or a nearer card removes the frame until a slot is free again. The frame stays hidden
+ * until its document loads.
  */
 function Miniature({ artifact, preview, slots, box, hub, t }: MiniatureProps) {
   const [state, setState] = useState<'waiting' | 'loading' | 'loaded' | 'stopped'>('waiting')

@@ -17,9 +17,13 @@ class Observer {
   constructor(private readonly callback: IntersectionObserverCallback, readonly options?: IntersectionObserverInit) {}
   observe(target: Element): void { this.targets.add(target); Observer.all.add(this) }
   disconnect(): void { this.targets.clear(); Observer.all.delete(this) }
-  static show(targets: readonly Element[], isIntersecting = true): void {
+  /**
+   * Report targets entering or leaving the observed area: with `edge`, only that of the observers of the visible area
+   * itself, which take no margin; otherwise that of every observer.
+   */
+  static show(targets: readonly Element[], isIntersecting = true, edge = false): void {
     act(() => {
-      for (const observer of [...Observer.all]) {
+      for (const observer of [...Observer.all].filter(each => !edge || each.options === undefined)) {
         const entries = targets.filter(target => observer.targets.has(target))
           .map(target => ({ target, isIntersecting }) as IntersectionObserverEntry)
         if (entries.length > 0) observer.callback(entries, observer as Pick<Observer, 'disconnect'> as IntersectionObserver)
@@ -187,6 +191,24 @@ it('keeps at most the configured number of loaded page miniatures and gives a fr
   expect(frames()).toEqual(['p4', 'p5'])
   Observer.show([lib.thumb('p4')], false)
   expect(frames()).toEqual(['p1', 'p5'])
+})
+
+it('moves a live slot from a card scrolled out of view to a nearer waiting card', async () => {
+  const ids = ['p1', 'p2', 'p3']
+  const lib = show(ids.map(id => record(id, 'html')), (_id, version) => PAGE(version), 4, 2)
+  const frames = () => ids.filter(id => lib.thumb(id).querySelector('iframe') !== null)
+  place(lib.thumb, { p1: 0, p2: 0, p3: window.innerHeight + 100 })
+  Observer.show(ids.map(lib.thumb))
+  await vi.waitFor(() => { expect(frames()).toEqual(['p1', 'p2']) })
+  await act(async () => {})
+  // p1 scrolls above the view but stays within the loading margin, and p3 scrolls in.
+  place(lib.thumb, { p1: -150, p2: 0, p3: 0 })
+  Observer.show([lib.thumb('p1')], false, true)
+  expect(frames()).toEqual(['p2', 'p3'])
+  expect(lib.thumb('p1').textContent).toBe('HTML')
+  // Crossing the edge again with nothing nearer waiting changes nothing.
+  Observer.show([lib.thumb('p3')], true, true)
+  expect(frames()).toEqual(['p2', 'p3'])
 })
 
 it('removes the farthest miniatures when the live limit drops and shows them again when it rises', async () => {
