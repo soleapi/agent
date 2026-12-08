@@ -1,15 +1,15 @@
 /**
- * Boards that use the bundled libraries run in a real browser: in the sandboxed, network-off frame the view builds, and
- * as the standalone page the download holds, opened from disk with every network request refused.
+ * Boards that use the bundled libraries and fonts run in a real browser: in the sandboxed, network-off frame the view
+ * builds, and as the standalone page the download holds, opened from disk with every network request refused.
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
-import { chromium, type Browser, type BrowserContext, type Frame } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { buildFrameLibrary, type FrameLibraryName } from '../frame-libraries.ts'
+import { buildFrameFont, buildFrameLibrary, type FrameFontName, type FrameLibraryName } from '../frame-libraries.ts'
 import { buildFrameDocument, buildStandaloneDocument, FRAME_CSP, type StandaloneDocumentInput } from '../src/client/frame/document.ts'
 import { moduleSpecifiers } from '../src/client/frame/imports.ts'
 import { compileJsx } from '../src/client/frame/jsx.ts'
@@ -24,6 +24,7 @@ const loaders = {
     built.set(name, bundle)
     return await bundle
   },
+  font: async (name: FrameFontName) => await buildFrameFont(name),
 }
 
 let browser: Browser
@@ -59,7 +60,9 @@ async function prepare(input: StandaloneDocumentInput): Promise<FrameSources> {
 async function openFrame(input: StandaloneDocumentInput): Promise<{ frame: Frame; html: string }> {
   const sources = await prepare(input)
   expect(sources.problems).toEqual([])
-  const { html, missing } = buildFrameDocument({ ...input, files: sources.files, libraries: sources.libraries, storage: {}, nonce: 'n', theme: 'light', viewport: null })
+  const { html, missing } = buildFrameDocument({
+    ...input, files: sources.files, libraries: sources.libraries, fonts: sources.fonts, storage: {}, nonce: 'n', theme: 'light', viewport: null,
+  })
   expect(missing).toEqual([])
   const page = await context.newPage()
   await page.setContent('<iframe id="board" sandbox="allow-scripts allow-forms" style="width:800px;height:600px"></iframe>')
@@ -124,6 +127,72 @@ describe('bundled libraries in a sandboxed frame', () => {
   })
 })
 
+/** A page that sets the same text in a bundled family and in fallbacks, each in its own inline-block span. */
+const fontBoard: StandaloneDocumentInput = {
+  kind: 'html',
+  entry: 'index.html',
+  files: new Map([
+    ['index.html', '<link rel="stylesheet" href="type.css"><p><span id="wide">Wide Archivo</span></p><p><span id="normal">Wide Archivo</span></p><p><span id="fallback">Wide Archivo</span></p><p><code id="narrow">iiiiiiii</code></p><p><code id="broad">MMMMMMMM</code></p><p><code id="serif">iiiiiiii</code></p><script type="module" src="main.js"></script>'],
+    ['type.css', [
+      'span { display: inline-block; font-size: 64px; font-weight: 900 }',
+      '#wide { font-family: "Archivo", system-ui, "PingFang SC", sans-serif; font-stretch: 125% }',
+      '#normal { font-family: archivo, sans-serif; font-stretch: 100% }',
+      '#fallback { font-family: sans-serif; font-stretch: 125% }',
+      'code { display: inline-block; font-size: 32px; font-family: serif }',
+    ].join('\n')],
+    ['main.js', 'for (const id of [\'narrow\', \'broad\']) document.getElementById(id).style.fontFamily = "\'JetBrains Mono\', serif"\n'],
+  ]),
+}
+
+/** Faces and measured widths of the font board, once every face the page uses has loaded. */
+async function measureFonts(target: Frame | Page): Promise<Record<string, number | boolean | string[]>> {
+  await expect.poll(async () => await target.evaluate(() => (document.getElementById('narrow') as HTMLElement).style.fontFamily)).not.toBe('')
+  return await target.evaluate(async () => {
+    await document.fonts.ready
+    await document.fonts.load('900 expanded 64px Archivo')
+    await document.fonts.load('32px "JetBrains Mono"')
+    const width = (id: string): number => document.getElementById(id)!.getBoundingClientRect().width
+    return {
+      loaded: [...document.fonts].filter(face => face.status === 'loaded').map(face => `${face.family} ${face.unicodeRange.split(',')[0] ?? ''}`).sort(),
+      archivo: document.fonts.check('900 expanded 64px Archivo'),
+      mono: document.fonts.check('32px "JetBrains Mono"'),
+      wide: width('wide'), normal: width('normal'), fallback: width('fallback'),
+      narrow: width('narrow'), broad: width('broad'), serif: width('serif'),
+    }
+  })
+}
+
+function expectBundledFaces(measured: Record<string, number | boolean | string[]>): void {
+  expect(measured.loaded).toEqual(['Archivo U+0-FF', 'JetBrains Mono U+0-FF'])
+  expect(measured.archivo).toBe(true)
+  expect(measured.mono).toBe(true)
+  // The width axis widens the same text, and the face differs from the fallback at the same requested width.
+  expect(measured.wide as number).toBeGreaterThan((measured.normal as number) * 1.1)
+  expect(Math.abs((measured.wide as number) - (measured.fallback as number))).toBeGreaterThan(4)
+  // A monospaced face gives narrow and broad letters one advance, which the serif fallback does not.
+  expect(measured.narrow).toBeCloseTo(measured.broad as number, 0)
+  expect(Math.abs((measured.narrow as number) - (measured.serif as number))).toBeGreaterThan(4)
+}
+
+describe('bundled fonts', () => {
+  it('renders Archivo at weight 900 and width 125% and JetBrains Mono from inlined data in the sandboxed frame', async () => {
+    const { frame, html } = await openFrame(fontBoard)
+    expect(html).toContain('SIL OPEN FONT LICENSE Version 1.1')
+    expect(html).toContain('@fontsource-variable/archivo@5.3.1')
+    expect(html).not.toContain('"Inter"')
+    expectBundledFaces(await measureFonts(frame))
+    expect(messages.filter(text => /Content Security Policy|Failed to decode downloaded font|OTS parsing error/u.test(text))).toEqual([])
+  })
+
+  it('gives a page that names no bundled family no font data', async () => {
+    const plain: StandaloneDocumentInput = { kind: 'html', entry: 'index.html', files: new Map([['index.html', '<h1 style="font-family: system-ui">Interval archivos</h1>']]) }
+    const { frame, html } = await openFrame(plain)
+    expect(html).not.toContain('@font-face')
+    expect(html.length).toBeLessThan(40_000)
+    expect(await frame.evaluate(() => document.fonts.size)).toBe(0)
+  })
+})
+
 describe('standalone download', () => {
   let directory: string
   beforeAll(() => { directory = mkdtempSync(join(tmpdir(), 'dsh-artifact-standalone-')) })
@@ -136,5 +205,15 @@ describe('standalone download', () => {
     const page = await context.newPage()
     await page.goto(pathToFileURL(file).href)
     await expect.poll(async () => await page.locator('#count').textContent()).toBe('Count: 2')
+  })
+
+  it('opens a board with bundled fonts from disk without the network', async () => {
+    const sources = await prepare(fontBoard)
+    const file = join(directory, 'fonts.html')
+    const { files, libraries, fonts } = sources
+    writeFileSync(file, buildStandaloneDocument({ ...fontBoard, files, libraries, fonts }).html)
+    const page = await context.newPage()
+    await page.goto(pathToFileURL(file).href)
+    expectBundledFaces(await measureFonts(page))
   })
 })

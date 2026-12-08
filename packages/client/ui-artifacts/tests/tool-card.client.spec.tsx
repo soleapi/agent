@@ -10,6 +10,13 @@ import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
 import { themeSource } from './view-fixture.client.ts'
 
+vi.mock('../src/client/frame/fonts/font-archivo.ts', () => ({ default: '@font-face{font-family:"Archivo"}' }))
+vi.mock('../src/client/frame/fonts/font-inter.ts', () => ({
+  get default() {
+    throw new Error('offline')
+  },
+}))
+
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
 afterEach(() => {
   cleanup()
@@ -186,6 +193,24 @@ describe('while a call runs', () => {
     call.rerender({ phase: 'result', block: { isError: false, content: [], meta: { ...META, version: 1 } } })
     expect(frame()).toBeNull()
     expect(tail()).toBeNull()
+  })
+
+  it('previews a page with the bundled fonts its files name once they load, and keeps them when another fails', async () => {
+    const styles = (): string[] => [...new DOMParser().parseFromString(frame()!.getAttribute('srcdoc')!, 'text/html').querySelectorAll('style')].map(style => style.textContent)
+    const call = stream('artifact_create', '{"title":"T","files":[{"path":"index.html","content":"<h1 style=\\"font-family: Archivo\\">Hi')
+    expect(styles()).toEqual([])
+    await act(async () => {})
+    expect(styles()).toEqual(['@font-face{font-family:"Archivo"}'])
+    call.push('</h1><p style=\\"font-family: Inter\\">text')
+    advance(500)
+    await act(async () => {})
+    expect(frame()!.getAttribute('srcdoc')).toContain('text</p>')
+    expect(styles()).toEqual(['@font-face{font-family:"Archivo"}'])
+    cleanup()
+    // A card that unmounts before its fonts load drops them.
+    stream('artifact_create', '{"title":"T","files":[{"path":"index.html","content":"<h1 style=\\"font-family: Archivo\\">Hi')
+    cleanup()
+    await act(async () => {})
   })
 
   it('previews the html file a board names as its entry rather than index.html', () => {

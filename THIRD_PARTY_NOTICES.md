@@ -49,6 +49,11 @@ External packages installed for runtime use or embedded in distributed Host or b
 | [`@earendil-works/pi-ai`](https://github.com/earendil-works/pi) | MIT |
 | [`@earendil-works/pi-coding-agent`](https://github.com/earendil-works/pi) | MIT |
 | [`@eslint-community/regexpp`](https://github.com/eslint-community/regexpp) | MIT |
+| [`@fontsource-variable/archivo`](https://github.com/fontsource/font-files) | OFL-1.1 |
+| [`@fontsource-variable/inter`](https://github.com/fontsource/font-files) | OFL-1.1 |
+| [`@fontsource-variable/inter-tight`](https://github.com/fontsource/font-files) | OFL-1.1 |
+| [`@fontsource-variable/jetbrains-mono`](https://github.com/fontsource/font-files) | OFL-1.1 |
+| [`@fontsource-variable/libre-franklin`](https://github.com/fontsource/font-files) | OFL-1.1 |
 | [`@fortune-sheet/core`](https://github.com/ruilisi/fortune-sheet) | MIT |
 | [`@fortune-sheet/react`](https://github.com/ruilisi/fortune-sheet) | MIT |
 | [`@joplin/turndown-plugin-gfm`](https://github.com/laurent22/joplin-turndown-plugin-gfm) | MIT |
@@ -222,6 +227,10 @@ The installed SDK 0.3.263 declares the following optional platform packages. Eac
 
 The [kit repository](https://github.com/deepseek-ai/dsh-libreoffice-kit) supplies the corresponding LibreOffice source pin, modifications, build instructions, Node API, and artifact validation. Its engine packages retain their license and third-party notices; the Node API retains its MPL-2.0 declaration and NOTICE. Recipients must have access to those corresponding sources and notices.
 
+
+## Bundled fonts
+
+`@fontsource-variable/archivo`, `@fontsource-variable/inter`, `@fontsource-variable/inter-tight`, `@fontsource-variable/jetbrains-mono`, `@fontsource-variable/libre-franklin` declare OFL-1.1, the SIL Open Font License 1.1, which remains outside the permissive-license allowlist; the notices check accepts only these package identities at those terms. The Artifacts Client bundles their upright Latin and Latin Extended faces, and every Client chunk, artifact frame document, and standalone download that carries a font's data starts that data with the font's copyright notice and license text. The fonts are not offered for sale by themselves.
 
 ## Development-only npm dependencies
 

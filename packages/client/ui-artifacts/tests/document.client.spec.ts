@@ -156,6 +156,42 @@ it('adds no library code to a board that uses none, and inlines libraries into a
   expect(parse(standalone.html).querySelector('script[type="importmap"]')?.textContent).toBe('{"imports":{"three":"data:text/javascript;base64,eA=="}}')
 })
 
+it('allows fonts and every other resource only from data:, blob:, or the document itself, never from a network scheme', () => {
+  const directives = new Map(FRAME_CSP.split('; ').map((directive) => {
+    const [name = '', ...sources] = directive.split(' ')
+    return [name, sources] as const
+  }))
+  expect(directives.get('default-src')).toEqual(["'none'"])
+  expect(directives.get('font-src')).toEqual(['data:'])
+  expect(directives.get('connect-src')).toEqual(["'none'"])
+  for (const sources of directives.values()) {
+    for (const source of sources) expect(["'none'", "'unsafe-inline'", "'unsafe-eval'", 'data:', 'blob:']).toContain(source)
+  }
+})
+
+it('puts the font stylesheet ahead of the page\'s own styles in framed, standalone, SVG, and preview documents, and nothing without fonts', () => {
+  const fonts = '/*! Bundled license notices */\n@font-face{font-family:"Archivo";src:url(data:font/woff2;base64,AA) format("woff2")}</style>'
+  const files = new Map([
+    ['index.html', '<head><style>h1{font-family:"Archivo",sans-serif}</style></head><body><h1>Hi</h1></body>'],
+    ['logo.svg', '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Archivo">A</text></svg>'],
+  ])
+  const framed = parse(buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, fonts }).html)
+  expect([...framed.head.children].map(element => element.localName)).toEqual(['meta', 'meta', 'meta', 'script', 'style', 'style'])
+  expect(framed.querySelectorAll('style')[0]?.textContent).toBe(fonts.replace('</style>', '<\\/style>'))
+  expect(framed.querySelectorAll('style')[1]?.textContent).toBe('h1{font-family:"Archivo",sans-serif}')
+  const standalone = parse(buildStandaloneDocument({ kind: 'html', entry: 'index.html', files, fonts }).html)
+  expect(standalone.querySelectorAll('style')[0]?.textContent).toContain('@font-face{font-family:"Archivo"')
+  const svg = parse(buildFrameDocument({ ...base, kind: 'svg', entry: 'logo.svg', files, fonts }).html)
+  expect(svg.head.querySelector('style')?.textContent).toContain('@font-face')
+  const preview = parse(buildPreviewDocument({ entry: 'index.html', files, theme: 'light', fonts }))
+  expect(preview.querySelectorAll('style')[0]?.textContent).toContain('@font-face')
+  for (const empty of [undefined, '']) {
+    const html = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, fonts: empty }).html
+    expect(html).not.toContain('@font-face')
+    expect(parse(html).querySelectorAll('style')).toHaveLength(1)
+  }
+})
+
 it('builds a preview without scripts, links, refreshes, or a base URL, behind the network-off policy', () => {
   const files = new Map([
     ['index.html', '<head><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example/"><link rel="stylesheet" href="a.css"><link rel="preconnect" href="https://evil.example/"></head><body><script>run()</script><script type="module">import "./m.js"</script><h1>Hi'],

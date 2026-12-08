@@ -11,6 +11,7 @@ import { PreviewCache, ThumbnailSlots } from '../src/client/thumbnail.ts'
 import { board, fakeData, hello, observers, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
+vi.mock('../src/client/frame/fonts/font-archivo.ts', () => ({ default: '/*! Archivo notice */@font-face{font-family:"Archivo"}' }))
 
 /** IntersectionObserver stand-in whose targets the spec moves in and out of view. */
 class Observer {
@@ -166,6 +167,18 @@ it('renders a page as an inert, scaled, read-only miniature that reports nothing
   expect(box.hasAttribute('data-loaded')).toBe(true)
   expect(lib.data.reportProblems).not.toHaveBeenCalled()
   expect(lib.snapshotOf.mock.calls).toEqual([['art_page', 1]])
+})
+
+it('gives a page miniature the bundled fonts its page names', async () => {
+  const documents: Blob[] = []
+  URL.createObjectURL = vi.fn((blob: Blob) => { documents.push(blob); return 'blob:frame' })
+  const lib = show([record('art_page', 'html')], () => snapshot(1, [board('main', 'html', 'index.html')],
+    { 'index.html': '<h1 style="font-family: Archivo, system-ui">Hi</h1>' }))
+  Observer.show([lib.thumb('art_page')])
+  await present(() => lib.thumb('art_page').querySelector('iframe'))
+  const page = new DOMParser().parseFromString(await documents.at(-1)!.text(), 'text/html')
+  expect(page.querySelector('style')?.textContent).toBe('/*! Archivo notice */@font-face{font-family:"Archivo"}')
+  URL.createObjectURL = vi.fn(() => 'blob:frame')
 })
 
 it('mounts at most the configured number of page miniatures at once and frees a slot on load, stop, or leaving the view', async () => {

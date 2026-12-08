@@ -5,6 +5,7 @@ import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/c
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import { buildPreviewDocument } from './frame/document.ts'
+import { FRAME_FONTS, fontsOfFiles } from './frame/fonts.ts'
 import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactToolCard.module.css'
@@ -97,6 +98,31 @@ function useThrottled<T>(value: T, interval: number, same: (a: T, b: T) => boole
   return shown
 }
 
+/**
+ * Stylesheet of the bundled fonts the files being written name, for the live preview. It stays empty until the fonts'
+ * chunks load, and keeps the last loaded stylesheet while a newly named font loads; a chunk that fails to load leaves
+ * the preview in the page's fallback faces.
+ * @param files - the files written so far.
+ * @param active - whether the preview shows.
+ * @returns the stylesheet, empty when the files name no bundled font or the preview is off.
+ */
+function usePreviewFonts(files: ReadonlyMap<string, string>, active: boolean): string {
+  const wanted = useMemo(() => active ? fontsOfFiles(files) : [], [files, active])
+  const [styles, setStyles] = useState('')
+  useEffect(() => {
+    if (wanted.length === 0) return
+    let current = true
+    Promise.all(wanted.map(async name => await FRAME_FONTS[name].load())).then(
+      (loaded) => { if (current) setStyles(loaded.join('')) },
+      (_error: unknown) => {
+        // The preview is a draft view; the board reports a font that does not load once the version is published.
+      },
+    )
+    return () => { current = false }
+  }, [wanted])
+  return wanted.length === 0 ? '' : styles
+}
+
 /** File size as the running card shows it. */
 function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
   const bytes = utf8Bytes(text)
@@ -111,7 +137,8 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
  * card mounted on a settled call, such as a reloaded transcript, does not.
  *
  * The preview follows the application theme: its frame's `color-scheme` changes in place, and because the preview runs
- * no scripts, its document is rebuilt with the new `data-theme` on its root element.
+ * no scripts, its document is rebuilt with the new `data-theme` on its root element. It shows the bundled fonts the
+ * files name once their chunks load.
  * @param props - the tool call at its current stage, the application theme, the panel opener, and copy.
  * @returns the card.
  */
@@ -133,9 +160,10 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   const [previewing, setPreviewing] = useState(true)
   const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
   const { entry, files } = previewSource
+  const fonts = usePreviewFonts(files, !editing && previewing && entry !== undefined)
   const preview = useMemo(
-    () => !editing && previewing && entry !== undefined ? buildPreviewDocument({ entry, files, theme }) : undefined,
-    [editing, previewing, entry, files, theme],
+    () => !editing && previewing && entry !== undefined ? buildPreviewDocument({ entry, files, theme, fonts }) : undefined,
+    [editing, previewing, entry, files, theme, fonts],
   )
   const tail = progress.current === undefined ? '' : codeTail(progress.current.text)
   const tailView = useRef<HTMLPreElement | null>(null)

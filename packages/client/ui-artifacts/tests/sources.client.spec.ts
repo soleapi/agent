@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-/** Preparing a board compiles the JSX it reaches and loads only the libraries its pages name. */
+/** Preparing a board compiles the JSX it reaches and loads only the libraries its pages name and the fonts its files name. */
 import { expect, it, vi } from 'vitest'
 import type { StandaloneDocumentInput } from '../src/client/frame/document.ts'
 import { moduleSpecifiers } from '../src/client/frame/imports.ts'
 import { compileJsx } from '../src/client/frame/jsx.ts'
+import type { FrameFontName } from '../src/client/frame/fonts.ts'
 import type { FrameLibraryBundle, FrameLibraryName } from '../src/client/frame/libraries.ts'
 import { prepareFrameSources, unresolvedSpecifier, type SourceLoaders } from '../src/client/frame/sources.ts'
 
@@ -17,11 +18,12 @@ const BUNDLES: Readonly<Record<FrameLibraryName, FrameLibraryBundle>> = {
 
 type Mocked = ReturnType<typeof vi.fn>
 
-function loaders(): SourceLoaders & { lexer: Mocked; compiler: Mocked; library: Mocked } {
+function loaders(): SourceLoaders & { lexer: Mocked; compiler: Mocked; library: Mocked; font: Mocked } {
   return {
     lexer: vi.fn(async () => moduleSpecifiers),
     compiler: vi.fn(async () => compileJsx),
     library: vi.fn(async (name: FrameLibraryName) => BUNDLES[name]),
+    font: vi.fn(async (name: FrameFontName) => `/* ${name} */`),
   }
 }
 
@@ -51,10 +53,11 @@ it('prepares a board without module scripts synchronously, without loading the l
   const load = loaders()
   const input = html('<script src="app.js"></script><script src="https://cdn.example/react.js"></script><script>import(\'react\')</script>', { 'app.js': 'import(\'d3\')' })
   const sources = prepareFrameSources(input, load)
-  expect(sources).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, problems: [] })
+  expect(sources).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '', problems: [] })
   expect(load.lexer).not.toHaveBeenCalled()
   expect(load.compiler).not.toHaveBeenCalled()
   expect(load.library).not.toHaveBeenCalled()
+  expect(load.font).not.toHaveBeenCalled()
 })
 
 it('reads module imports with the lexer, ignoring commented ones, and loads no library a board does not use', async () => {
@@ -64,7 +67,7 @@ it('reads module imports with the lexer, ignoring commented ones, and loads no l
   })
   const pending = prepareFrameSources(input, load)
   expect(pending).toBeInstanceOf(Promise)
-  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, problems: [] })
+  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '', problems: [] })
   expect(load.lexer).toHaveBeenCalledTimes(1)
   expect(load.compiler).not.toHaveBeenCalled()
   expect(load.library).not.toHaveBeenCalled()
@@ -79,7 +82,7 @@ it('loads the library a dynamic import with a literal names', async () => {
 it('prepares an svg board synchronously, since it has no html entry', () => {
   const load = loaders()
   expect(prepareFrameSources({ kind: 'svg', entry: 'c.svg', files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]) }, load)).toEqual({
-    files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]), libraries: { modules: {}, scripts: {} }, problems: [],
+    files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]), libraries: { modules: {}, scripts: {} }, fonts: '', problems: [],
   })
 })
 
@@ -129,6 +132,37 @@ it('rejects when a chunk fails to load, as the source chunks do', async () => {
   await expect(prepareFrameSources(html('<script type="module">import \'d3\'</script>'), load)).rejects.toThrow('offline')
   await expect(prepareFrameSources(html('<script type="module" src="a.jsx"></script>', { 'a.jsx': '<p />' })))
     .rejects.toThrow('frame libraries exist only in the built Client package')
+})
+
+it('loads each font the files a board reaches name, once, alongside the libraries, and none that only other files name', async () => {
+  const load = loaders()
+  const input = html('<link rel="stylesheet" href="site.css"><link rel="stylesheet" href="gone.css"><link rel="stylesheet"><h1 style="font-family: \'Archivo\'">A</h1><img src="logo.svg"><svg><image href="https://cdn.example/x.svg"></image></svg><script src="app.js"></script><script type="module" src="App.jsx"></script>', {
+    'site.css': 'body { font-family: "INTER", system-ui; } code { font: 14px/1.5 JetBrains  Mono, monospace }',
+    'logo.svg': '<svg><text font-family="Archivo">A</text></svg>',
+    'app.js': 'document.body.style.fontFamily = \'Inter Tight\'',
+    'App.jsx': 'import { createRoot } from \'react-dom/client\'\nimport \'./Title.jsx\'\ncreateRoot(document.body).render(<b style={{ fontFamily: \'Archivo\' }} />)\n',
+    'Title.jsx': 'export const Title = () => <h1 style={{ fontFamily: "Libre Franklin" }} />',
+    'other.css': 'p { font-family: "Archivo" }',
+    'notes.md': 'Set in Libre Franklin.',
+  })
+  const sources = await prepareFrameSources(input, load)
+  expect(sources.fonts).toBe('/* inter *//* inter-tight *//* archivo *//* libre-franklin *//* jetbrains-mono */')
+  expect(load.font.mock.calls.map(([name]) => name as string).sort()).toEqual(['archivo', 'inter', 'inter-tight', 'jetbrains-mono', 'libre-franklin'])
+  expect(Object.keys(sources.libraries.modules)).toContain('react')
+  const plain = await prepareFrameSources(html('<p>plain</p><link rel="stylesheet" href="site.css">', { 'site.css': 'p { color: red }', 'other.css': 'p { font-family: Archivo }' }), load)
+  expect(plain.fonts).toBe('')
+})
+
+it('loads the fonts of a board that needs no other chunk, and rejects when a font chunk fails', async () => {
+  const load = loaders()
+  const input = html('<p style="font-family: Libre Franklin">p</p>')
+  const pending = prepareFrameSources(input, load)
+  expect(pending).toBeInstanceOf(Promise)
+  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '/* libre-franklin */', problems: [] })
+  expect(load.lexer).not.toHaveBeenCalled()
+  load.font.mockRejectedValueOnce(new Error('offline'))
+  await expect(prepareFrameSources(input, load)).rejects.toThrow('offline')
+  await expect(prepareFrameSources(input)).rejects.toThrow('frame fonts exist only in the built Client package')
 })
 
 it('reads the specifier from each browser\'s module resolution error', () => {

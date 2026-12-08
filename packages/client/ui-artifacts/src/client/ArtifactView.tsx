@@ -425,14 +425,14 @@ export function ArtifactView(
     }
   }
   const download = (): void => {
-    // Standalone pages carry their compiled modules and library code, so they open without DSH or the network.
+    // Standalone pages carry their compiled modules, library code, and fonts, so they open without DSH or the network.
     attempt((async () => {
       const entries: Record<string, Uint8Array> = Object.fromEntries(files.map(file => [file.path, strToU8(file.text)]))
       for (const board of boards) {
         if (board.kind === 'markdown') continue
         const input = { kind: board.kind, entry: board.entry, files: texts }
-        const { files: compiled, libraries } = await prepareFrameSources(input)
-        entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ ...input, files: compiled, libraries }).html)
+        const { files: compiled, libraries, fonts } = await prepareFrameSources(input)
+        entries[`standalone/${board.id}.html`] = strToU8(buildStandaloneDocument({ ...input, files: compiled, libraries, fonts }).html)
       }
       const name = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'artifact'}-v${String(version)}.zip`
       data.download(name, new Blob([zipSync(entries)], { type: 'application/zip' }))

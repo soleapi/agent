@@ -51,11 +51,11 @@ It takes 35 to 55% of the first screen, fills its box, and never pushes the esse
 
 ## Type
 
-Pages are offline: web fonts cannot load. Get character from the system faces with weight, size, and spacing contrast:
+Pages are offline, but the bundled "Inter", "Inter Tight", "Archivo" (weight and width), "Libre Franklin", and "JetBrains Mono" load by name alone; never add a `<link>`, `@import`, or font URL. They are Latin only, so every stack continues with the system faces: `"Archivo", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`.
 
-- Display and text: `system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`. Display at weight 800 or 900 for Latin; Chinese and Japanese system faces stop near 600, so their titles get size and colour instead of more weight.
-- Condensed or serif display only when the subject's own lettering is like that (a race programme, a book, a menu).
-- Mono only for code and tabular figures: `ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
+- Display at weight 800 or 900, text at 400 to 500, in a card's families below or the bundled ones nearest the subject's own lettering. Chinese and Japanese system faces stop near 600, so their titles get size and colour instead of more weight.
+- Condensed (`"Archivo"` at `font-stretch: 75%`) or serif display only when the subject's own lettering is like that (a race programme, a book, a menu).
+- Mono only for code and columns of figures: `"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
 
 Use four sizes and contrast them hard. Titles of tools, dashboards, and documents are 32 to 52px; a poster's name or the one result number goes to 72px or more. Latin titles: line-height 1.05, letter-spacing -0.02em to -0.03em. Chinese and Japanese titles: line-height 1.3 to 1.4, letter-spacing 0, also on the largest headline. Keep a headline to two lines, break it where the meaning breaks (`text-wrap: balance`, a set `max-width`), and never leave one character alone on a line. Body 16 to 17px, under about 70 Latin or 40 CJK characters a line, line-height 1.55 (1.7 for CJK). Nothing below 13px. Labels in sentence case. Figures in columns use `font-variant-numeric: tabular-nums`.
 
@@ -75,7 +75,7 @@ Use four sizes and contrast them hard. Titles of tools, dashboards, and document
 - Richness comes from repetition: define a shape once, repeat it with `<use>` or a loop, and vary size, angle, and tone with a fixed seed, not `Math.random()`.
 - Manufactured things (devices, tickets, signs, packaging) get true proportions, inner edges, and a little material shading. People and animals are geometric, in side view or cropped close.
 - Icons are inline SVG on a 24px grid with one stroke width and `stroke="currentColor"`, or none. Never emoji.
-- Charts: the heading states the finding; direct labels instead of legends; one series in the accent and the rest quiet; few gridlines; a real axis with round tick values.
+- Charts: the heading states the finding; direct labels instead of legends; one series in the accent and the rest quiet; few gridlines; a real axis with round tick values. A period only partly elapsed (month to date) is never a mostly empty plot: draw the elapsed part large, the remainder as a narrow faint band or an explicit, labelled projection.
 
 ## Substance
 
@@ -116,7 +116,7 @@ Starting CSS, kept to what the page needs:
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Inter",system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip}
 .band{padding-block:clamp(28px,4vw,64px);padding-inline:max(5vw,16px)}
 .fig{position:relative;min-height:320px}.fig>svg,.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
 .scroll{overflow-x:auto}
@@ -124,11 +124,11 @@ body{background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-syste
 
 ## When the subject has no look of its own
 
-Software, business, money, data, and office work bring no colours or lettering of their own, and left alone they all come out white with one accent. For those, use the first card that can carry the content: its ground, its colour fields, and the spirit of its layout.
+Software, business, money, data, and office work bring no colours or lettering of their own, and left alone they all come out white with one accent. For those, use the first card that can carry the content: its ground, its colour fields, its type, and the spirit of its layout. Each family is followed by the system stack from Type.
 
-- **Signal:** white ground, black ink, signal red `#e3001b`, one warm grey; night `#101010`. Display weight 900, huge figures hanging in a wide left column, a thick black rule across the top of each section.
-- **Field green:** a deep green band `#0d3b2e` behind the title and picture, mint `#a7f3c9` for the lead marks, white text on the band, white ground below with green ink; night keeps the band and darkens the ground to `#0a1612`.
-- **Sky and orange:** pale sky ground `#dcebff`, ink `#0b1b33`, orange `#ff5a1f` for the one thing that matters, white panels; night `#0b1424`. Large rounded colour blocks, figures in ink at display size.
+- **Signal:** white ground, black ink, signal red `#e3001b`, one warm grey; night `#101010`. Display `"Archivo"` at weight 800 to 900 and `font-stretch` 112% to 125%, text `"Inter"`; huge figures hanging in a wide left column, a thick black rule across the top of each section.
+- **Field green:** a deep green band `#0d3b2e` behind the title and picture, mint `#a7f3c9` for the lead marks, white text on the band, white ground below with green ink; night keeps the band and darkens the ground to `#0a1612`. Display `"Inter Tight"` 800, text `"Inter"`.
+- **Sky and orange:** pale sky ground `#dcebff`, ink `#0b1b33`, orange `#ff5a1f` for the one thing that matters, white panels; night `#0b1424`. `"Libre Franklin"` for display at 800 and for text; large rounded colour blocks, figures in ink at display size.
 
 ## Write in parts
 

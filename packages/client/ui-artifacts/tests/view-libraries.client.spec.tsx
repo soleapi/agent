@@ -14,6 +14,8 @@ vi.mock('../src/client/frame/libraries/library-react.ts', () => ({
   default: { modules: { 'dsh-frame-library/react': 'export const react = 1', react: 'export default 1', 'react/jsx-runtime': 'export const jsx = 1', 'react-dom/client': 'export const createRoot = 1' }, scripts: {} },
 }))
 
+vi.mock('../src/client/frame/fonts/font-jetbrains-mono.ts', () => ({ default: '/*! JetBrains Mono notice */@font-face{font-family:"JetBrains Mono"}' }))
+
 vi.mock('../src/client/frame/libraries/library-chart.ts', () => ({
   get default() {
     // A chunk loader may reject with a value that is not an Error.
@@ -70,7 +72,7 @@ it('reports a JSX syntax error with its file and line, and an unsupported or unl
       { level: 'error', message: 'Syntax error in App.jsx at line 2, column 16: Unterminated JSX contents' },
       { level: 'error', message: 'index.html imports "lodash", which artifacts do not provide. Pages can import react, react/jsx-runtime, react-dom, react-dom/client, d3, chart.js/auto, chart.js, three.' },
     ],
-    charts: [{ level: 'error', message: 'The page libraries did not load: artifacts: frame libraries exist only in the built Client package' }],
+    charts: [{ level: 'error', message: 'The page libraries or fonts did not load: artifacts: frame libraries exist only in the built Client package' }],
   })
   // The browser's own resolution error repeats the unsupported import; an error about another specifier does not.
   const frame = screen.getByTitle('MAIN')
@@ -102,6 +104,27 @@ it('downloads a JSX board as a standalone page with its compiled modules and lib
   expect(page).not.toContain('Content-Security-Policy')
 })
 
+it('frames and downloads a board with the bundled fonts its files name, and without the fonts they do not name', async () => {
+  const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html'), board('plain', 'html', 'plain.html', 500)], {
+    'index.html': '<link rel="stylesheet" href="code.css"><pre>let x = 1</pre>',
+    'code.css': 'pre { font-family: "JetBrains Mono", ui-monospace, monospace }',
+    'plain.html': '<p>plain</p>',
+  }) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+  await screen.findByTitle('MAIN')
+  await screen.findByTitle('PLAIN')
+  const framed = await Promise.all(documents.map(async blob => await blob.text()))
+  expect(framed.map(html => html.includes('@font-face{font-family:"JetBrains Mono"}')).sort()).toEqual([false, true])
+  chooseMore(en.download)
+  await waitFor(() => { expect(data.download).toHaveBeenCalled() })
+  const zip = unzipSync(new Uint8Array(await vi.mocked(data.download).mock.calls[0]![1].arrayBuffer()))
+  const page = new DOMParser().parseFromString(strFromU8(zip['standalone/main.html']!), 'text/html')
+  expect([...page.querySelectorAll('style')].map(style => style.textContent)).toEqual([
+    '/*! JetBrains Mono notice */@font-face{font-family:"JetBrains Mono"}', 'pre { font-family: "JetBrains Mono", ui-monospace, monospace }',
+  ])
+  expect(strFromU8(zip['standalone/plain.html']!)).not.toContain('@font-face')
+})
+
 it('reports a download that cannot include its libraries', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], { 'index.html': '<script type="module">import \'three\'</script>' }) })
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
@@ -125,7 +148,7 @@ it('shows the board prepared from its newest files and reports a library failure
   await new Promise(resolve => setTimeout(resolve, 50))
   expect(new DOMParser().parseFromString(await documents.at(-1)!.text(), 'text/html').querySelector('script[type="importmap"]')).toBeNull()
   view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<script type="module">import \'chart.js\'</script>']])} />)
-  await waitFor(() => { expect(onDiagnostics).toHaveBeenLastCalledWith('main', [{ level: 'error', message: 'The page libraries did not load: offline' }]) })
+  await waitFor(() => { expect(onDiagnostics).toHaveBeenLastCalledWith('main', [{ level: 'error', message: 'The page libraries or fonts did not load: offline' }]) })
   view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<script type="module">import Chart from \'chart.js/auto\'</script>']])} />)
   view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<p>after</p>']])} />)
   await new Promise(resolve => setTimeout(resolve, 50))

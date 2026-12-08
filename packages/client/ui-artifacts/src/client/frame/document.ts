@@ -1,13 +1,14 @@
 /**
  * Builds the self-contained document one board renders in its sandboxed frame, a standalone copy for download, and the
- * script-free preview of a page still being written. The frame has an opaque origin, so
- * relative references cannot load: scripts and stylesheets the entry names are inlined, a module's relative imports
- * become `data:` module URLs, relative SVG images become `data:` URLs, and every other file stays reachable through
- * the runtime's `fetch`. Bundled libraries the board uses enter as an import map of `data:` module URLs and as inlined
- * classic scripts, so they load without the network. The content security
- * policy and the runtime precede any artifact content in the head, so the policy governs every artifact script and no
- * artifact script runs before the storage replacements are installed. Framed and previewed documents carry the
- * application theme as `data-theme` on their root element; a standalone copy carries none.
+ * script-free preview of a page still being written. The frame has an opaque origin, so relative references cannot
+ * load: scripts and stylesheets the entry names are inlined, a module's relative imports become `data:` module URLs,
+ * relative SVG images become `data:` URLs, and every other file stays reachable through the runtime's `fetch`. Bundled
+ * libraries the board uses enter as an import map of `data:` module URLs and as inlined classic scripts, and bundled
+ * fonts the board names as a stylesheet of `@font-face` rules with `data:` font URLs ahead of the page's own styles, so
+ * they load without the network. The content security policy and the runtime precede any artifact content in the head,
+ * so the policy governs every artifact script and no artifact script runs before the storage replacements are
+ * installed. Framed and previewed documents carry the application theme as `data-theme` on their root element; a
+ * standalone copy carries none.
  */
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import type { FrameLibraryBundle } from './libraries.ts'
@@ -23,7 +24,7 @@ export const FRAME_CSP = [
   "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
   "style-src 'unsafe-inline' blob: data:",
   'img-src data: blob:',
-  'font-src data: blob:',
+  'font-src data:',
   'media-src data: blob:',
   "connect-src 'none'",
   'worker-src blob:',
@@ -40,6 +41,8 @@ export interface FrameDocumentInput {
   readonly files: ReadonlyMap<string, string>
   /** Library code the board uses; absent or empty for a board that uses none. */
   readonly libraries?: FrameLibraryBundle | undefined
+  /** `@font-face` stylesheet of the bundled fonts the board names; absent or empty for a board that names none. */
+  readonly fonts?: string | undefined
   readonly storage: Readonly<Record<string, string>>
   readonly nonce: string
   /** Application theme when the frame is built; later changes reach the runtime over the channel. */
@@ -52,10 +55,10 @@ export interface FrameDocumentInput {
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
-export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files' | 'libraries'>
+export type StandaloneDocumentInput = Pick<FrameDocumentInput, 'kind' | 'entry' | 'files' | 'libraries' | 'fonts'>
 
-/** A page still being written, and the application theme its preview shows. */
-export type PreviewDocumentInput = Pick<FrameDocumentInput, 'entry' | 'files' | 'theme'>
+/** A page still being written, the application theme its preview shows, and the bundled fonts it names. */
+export type PreviewDocumentInput = Pick<FrameDocumentInput, 'entry' | 'files' | 'theme' | 'fonts'>
 
 /** The built document and the references it could not resolve. */
 export interface FrameDocument {
@@ -106,14 +109,15 @@ export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDo
 }
 
 /**
- * Build a static preview of a page that is still being written: its stylesheets and SVG images inlined, every script
- * and remaining link removed, and the network-off policy first in the head. The preview frame also runs no scripts;
- * removing them keeps partial script text out of the document.
- * @param input - the page's entry, the files written so far, where the entry may end anywhere, and the application theme.
+ * Build a static preview of a page that is still being written: its stylesheets, SVG images, and bundled fonts inlined,
+ * every script and remaining link removed, and the network-off policy first in the head. The preview frame also runs
+ * no scripts; removing them keeps partial script text out of the document.
+ * @param input - the page's entry, the files written so far, where the entry may end anywhere, the application theme,
+ *   and the stylesheet of the bundled fonts the files name.
  * @returns the HTML.
  */
 export function buildPreviewDocument(input: PreviewDocumentInput): string {
-  const { doc } = assemble({ entry: input.entry, files: input.files, kind: 'html' })
+  const { doc } = assemble({ entry: input.entry, files: input.files, fonts: input.fonts, kind: 'html' })
   doc.documentElement.setAttribute('data-theme', input.theme)
   // Links left after stylesheet inlining can only name other origins; a DNS prefetch hint escapes the frame policy.
   for (const element of doc.querySelectorAll('script, link')) element.remove()
@@ -135,6 +139,11 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
   } else {
     inlineReferences(doc, input, missing)
     addImportMap(doc, input.libraries?.modules ?? {})
+  }
+  if (input.fonts !== undefined && input.fonts !== '') {
+    const fonts = doc.createElement('style')
+    fonts.textContent = input.fonts.replace(/<\/style/giu, '<\\/style')
+    doc.head.prepend(fonts)
   }
   for (const base of doc.querySelectorAll('base')) base.remove()
   // A refresh navigates the frame, and the frame policy cannot stop a navigation from reaching its address.

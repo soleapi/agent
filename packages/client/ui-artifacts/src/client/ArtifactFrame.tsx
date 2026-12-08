@@ -87,7 +87,10 @@ interface FrameConnection {
   timer?: ReturnType<typeof setTimeout> | undefined
 }
 
-/** Sources of a board whose library or compiler chunk failed to load: the files as written, without libraries. */
+/**
+ * Sources of a board whose library, font, or compiler chunk failed to load: the files as written, without libraries or
+ * fonts.
+ */
 interface FailedSources {
   readonly failed: string
 }
@@ -116,10 +119,10 @@ function isHello(data: unknown, nonce: string): boolean {
 }
 
 /**
- * Prepare the board's files, which loads the import lexer for module scripts, the JSX compiler, and the libraries the
- * board uses, then show the board's frame. A board without module scripts that names no library renders its frame at
- * once; a chunk that fails to load leaves the files as written and reports the failure. A read-only frame shows nothing
- * while its files are prepared.
+ * Prepare the board's files, which loads the import lexer for module scripts, the JSX compiler, and the libraries and
+ * fonts the board uses, then show the board's frame. A board without module scripts that names no library and no font
+ * renders its frame at once; a chunk that fails to load leaves the files as written and reports the failure. A read-only
+ * frame shows nothing while its files are prepared.
  * @param props - board, version files, the frame hub, access, and copy.
  * @returns a loading notice, the frame, the navigation notice, or nothing.
  */
@@ -175,9 +178,10 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
   shownViewport.current = pageViewport
   const built = useMemo(() => {
     const nonce = randomUUID()
-    const ready = 'failed' in sources ? { files, libraries: undefined } : sources
+    const ready = 'failed' in sources ? { files, libraries: undefined, fonts: undefined } : sources
     const document = buildFrameDocument({
-      kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, storage: hub.storage(artifact), nonce,
+      kind: board.kind, entry: board.entry, files: ready.files, libraries: ready.libraries, fonts: ready.fonts,
+      storage: hub.storage(artifact), nonce,
       theme: shownTheme.current, viewport: shownViewport.current(),
     })
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }

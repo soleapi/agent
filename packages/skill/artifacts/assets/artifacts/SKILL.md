@@ -30,7 +30,7 @@ Before writing a new page, or restyling one, read `references/design.md` with th
 ## Writing pages
 
 - Write complete, working files. Every file is UTF-8 text; images are inline SVG or `data:` URIs.
-- Pages run in an offline sandbox: requests to other sites, including CDNs, are blocked. Never load a script, stylesheet, font, or image from a URL. Write plain HTML, CSS, and JavaScript, and use only the bundled libraries below.
+- Pages run in an offline sandbox: requests to other sites, including CDNs, are blocked. Never load a script, stylesheet, font, or image from a URL. Write plain HTML, CSS, and JavaScript, and use only the bundled libraries and fonts below.
 - Split larger pages into ES modules: `<script type="module" src="app.js">` and `import ... from './lib/x.js'` work between the artifact's own files. `fetch` of a relative path reads the artifact's own files, such as a JSON data file.
 - To remember data between visits, use `localStorage`; DSH keeps it on this computer for this artifact. `sessionStorage` lasts only while the page is open. IndexedDB and cookies do not work.
 - `alert`, `confirm`, `prompt`, downloads, and popups are blocked. Build dialogs into the page. Ordinary links to `http` and `https` sites open in the user's browser after they confirm.
@@ -84,6 +84,14 @@ createRoot(document.getElementById('root')).render(<App />)
 ```
 
 `artifact_check` reports JSX syntax errors with their file, line, and column, and imports of packages that are not bundled.
+
+DSH also bundles these fonts, which work offline by family name alone in CSS, an inline style, or script, such as `font-family: "Archivo", system-ui, "PingFang SC", sans-serif`; write no `<link>`, `@import`, or `url()` for them. Each covers Latin and Latin Extended letters in upright styles, so keep the system Chinese and Japanese faces after it in the stack. A canvas, such as a Chart.js chart, draws in a bundled family only after it loads: `await document.fonts.load('600 14px "Inter"')` before the first draw.
+
+- `"Inter"`: @fontsource-variable/inter 5.3.1, weights 100 to 900, for text and interfaces.
+- `"Inter Tight"`: @fontsource-variable/inter-tight 5.3.1, weights 100 to 900, Inter spaced tighter for display.
+- `"Archivo"`: @fontsource-variable/archivo 5.3.1, weights 100 to 900 and widths 62% to 125%: set the width with `font-stretch: 125%` or `font-variation-settings: "wdth" 125`.
+- `"Libre Franklin"`: @fontsource-variable/libre-franklin 5.3.1, weights 100 to 900.
+- `"JetBrains Mono"`: @fontsource-variable/jetbrains-mono 5.3.1, weights 100 to 800, for code and columns of figures.
 
 ## Changing an artifact
 

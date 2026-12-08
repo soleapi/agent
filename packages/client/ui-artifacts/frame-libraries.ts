@@ -1,14 +1,15 @@
 /**
- * Build-time bundles of the libraries artifact frames may import. Each library becomes self-contained ESM text, or
- * classic script text, keyed by the import-map specifier or script name a page uses. The Client package build replaces
- * each `src/client/frame/libraries/library-*.ts` stand-in with its bundle, so every library lands in its own lazily
- * loaded chunk, and replaces the JSX compiler module with a bundle that imports nothing. Every text starts with the
- * license notices of the packages whose code it contains, because library text is copied into frame documents and
- * standalone downloads.
+ * Build-time bundles of the libraries artifact frames may import and the fonts their pages may name. Each library
+ * becomes self-contained ESM text, or classic script text, keyed by the import-map specifier or script name a page
+ * uses; each font becomes a stylesheet of `@font-face` rules whose font data are `data:` URLs. The Client package build
+ * replaces each `src/client/frame/libraries/library-*.ts` and `src/client/frame/fonts/font-*.ts` stand-in with its
+ * bundle, so every library and every font lands in its own lazily loaded chunk, and replaces the JSX compiler module
+ * with a bundle that imports nothing. Every text starts with the license notices of the packages whose code or font
+ * data it contains, because that text is copied into frame documents and standalone downloads.
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, sep } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { Rolldown, type UserConfig } from 'tsdown'
 
 /** Library texts of one bundle, the value of one `library-*.ts` module. */
@@ -160,6 +161,57 @@ export async function buildFrameLibrary(
   }
 }
 
+/** Bundled font names, one per stand-in module and Client chunk; each is the name of its `@fontsource-variable` package. */
+export type FrameFontName = 'inter' | 'inter-tight' | 'archivo' | 'libre-franklin' | 'jetbrains-mono'
+
+/** Family name pages write, and the fontsource stylesheet whose faces hold the wanted axes, by bundled font. */
+const FRAME_FONT_SOURCES: Readonly<Record<FrameFontName, { readonly family: string; readonly stylesheet: 'wght' | 'wdth' }>> = {
+  'inter': { family: 'Inter', stylesheet: 'wght' },
+  'inter-tight': { family: 'Inter Tight', stylesheet: 'wght' },
+  // The width build holds both the weight and the width axis.
+  'archivo': { family: 'Archivo', stylesheet: 'wdth' },
+  'libre-franklin': { family: 'Libre Franklin', stylesheet: 'wght' },
+  'jetbrains-mono': { family: 'JetBrains Mono', stylesheet: 'wght' },
+}
+
+/** Every bundled font name. */
+export const FRAME_FONT_NAMES = Object.keys(FRAME_FONT_SOURCES) as readonly FrameFontName[]
+
+/** Subsets each font bundles, in the order the fontsource stylesheets declare them, so the Latin face wins overlaps. */
+const FONT_SUBSETS = ['latin-ext', 'latin'] as const
+
+/**
+ * Build one bundled font: the upright faces of its Latin subsets, under the family name pages write, with the font
+ * files inlined, so the stylesheet works in a frame that may not reach any URL.
+ * @param name - font to build.
+ * @param onResolve - called with the font's package specifier.
+ * @returns the stylesheet, starting with the package's license notice.
+ * @throws when the installed package no longer declares a face this build expects.
+ */
+export async function buildFrameFont(name: FrameFontName, onResolve?: (specifier: string) => Promise<void>): Promise<string> {
+  const specifier = `@fontsource-variable/${name}`
+  await onResolve?.(specifier)
+  const root = dirname(require.resolve(`${specifier}/package.json`))
+  const { family, stylesheet } = FRAME_FONT_SOURCES[name]
+  const declared = readFileSync(join(root, `${stylesheet}.css`), 'utf8')
+  const faces = FONT_SUBSETS.map((subset) => {
+    const face = `${name}-${subset}-${stylesheet}-normal`
+    const body = new RegExp(`/\\* ${face} \\*/\\s*@font-face\\s*\\{([^}]*)\\}`, 'u').exec(declared)?.[1]
+    if (body === undefined) throw new Error(`frame fonts: ${specifier} declares no ${face} face`)
+    const descriptors = new Map([...body.matchAll(/([a-z-]+)\s*:\s*([^;]+);/gu)].map(([, key = '', value = '']) => [key, value.trim()]))
+    const file = /^url\(\.\/files\/([\w.-]+\.woff2)\)/u.exec(descriptors.get('src') ?? '')?.[1]
+    const weight = descriptors.get('font-weight')
+    const range = descriptors.get('unicode-range')
+    if (file === undefined || weight === undefined || range === undefined) throw new Error(`frame fonts: ${specifier} changed its ${face} face`)
+    const stretch = descriptors.get('font-stretch')
+    const data = readFileSync(join(root, 'files', file)).toString('base64')
+    // The faces are local data, so blocking briefly for them avoids drawing the page once in a fallback family.
+    return `@font-face{font-family:${JSON.stringify(family)};font-style:normal;font-weight:${weight};${stretch === undefined ? '' : `font-stretch:${stretch};`}`
+      + `font-display:block;src:url(data:font/woff2;base64,${data}) format("woff2");unicode-range:${range}}\n`
+  })
+  return `${licenseComment([root])}${faces.join('')}`
+}
+
 /** Absolute paths of a source module of this package: its source and its compiled form, either of which the build reads. */
 function sourceModule(path: string): readonly string[] {
   return [join(packageDir, 'src', `${path}.ts`), join(packageDir, 'lib/types', `${path}.js`)]
@@ -180,17 +232,19 @@ export async function buildFrameCompiler(onResolve?: (specifier: string) => Prom
  * Replacement text of a module the package build loads.
  * @param id - absolute path of the module.
  * @param onResolve - called with each package specifier the replacement bundles.
- * @returns the library bundle of a stand-in, the self-contained JSX compiler, or undefined for any other module.
+ * @returns the library or font bundle of a stand-in, the self-contained JSX compiler, or undefined for any other module.
  */
 export async function frameModuleSource(id: string, onResolve: (specifier: string) => Promise<void>): Promise<string | undefined> {
   if (sourceModule('client/frame/jsx').includes(id)) return await buildFrameCompiler(onResolve)
   const name = FRAME_LIBRARY_NAMES.find(candidate => sourceModule(`client/frame/libraries/library-${candidate}`).includes(id))
-  return name === undefined ? undefined : `export default ${JSON.stringify(await buildFrameLibrary(name, onResolve))};`
+  if (name !== undefined) return `export default ${JSON.stringify(await buildFrameLibrary(name, onResolve))};`
+  const font = FRAME_FONT_NAMES.find(candidate => sourceModule(`client/frame/fonts/font-${candidate}`).includes(id))
+  return font === undefined ? undefined : `export default ${JSON.stringify(await buildFrameFont(font, onResolve))};`
 }
 
 /**
- * Package build plugin that replaces each library stand-in module with its bundle and the JSX compiler module with its
- * self-contained bundle; it must precede the plugins that load compiled modules. Bundled packages are resolved from
+ * Package build plugin that replaces each library and font stand-in module with its bundle and the JSX compiler module
+ * with its self-contained bundle; it must precede the plugins that load compiled modules. Bundled packages are resolved from
  * the replaced module, so the outer build's dependency analysis sees them as direct imports of this package.
  */
 export const frameLibrariesPlugin: NonNullable<UserConfig['plugins']> = [{
