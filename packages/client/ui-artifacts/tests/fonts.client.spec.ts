@@ -1,7 +1,7 @@
 /** The font catalog pins the installed packages, names them in the model guidance, and finds the families a page names. */
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { FRAME_FONTS, fontsOfFiles, fontsOfText } from '../src/client/frame/fonts.ts'
+import { FRAME_FONTS, fontsOfFiles, fontsOfText, fontStylesheet, loadFrameFonts, svgWithFonts } from '../src/client/frame/fonts.ts'
 
 it('pins the installed version of each font package, its family, and its axes, and lists the family in the skill', () => {
   const skill = readFileSync(new URL('../../../skill/artifacts/assets/artifacts/SKILL.md', import.meta.url), 'utf8')
@@ -60,4 +60,24 @@ it('provides no font data when the source runs unbuilt', async () => {
   for (const font of Object.values(FRAME_FONTS)) {
     await expect(font.load()).rejects.toThrow('frame fonts exist only in the built Client package')
   }
+  await expect(loadFrameFonts(['inter'])).rejects.toThrow('frame fonts exist only in the built Client package')
+  expect(await loadFrameFonts([])).toEqual({})
+})
+
+it('joins loaded stylesheets in catalog order, all of them or the named ones', () => {
+  const styles = { 'jetbrains-mono': '/* mono */', 'inter': '/* inter */', 'archivo': '/* archivo */' }
+  expect(fontStylesheet(styles)).toBe('/* inter *//* archivo *//* mono */')
+  expect(fontStylesheet(styles, ['jetbrains-mono', 'inter-tight', 'inter'])).toBe('/* inter *//* mono */')
+  expect(fontStylesheet({})).toBe('')
+})
+
+it('puts the fonts an SVG names first inside its root element, and leaves other SVG text alone', () => {
+  const styles = { inter: '/* <inter> */', archivo: '/* archivo */' }
+  expect(svgWithFonts('<?xml version="1.0"?>\n<SVG viewBox=\'0 0 1 1\' title="a > b">\n<text font-family="Inter">x</text></SVG>', styles))
+    .toBe('<?xml version="1.0"?>\n<SVG viewBox=\'0 0 1 1\' title="a > b"><style><![CDATA[/* <inter> */]]></style>\n<text font-family="Inter">x</text></SVG>')
+  expect(svgWithFonts('<svg><text>Inter</text><text>Archivo</text></svg>', styles)).toBe('<svg><style><![CDATA[/* <inter> *//* archivo */]]></style><text>Inter</text><text>Archivo</text></svg>')
+  for (const unchanged of ['<svg><text>plain</text></svg>', '<svg font-family="Inter"/>', '<svgx>Inter</svgx>', '<p>Inter</p>']) {
+    expect(svgWithFonts(unchanged, styles)).toBe(unchanged)
+  }
+  expect(svgWithFonts('<svg><text font-family="JetBrains Mono">x</text></svg>', styles)).toBe('<svg><text font-family="JetBrains Mono">x</text></svg>')
 })

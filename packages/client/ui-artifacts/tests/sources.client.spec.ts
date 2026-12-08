@@ -53,7 +53,7 @@ it('prepares a board without module scripts synchronously, without loading the l
   const load = loaders()
   const input = html('<script src="app.js"></script><script src="https://cdn.example/react.js"></script><script>import(\'react\')</script>', { 'app.js': 'import(\'d3\')' })
   const sources = prepareFrameSources(input, load)
-  expect(sources).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '', problems: [] })
+  expect(sources).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: {}, problems: [] })
   expect(load.lexer).not.toHaveBeenCalled()
   expect(load.compiler).not.toHaveBeenCalled()
   expect(load.library).not.toHaveBeenCalled()
@@ -67,7 +67,7 @@ it('reads module imports with the lexer, ignoring commented ones, and loads no l
   })
   const pending = prepareFrameSources(input, load)
   expect(pending).toBeInstanceOf(Promise)
-  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '', problems: [] })
+  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: {}, problems: [] })
   expect(load.lexer).toHaveBeenCalledTimes(1)
   expect(load.compiler).not.toHaveBeenCalled()
   expect(load.library).not.toHaveBeenCalled()
@@ -82,7 +82,7 @@ it('loads the library a dynamic import with a literal names', async () => {
 it('prepares an svg board synchronously, since it has no html entry', () => {
   const load = loaders()
   expect(prepareFrameSources({ kind: 'svg', entry: 'c.svg', files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]) }, load)).toEqual({
-    files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]), libraries: { modules: {}, scripts: {} }, fonts: '', problems: [],
+    files: new Map([['c.svg', '<svg><script type="module">import \'d3\'</script></svg>']]), libraries: { modules: {}, scripts: {} }, fonts: {}, problems: [],
   })
 })
 
@@ -146,11 +146,13 @@ it('loads each font the files a board reaches name, once, alongside the librarie
     'notes.md': 'Set in Libre Franklin.',
   })
   const sources = await prepareFrameSources(input, load)
-  expect(sources.fonts).toBe('/* inter *//* inter-tight *//* archivo *//* libre-franklin *//* jetbrains-mono */')
+  expect(sources.fonts).toEqual({
+    'inter': '/* inter */', 'inter-tight': '/* inter-tight */', 'archivo': '/* archivo */', 'libre-franklin': '/* libre-franklin */', 'jetbrains-mono': '/* jetbrains-mono */',
+  })
   expect(load.font.mock.calls.map(([name]) => name as string).sort()).toEqual(['archivo', 'inter', 'inter-tight', 'jetbrains-mono', 'libre-franklin'])
   expect(Object.keys(sources.libraries.modules)).toContain('react')
   const plain = await prepareFrameSources(html('<p>plain</p><link rel="stylesheet" href="site.css">', { 'site.css': 'p { color: red }', 'other.css': 'p { font-family: Archivo }' }), load)
-  expect(plain.fonts).toBe('')
+  expect(plain.fonts).toEqual({})
 })
 
 it('loads the fonts of a board that needs no other chunk, and rejects when a font chunk fails', async () => {
@@ -158,7 +160,7 @@ it('loads the fonts of a board that needs no other chunk, and rejects when a fon
   const input = html('<p style="font-family: Libre Franklin">p</p>')
   const pending = prepareFrameSources(input, load)
   expect(pending).toBeInstanceOf(Promise)
-  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: '/* libre-franklin */', problems: [] })
+  expect(await pending).toEqual({ files: input.files, libraries: { modules: {}, scripts: {} }, fonts: { 'libre-franklin': '/* libre-franklin */' }, problems: [] })
   expect(load.lexer).not.toHaveBeenCalled()
   load.font.mockRejectedValueOnce(new Error('offline'))
   await expect(prepareFrameSources(input, load)).rejects.toThrow('offline')

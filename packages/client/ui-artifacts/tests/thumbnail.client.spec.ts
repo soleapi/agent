@@ -1,7 +1,8 @@
 /** Thumbnail previews pick the first board, the cache reads again only for a new version, and slots bound loads. */
 import { expect, it, vi } from 'vitest'
+import type { FrameFontName } from '../src/client/frame/fonts.ts'
 import {
-  markdownExcerpt, PreviewCache, THUMBNAIL_BOX, thumbnailFill, thumbnailPreview, ThumbnailSlots, titleInitial, viewDistance,
+  markdownExcerpt, PreviewCache, THUMBNAIL_BOX, thumbnailFill, thumbnailFonts, thumbnailPreview, ThumbnailSlots, titleInitial, viewDistance,
 } from '../src/client/thumbnail.ts'
 import { board, snapshot } from './view-fixture.client.ts'
 
@@ -15,6 +16,21 @@ it('previews the first board in reading order by its kind', () => {
   expect(html).toEqual({ kind: 'html', board: board('page', 'html', 'index.html'), files: new Map([['index.html', '<p>hi</p>'], ['app.js', 'x']]) })
   expect(() => thumbnailPreview(snapshot(3, [], {}))).toThrow('version 3 has no boards')
   expect(() => thumbnailPreview(snapshot(4, [board('page', 'html', 'index.html')], {}))).toThrow('version 4 has no entry file index.html')
+})
+
+it('gives an SVG preview the fonts it names, which an image cannot take from the library page', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Archivo">A</text></svg>'
+  const art = snapshot(1, [board('art', 'svg', 'art.svg')], { 'art.svg': svg })
+  expect(thumbnailFonts(art)).toEqual(['archivo'])
+  expect(thumbnailFonts(snapshot(1, [board('page', 'html', 'index.html')], { 'index.html': '<p style="font-family: Archivo">A</p>' }))).toEqual([])
+  const loadFonts = vi.fn(async (names: readonly FrameFontName[]) => Object.fromEntries(names.map(name => [name, `/* ${name} */`])))
+  const cache = new PreviewCache(async () => art, loadFonts)
+  expect(await cache.get('art', 1)).toEqual({
+    kind: 'svg', url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace('">', '"><style><![CDATA[/* archivo */]]></style>'))}`,
+  })
+  expect(loadFonts).toHaveBeenCalledWith(['archivo'])
+  // Unbuilt, the font chunks fail to load, and the thumbnail keeps its placeholder until a later request.
+  await expect(new PreviewCache(async () => art).get('art', 1)).rejects.toThrow('frame fonts exist only in the built Client package')
 })
 
 it('excerpts the first heading and the first text lines of a Markdown document as plain text', () => {

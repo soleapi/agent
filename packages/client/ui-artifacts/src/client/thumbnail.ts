@@ -4,6 +4,7 @@
  * and how many load at once.
  */
 import type { ArtifactBoard, ArtifactSnapshot } from '@deepseek-ai/dsh-artifacts/types'
+import { fontsOfText, loadFrameFonts, svgWithFonts, type FrameFontName, type FrameFontStyles } from './frame/fonts.ts'
 
 /**
  * Thumbnail area in CSS pixels in the library's narrowest column, which a miniature assumes until it measures its own:
@@ -19,7 +20,8 @@ const EXCERPT_CHARS = 160
 /**
  * What a thumbnail shows for the first board of a version:
  *
- * - `svg`: the image as a `data:` URL, which an `img` element renders without running its scripts.
+ * - `svg`: the image as a `data:` URL, which an `img` element renders without running its scripts, carrying the bundled
+ *   fonts it names.
  * - `markdown`: the document's first heading and its first text lines.
  * - `html`: the board and the version's files, which a read-only miniature frame renders.
  */
@@ -28,21 +30,40 @@ export type ThumbnailPreview =
   | { readonly kind: 'markdown'; readonly heading: string | undefined; readonly lines: readonly string[] }
   | { readonly kind: 'html'; readonly board: ArtifactBoard & { readonly kind: 'html' }; readonly files: ReadonlyMap<string, string> }
 
-/**
- * Build the preview of a version's first board in canvas reading order.
- * @param snapshot - the version with its files.
- * @returns the preview.
- * @throws Error when the version has no board or lacks the board's entry file.
- */
-export function thumbnailPreview(snapshot: ArtifactSnapshot): ThumbnailPreview {
+/** A version's first board in canvas reading order, the version's files, and the board's entry text. */
+function firstBoard(snapshot: ArtifactSnapshot): { board: ArtifactBoard; files: Map<string, string>; entry: string } {
   const [board] = snapshot.version.boards
   if (board === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no boards`)
   const files = new Map(snapshot.files.map(file => [file.path, file.text]))
   const entry = files.get(board.entry)
   if (entry === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no entry file ${board.entry}`)
+  return { board, files, entry }
+}
+
+/**
+ * Bundled fonts the preview of a version's first board must carry itself: those an SVG board names. A page miniature
+ * loads its own fonts, and a Markdown excerpt uses none.
+ * @param snapshot - the version with its files.
+ * @returns the fonts, in catalog order.
+ * @throws Error when the version has no board or lacks the board's entry file.
+ */
+export function thumbnailFonts(snapshot: ArtifactSnapshot): FrameFontName[] {
+  const { board, entry } = firstBoard(snapshot)
+  return board.kind === 'svg' ? fontsOfText(entry) : []
+}
+
+/**
+ * Build the preview of a version's first board in canvas reading order.
+ * @param snapshot - the version with its files.
+ * @param fonts - loaded stylesheets of the fonts `thumbnailFonts` names.
+ * @returns the preview.
+ * @throws Error when the version has no board or lacks the board's entry file.
+ */
+export function thumbnailPreview(snapshot: ArtifactSnapshot, fonts: FrameFontStyles = {}): ThumbnailPreview {
+  const { board, files, entry } = firstBoard(snapshot)
   switch (board.kind) {
     case 'svg':
-      return { kind: 'svg', url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(entry)}` }
+      return { kind: 'svg', url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgWithFonts(entry, fonts))}` }
     case 'markdown':
       return { kind: 'markdown', ...markdownExcerpt(entry) }
     case 'html':
@@ -118,25 +139,36 @@ export function titleInitial(title: string): string | undefined {
 }
 
 /**
- * Thumbnail previews of the library's artifacts, one per artifact for its newest version. A preview is read again
- * only when the requested version differs from the cached one; a failed read is forgotten so the next request retries.
+ * Thumbnail previews of the library's artifacts, one per artifact for its newest version, with the fonts an SVG preview
+ * names. A preview is read again only when the requested version differs from the cached one; a failed read or font
+ * load is forgotten so the next request retries.
  */
 export class PreviewCache {
   private readonly entries = new Map<string, { readonly head: number; readonly preview: Promise<ThumbnailPreview> }>()
 
-  /** @param load - reads one version of an artifact with its files. */
-  constructor(private readonly load: (id: string, version: number) => Promise<ArtifactSnapshot>) {}
+  /**
+   * @param load - reads one version of an artifact with its files.
+   * @param loadFonts - loads bundled fonts; the Client chunks unless a caller supplies others.
+   */
+  constructor(
+    private readonly load: (id: string, version: number) => Promise<ArtifactSnapshot>,
+    private readonly loadFonts: (names: readonly FrameFontName[]) => Promise<FrameFontStyles> = loadFrameFonts,
+  ) {}
 
   /**
    * Preview of one version of an artifact.
    * @param id - artifact id.
    * @param head - the artifact's newest version number.
-   * @returns the cached preview for that version, or a new read; rejects when the version cannot be read or shown.
+   * @returns the cached preview for that version, or a new read; rejects when the version cannot be read or shown, or
+   *   its fonts do not load.
    */
   get(id: string, head: number): Promise<ThumbnailPreview> {
     const known = this.entries.get(id)
     if (known?.head === head) return known.preview
-    const entry = { head, preview: this.load(id, head).then(thumbnailPreview) }
+    const entry = {
+      head,
+      preview: this.load(id, head).then(async snapshot => thumbnailPreview(snapshot, await this.loadFonts(thumbnailFonts(snapshot)))),
+    }
     this.entries.set(id, entry)
     entry.preview.catch((_error: unknown) => {
       // The requesting thumbnail shows its placeholder; forgetting the entry lets a later request retry.

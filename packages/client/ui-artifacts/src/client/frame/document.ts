@@ -2,15 +2,16 @@
  * Builds the self-contained document one board renders in its sandboxed frame, a standalone copy for download, and the
  * script-free preview of a page still being written. The frame has an opaque origin, so relative references cannot
  * load: scripts and stylesheets the entry names are inlined, a module's relative imports become `data:` module URLs,
- * relative SVG images become `data:` URLs, and every other file stays reachable through the runtime's `fetch`. Bundled
- * libraries the board uses enter as an import map of `data:` module URLs and as inlined classic scripts, and bundled
- * fonts the board names as a stylesheet of `@font-face` rules with `data:` font URLs ahead of the page's own styles, so
- * they load without the network. The content security policy and the runtime precede any artifact content in the head,
- * so the policy governs every artifact script and no artifact script runs before the storage replacements are
- * installed. Framed and previewed documents carry the application theme as `data-theme` on their root element; a
- * standalone copy carries none.
+ * relative SVG images become `data:` URLs that carry the bundled fonts they name, and every other file stays reachable
+ * through the runtime's `fetch`. Bundled libraries the board uses enter as an import map of `data:` module URLs and as
+ * inlined classic scripts, and bundled fonts the board names as a stylesheet of `@font-face` rules with `data:` font
+ * URLs ahead of the page's own styles, so they load without the network. The content security policy and the runtime
+ * precede any artifact content in the head, so the policy governs every artifact script and no artifact script runs
+ * before the storage replacements are installed. Framed and previewed documents carry the application theme as
+ * `data-theme` on their root element; a standalone copy carries none.
  */
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
+import { fontStylesheet, svgWithFonts, type FrameFontStyles } from './fonts.ts'
 import type { FrameLibraryBundle } from './libraries.ts'
 import { artifactFrameRuntime, type FrameRuntimeInit, type FrameTheme } from './runtime.ts'
 import { rewriteViewportUnits, type FrameViewport } from './viewport.ts'
@@ -41,8 +42,8 @@ export interface FrameDocumentInput {
   readonly files: ReadonlyMap<string, string>
   /** Library code the board uses; absent or empty for a board that uses none. */
   readonly libraries?: FrameLibraryBundle | undefined
-  /** `@font-face` stylesheet of the bundled fonts the board names; absent or empty for a board that names none. */
-  readonly fonts?: string | undefined
+  /** `@font-face` stylesheets of the bundled fonts the board names; absent or empty for a board that names none. */
+  readonly fonts?: FrameFontStyles | undefined
   readonly storage: Readonly<Record<string, string>>
   readonly nonce: string
   /** Application theme when the frame is built; later changes reach the runtime over the channel. */
@@ -113,7 +114,7 @@ export function buildStandaloneDocument(input: StandaloneDocumentInput): FrameDo
  * every script and remaining link removed, and the network-off policy first in the head. The preview frame also runs
  * no scripts; removing them keeps partial script text out of the document.
  * @param input - the page's entry, the files written so far, where the entry may end anywhere, the application theme,
- *   and the stylesheet of the bundled fonts the files name.
+ *   and the stylesheets of the bundled fonts the files name.
  * @returns the HTML.
  */
 export function buildPreviewDocument(input: PreviewDocumentInput): string {
@@ -140,9 +141,10 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
     inlineReferences(doc, input, missing)
     addImportMap(doc, input.libraries?.modules ?? {})
   }
-  if (input.fonts !== undefined && input.fonts !== '') {
+  const css = fontStylesheet(input.fonts ?? {})
+  if (css !== '') {
     const fonts = doc.createElement('style')
-    fonts.textContent = input.fonts.replace(/<\/style/giu, '<\\/style')
+    fonts.textContent = css.replace(/<\/style/giu, '<\\/style')
     doc.head.prepend(fonts)
   }
   for (const base of doc.querySelectorAll('base')) base.remove()
@@ -279,7 +281,7 @@ function inlineReferences(doc: Document, input: StandaloneDocumentInput, missing
     if (path === undefined) continue
     const source = input.files.get(path)
     if (source === undefined) { missing.push(path); continue }
-    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${dataText(source)}`)
+    if (/\.svg$/iu.test(path)) element.setAttribute(attribute, `data:image/svg+xml;charset=utf-8,${dataText(svgWithFonts(source, input.fonts ?? {}))}`)
   }
 }
 

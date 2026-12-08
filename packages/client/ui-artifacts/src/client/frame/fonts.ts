@@ -1,9 +1,10 @@
 /**
  * Font families artifact pages can name without the network. A page names a family by its name alone, in CSS, an
  * inline style, or script; the frame document receives `@font-face` rules, with the font data as `data:` URLs, for
- * exactly the families the board's files name. Each family is a separate Client chunk loaded only for a board
- * that names it. Only the upright faces of the Latin and Latin Extended subsets are bundled: characters outside them,
- * such as Chinese or Japanese, fall through to the next family of the page's stack, and italic is synthesized.
+ * exactly the families the board's files name, and an SVG shown as an image carries the rules of the families it names
+ * itself. Each family is a separate Client chunk loaded only for a board that names it. Only the upright faces of the
+ * Latin and Latin Extended subsets are bundled: characters outside them, such as Chinese or Japanese, fall through to
+ * the next family of the page's stack, and italic is synthesized.
  */
 
 /** One bundled family, as the model and the user see it. */
@@ -82,4 +83,46 @@ export function fontsOfFiles(files: ReadonlyMap<string, string>): FrameFontName[
     if (TEXT_FILE.test(path)) for (const name of fontsOfText(text)) found.add(name)
   }
   return NAMES.filter(name => found.has(name))
+}
+
+/** Loaded `@font-face` stylesheets by bundled font, each starting with its license notice. */
+export type FrameFontStyles = Readonly<Partial<Record<FrameFontName, string>>>
+
+/**
+ * Load the Client chunks of bundled fonts.
+ * @param names - fonts to load.
+ * @returns their stylesheets; rejects when a chunk fails to load.
+ */
+export async function loadFrameFonts(names: readonly FrameFontName[]): Promise<FrameFontStyles> {
+  return Object.fromEntries(await Promise.all(names.map(async name => [name, await FRAME_FONTS[name].load()] as const)))
+}
+
+/**
+ * One stylesheet of loaded fonts, in catalog order.
+ * @param styles - loaded stylesheets.
+ * @param names - the fonts to include; every loaded font when absent.
+ * @returns the joined stylesheet, empty for none.
+ */
+export function fontStylesheet(styles: FrameFontStyles, names: readonly FrameFontName[] = NAMES): string {
+  return NAMES.filter(name => names.includes(name)).map(name => styles[name] ?? '').join('')
+}
+
+/** Opening tag of an SVG document's root element; attribute values may hold `>`. */
+const SVG_ROOT = /<svg(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/iu
+
+/**
+ * An SVG document with the stylesheets of the bundled fonts it names as its first child. An SVG shown as an image is a
+ * separate document that cannot use the page's `@font-face` rules, so it carries its own.
+ * @param svg - SVG text.
+ * @param styles - loaded stylesheets, which hold the fonts the SVG names.
+ * @returns the SVG with those fonts in a `<style>` element, or the text unchanged when it names no loaded font or its
+ *   root element is empty.
+ */
+export function svgWithFonts(svg: string, styles: FrameFontStyles): string {
+  const css = fontStylesheet(styles, fontsOfText(svg))
+  const root = SVG_ROOT.exec(svg)
+  if (css === '' || root === null || root[0].endsWith('/>')) return svg
+  const end = root.index + root[0].length
+  // CDATA keeps `<` and `&` in the license text from ending the XML; generated stylesheets hold no `]]>`.
+  return `${svg.slice(0, end)}<style><![CDATA[${css}]]></style>${svg.slice(end)}`
 }

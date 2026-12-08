@@ -170,14 +170,17 @@ it('allows fonts and every other resource only from data:, blob:, or the documen
 })
 
 it('puts the font stylesheet ahead of the page\'s own styles in framed, standalone, SVG, and preview documents, and nothing without fonts', () => {
-  const fonts = '/*! Bundled license notices */\n@font-face{font-family:"Archivo";src:url(data:font/woff2;base64,AA) format("woff2")}</style>'
+  const archivo = '/*! Bundled license notices */\n@font-face{font-family:"Archivo";src:url(data:font/woff2;base64,AA) format("woff2")}</style>'
+  const inter = '@font-face{font-family:"Inter";src:url(data:font/woff2;base64,AB) format("woff2")}'
+  // Stylesheets join in catalog order whatever order the record lists them in.
+  const fonts = { archivo, inter }
   const files = new Map([
     ['index.html', '<head><style>h1{font-family:"Archivo",sans-serif}</style></head><body><h1>Hi</h1></body>'],
     ['logo.svg', '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Archivo">A</text></svg>'],
   ])
   const framed = parse(buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, fonts }).html)
   expect([...framed.head.children].map(element => element.localName)).toEqual(['meta', 'meta', 'meta', 'script', 'style', 'style'])
-  expect(framed.querySelectorAll('style')[0]?.textContent).toBe(fonts.replace('</style>', '<\\/style>'))
+  expect(framed.querySelectorAll('style')[0]?.textContent).toBe(`${inter}${archivo.replace('</style>', '<\\/style>')}`)
   expect(framed.querySelectorAll('style')[1]?.textContent).toBe('h1{font-family:"Archivo",sans-serif}')
   const standalone = parse(buildStandaloneDocument({ kind: 'html', entry: 'index.html', files, fonts }).html)
   expect(standalone.querySelectorAll('style')[0]?.textContent).toContain('@font-face{font-family:"Archivo"')
@@ -185,11 +188,25 @@ it('puts the font stylesheet ahead of the page\'s own styles in framed, standalo
   expect(svg.head.querySelector('style')?.textContent).toContain('@font-face')
   const preview = parse(buildPreviewDocument({ entry: 'index.html', files, theme: 'light', fonts }))
   expect(preview.querySelectorAll('style')[0]?.textContent).toContain('@font-face')
-  for (const empty of [undefined, '']) {
+  for (const empty of [undefined, {}]) {
     const html = buildFrameDocument({ ...base, kind: 'html', entry: 'index.html', files, fonts: empty }).html
     expect(html).not.toContain('@font-face')
     expect(parse(html).querySelectorAll('style')).toHaveLength(1)
   }
+})
+
+it('gives an SVG image the stylesheets of the fonts it names, because an image cannot use the page\'s fonts', () => {
+  const fonts = { 'archivo': '/*! <Archivo> & notice */@font-face{font-family:"Archivo"}', 'jetbrains-mono': '@font-face{font-family:"JetBrains Mono"}' }
+  const files = new Map([
+    ['index.html', '<code style="font-family: JetBrains Mono">x</code><img src="title.svg"><img src="plain.svg">'],
+    ['title.svg', '<svg xmlns="http://www.w3.org/2000/svg" data-x="a>b"><text font-family="Archivo">A</text></svg>'],
+    ['plain.svg', '<svg xmlns="http://www.w3.org/2000/svg"><text>A</text></svg>'],
+  ])
+  const images = [...parse(buildStandaloneDocument({ kind: 'html', entry: 'index.html', files, fonts }).html).querySelectorAll('img')]
+  const svg = images.map(image => decodeURIComponent(image.getAttribute('src')!.replace('data:image/svg+xml;charset=utf-8,', '')))
+  expect(svg[0]).toBe(`<svg xmlns="http://www.w3.org/2000/svg" data-x="a>b"><style><![CDATA[${fonts.archivo}]]></style><text font-family="Archivo">A</text></svg>`)
+  expect(new DOMParser().parseFromString(svg[0]!, 'image/svg+xml').querySelector('parsererror')).toBeNull()
+  expect(svg[1]).toBe(files.get('plain.svg'))
 })
 
 it('builds a preview without scripts, links, refreshes, or a base URL, behind the network-off policy', () => {

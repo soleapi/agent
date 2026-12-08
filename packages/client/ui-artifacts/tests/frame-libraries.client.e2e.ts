@@ -127,19 +127,27 @@ describe('bundled libraries in a sandboxed frame', () => {
   })
 })
 
-/** A page that sets the same text in a bundled family and in fallbacks, each in its own inline-block span. */
+/** An SVG image whose text names Archivo, which it can draw in only with fonts of its own. */
+const titleSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80"><text x="0" y="60" font-size="56" font-weight="900" font-family="Archivo, serif">Wide</text></svg>'
+
+/**
+ * A page that sets the same text in a bundled family and in fallbacks, each in its own inline-block span, and shows the
+ * same SVG image as a file of the artifact and as an absolute `data:` URL the document builder leaves alone.
+ */
 const fontBoard: StandaloneDocumentInput = {
   kind: 'html',
   entry: 'index.html',
   files: new Map([
-    ['index.html', '<link rel="stylesheet" href="type.css"><p><span id="wide">Wide Archivo</span></p><p><span id="normal">Wide Archivo</span></p><p><span id="fallback">Wide Archivo</span></p><p><code id="narrow">iiiiiiii</code></p><p><code id="broad">MMMMMMMM</code></p><p><code id="serif">iiiiiiii</code></p><script type="module" src="main.js"></script>'],
+    ['index.html', `<link rel="stylesheet" href="type.css"><p><span id="wide">Wide Archivo</span></p><p><span id="normal">Wide Archivo</span></p><p><span id="fallback">Wide Archivo</span></p><p><span id="light">Wide Archivo</span></p><p><code id="narrow">iiiiiiii</code></p><p><code id="broad">MMMMMMMM</code></p><p><code id="serif">iiiiiiii</code></p><img id="titled" src="title.svg"><img id="untitled" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(titleSvg)}"><script type="module" src="main.js"></script>`],
     ['type.css', [
       'span { display: inline-block; font-size: 64px; font-weight: 900 }',
       '#wide { font-family: "Archivo", system-ui, "PingFang SC", sans-serif; font-stretch: 125% }',
       '#normal { font-family: archivo, sans-serif; font-stretch: 100% }',
       '#fallback { font-family: sans-serif; font-stretch: 125% }',
+      '#light { font-family: "Archivo", sans-serif; font-stretch: 125%; font-weight: 400 }',
       'code { display: inline-block; font-size: 32px; font-family: serif }',
     ].join('\n')],
+    ['title.svg', titleSvg],
     ['main.js', 'for (const id of [\'narrow\', \'broad\']) document.getElementById(id).style.fontFamily = "\'JetBrains Mono\', serif"\n'],
   ]),
 }
@@ -156,10 +164,17 @@ async function measureFonts(target: Frame | Page): Promise<Record<string, number
       loaded: [...document.fonts].filter(face => face.status === 'loaded').map(face => `${face.family} ${face.unicodeRange.split(',')[0] ?? ''}`).sort(),
       archivo: document.fonts.check('900 expanded 64px Archivo'),
       mono: document.fonts.check('32px "JetBrains Mono"'),
-      wide: width('wide'), normal: width('normal'), fallback: width('fallback'),
+      wide: width('wide'), normal: width('normal'), fallback: width('fallback'), light: width('light'),
       narrow: width('narrow'), broad: width('broad'), serif: width('serif'),
     }
   })
+}
+
+/** Whether the SVG image that is an artifact file draws its text differently from the same image without fonts. */
+async function svgImageUsesFont(target: Frame | Page): Promise<boolean> {
+  await expect.poll(async () => await target.evaluate(() => ['titled', 'untitled'].map(id => (document.getElementById(id) as HTMLImageElement).naturalWidth))).toEqual([320, 320])
+  const [titled, untitled] = await Promise.all(['#titled', '#untitled'].map(async selector => await target.locator(selector).screenshot()))
+  return !titled!.equals(untitled!)
 }
 
 function expectBundledFaces(measured: Record<string, number | boolean | string[]>): void {
@@ -169,6 +184,8 @@ function expectBundledFaces(measured: Record<string, number | boolean | string[]
   // The width axis widens the same text, and the face differs from the fallback at the same requested width.
   expect(measured.wide as number).toBeGreaterThan((measured.normal as number) * 1.1)
   expect(Math.abs((measured.wide as number) - (measured.fallback as number))).toBeGreaterThan(4)
+  // The weight axis widens it too.
+  expect(measured.wide as number).toBeGreaterThan((measured.light as number) * 1.05)
   // A monospaced face gives narrow and broad letters one advance, which the serif fallback does not.
   expect(measured.narrow).toBeCloseTo(measured.broad as number, 0)
   expect(Math.abs((measured.narrow as number) - (measured.serif as number))).toBeGreaterThan(4)
@@ -181,6 +198,7 @@ describe('bundled fonts', () => {
     expect(html).toContain('@fontsource-variable/archivo@5.3.1')
     expect(html).not.toContain('"Inter"')
     expectBundledFaces(await measureFonts(frame))
+    await expect.poll(async () => await svgImageUsesFont(frame)).toBe(true)
     expect(messages.filter(text => /Content Security Policy|Failed to decode downloaded font|OTS parsing error/u.test(text))).toEqual([])
   })
 
@@ -215,5 +233,6 @@ describe('standalone download', () => {
     const page = await context.newPage()
     await page.goto(pathToFileURL(file).href)
     expectBundledFaces(await measureFonts(page))
+    await expect.poll(async () => await svgImageUsesFont(page)).toBe(true)
   })
 })

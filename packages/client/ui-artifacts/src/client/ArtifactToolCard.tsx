@@ -5,7 +5,7 @@ import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/c
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import { buildPreviewDocument } from './frame/document.ts'
-import { FRAME_FONTS, fontsOfFiles } from './frame/fonts.ts'
+import { fontsOfFiles, loadFrameFonts, type FrameFontName, type FrameFontStyles } from './frame/fonts.ts'
 import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactToolCard.module.css'
@@ -98,29 +98,32 @@ function useThrottled<T>(value: T, interval: number, same: (a: T, b: T) => boole
   return shown
 }
 
+/** Stylesheets of a preview that names no bundled font. */
+const NO_FONTS: FrameFontStyles = {}
+
 /**
- * Stylesheet of the bundled fonts the files being written name, for the live preview. It stays empty until the fonts'
- * chunks load, and keeps the last loaded stylesheet while a newly named font loads; a chunk that fails to load leaves
- * the preview in the page's fallback faces.
+ * Stylesheets of the bundled fonts the files being written name, for the live preview. They stay empty until the
+ * fonts' chunks load, and the last loaded ones stay while a newly named font loads; a chunk that fails to load leaves
+ * the preview in the page's fallback faces. The fonts load again only when the set of named fonts changes.
  * @param files - the files written so far.
  * @param active - whether the preview shows.
- * @returns the stylesheet, empty when the files name no bundled font or the preview is off.
+ * @returns the stylesheets, empty when the files name no bundled font or the preview is off.
  */
-function usePreviewFonts(files: ReadonlyMap<string, string>, active: boolean): string {
-  const wanted = useMemo(() => active ? fontsOfFiles(files) : [], [files, active])
-  const [styles, setStyles] = useState('')
+function usePreviewFonts(files: ReadonlyMap<string, string>, active: boolean): FrameFontStyles {
+  const named = useMemo(() => active ? fontsOfFiles(files).join(' ') : '', [files, active])
+  const [styles, setStyles] = useState(NO_FONTS)
   useEffect(() => {
-    if (wanted.length === 0) return
+    if (named === '') return
     let current = true
-    Promise.all(wanted.map(async name => await FRAME_FONTS[name].load())).then(
-      (loaded) => { if (current) setStyles(loaded.join('')) },
+    loadFrameFonts(named.split(' ') as FrameFontName[]).then(
+      (loaded) => { if (current) setStyles(loaded) },
       (_error: unknown) => {
         // The preview is a draft view; the board reports a font that does not load once the version is published.
       },
     )
     return () => { current = false }
-  }, [wanted])
-  return wanted.length === 0 ? '' : styles
+  }, [named])
+  return named === '' ? NO_FONTS : styles
 }
 
 /** File size as the running card shows it. */

@@ -8,7 +8,7 @@
  * prepared synchronously.
  */
 import { resolvePath, type StandaloneDocumentInput } from './document.ts'
-import { FRAME_FONTS, fontsOfFiles, type FrameFontName } from './fonts.ts'
+import { FRAME_FONTS, fontsOfFiles, type FrameFontName, type FrameFontStyles } from './fonts.ts'
 import type { JsxResult } from './jsx.ts'
 import { FRAME_LIBRARIES, libraryOfImport, libraryOfScript, type FrameLibraryBundle, type FrameLibraryName } from './libraries.ts'
 
@@ -25,8 +25,8 @@ export interface FrameSources {
   readonly files: ReadonlyMap<string, string>
   /** Code of the libraries the board uses. */
   readonly libraries: FrameLibraryBundle
-  /** `@font-face` stylesheet of the bundled fonts the board's files name, each with its license notice; empty for none. */
-  readonly fonts: string
+  /** `@font-face` stylesheets of the bundled fonts the board's files name, each with its license notice. */
+  readonly fonts: FrameFontStyles
   readonly problems: readonly SourceProblem[]
 }
 
@@ -183,7 +183,10 @@ function scan(input: StandaloneDocumentInput, loaded: Loaded): Pass {
         modules: Object.fromEntries(bundles.flatMap(bundle => Object.entries(bundle.modules))),
         scripts: Object.fromEntries(bundles.flatMap(bundle => Object.entries(bundle.scripts))),
       },
-      fonts: fonts.map(name => loaded.fonts.get(name) ?? '').join(''),
+      fonts: Object.fromEntries(fonts.flatMap((name) => {
+        const styles = loaded.fonts.get(name)
+        return styles === undefined ? [] : [[name, styles] as const]
+      })),
     },
     needsLexer,
     needsCompiler,
