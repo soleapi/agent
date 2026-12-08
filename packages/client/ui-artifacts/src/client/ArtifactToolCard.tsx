@@ -5,7 +5,7 @@ import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/c
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import { readCall, type CallText } from './build/draft.ts'
-import type { LiveBuilds } from './build/live.ts'
+import type { LiveBuilds, LiveCall } from './build/live.ts'
 import { TeamProgress } from './BuildOverlay.tsx'
 import { buildPreviewDocument } from './frame/document.ts'
 import { fontsOfFiles, loadFrameFonts, type FrameFontName, type FrameFontStyles } from './frame/fonts.ts'
@@ -99,27 +99,29 @@ export function cardMeta(meta: unknown): CardMeta | undefined {
  * browser paints.
  * @param cards - the Session's published calls.
  * @param call - the call, or undefined while it runs or when it failed.
- * @returns the turn's calls for the call's artifact, oldest first, undefined for a call without a turn; and what a
- *   running later call of the group is doing, undefined while none runs.
+ * @returns the turn's calls for the call's artifact, oldest first, undefined for a call without a turn; what a
+ *   running later call of the group is doing, and that call's id, both undefined while none runs.
  */
 function useTurnGroup(
   cards: TurnCards, call: TurnCall | undefined,
-): { readonly group: TurnGroup | undefined; readonly activity: string | undefined } {
+): { readonly group: TurnGroup | undefined; readonly activity: string | undefined; readonly runner: string | undefined } {
   const turn = call?.meta.turn
   const [group, setGroup] = useState(() => call === undefined || turn === undefined ? undefined : cards.group(turn, call.meta.id))
   const [activity, setActivity] = useState<string | undefined>(undefined)
+  const [runner, setRunner] = useState<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (call === undefined || turn === undefined) return undefined
     const follow = (): void => {
       setGroup(cards.group(turn, call.meta.id))
       setActivity(cards.activity(turn, call.meta.id))
+      setRunner(cards.runner(turn, call.meta.id))
     }
     const unsubscribe = cards.subscribe(turn, call.meta.id, follow)
     cards.add(turn, call)
     follow()
     return unsubscribe
   }, [cards, call, turn])
-  return { group, activity }
+  return { group, activity, runner }
 }
 
 /**
@@ -214,6 +216,20 @@ function noSubscription(): () => void {
 }
 
 /**
+ * Read one live call of this Client and follow its changes.
+ * @param builds - the live calls; absent where no build plays.
+ * @param callId - the call, or undefined for none.
+ * @returns the call, undefined before the registry has it; re-rendering whenever the registry or the call changes.
+ */
+function useLiveCallOf(builds: LiveBuilds | undefined, callId: string | undefined): LiveCall | undefined {
+  const live = useSyncExternalStore(
+    builds?.subscribe.bind(builds) ?? noSubscription, () => callId === undefined ? undefined : builds?.call(callId),
+  )
+  useSyncExternalStore(listener => live?.subscribe(listener) ?? (() => {}), () => live?.version() ?? 0)
+  return live
+}
+
+/**
  * Show a running call's progress, a failed call as its reason (for a version conflict, copy without the version
  * numbers the model reads), and a published artifact as a row that opens it beside
  * the conversation. The published row names the artifact's title and what the turn did to it, such as "Created",
@@ -231,7 +247,8 @@ function noSubscription(): () => void {
  * A card that watched its call run reports what the call wrote and how it ended to `builds` (see `build/live.ts`).
  * While the call's build animation plays, the card shows the team drawing each board (see {@link TeamProgress}) and
  * keeps the preview and the code tail behind the preview toggle, off until the user turns it on; the progress stays
- * after the result until the animation ends.
+ * after the result until the animation ends. The turn's row shows the team of a later call of its group, which has no
+ * card of its own, while that call's animation plays.
  *
  * The preview follows the application theme: its frame's `color-scheme` changes in place, and because the preview runs
  * no scripts, its document is rebuilt with the new `data-theme` on its root element. It shows the bundled fonts the
@@ -250,12 +267,14 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
     () => result === undefined || meta === undefined ? undefined : { callId: props.callId, seq: result.seq, created: !editing, meta },
     [result, meta, props.callId, editing],
   )
-  const { group, activity: groupActivity } = useTurnGroup(turnCards, call)
+  const { group, activity: groupActivity, runner } = useTurnGroup(turnCards, call)
   const watched = useRef(running)
   const published = meta?.id
   const { builds, callId, sessionId } = props
-  const live = useSyncExternalStore(builds?.subscribe.bind(builds) ?? noSubscription, () => builds?.call(callId))
-  useSyncExternalStore(listener => live?.subscribe(listener) ?? (() => {}), () => live?.version() ?? 0)
+  const live = useLiveCallOf(builds, callId)
+  // The turn's card shows the team of the turn's running or newest later call, whose own card shows nothing.
+  const leading = runner ?? group?.at(-1)?.callId
+  const later = useLiveCallOf(builds, leading === callId ? undefined : leading)
   useEffect(() => {
     if (published === undefined || !watched.current) return
     watched.current = false
@@ -364,6 +383,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   if (calls[0].callId !== call.callId) return null
   const latest = calls.reduce((_previous, next) => next).meta
   const change = turnChange(calls)
+  const team = later?.active() ?? session
   const detail = change.kind === 'created'
     ? change.boards === 1 ? t('cardCreated') : t('cardCreatedBoards', { count: change.boards })
     : change.kind === 'added'
@@ -371,7 +391,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
       : change.note === undefined ? t('cardUpdated') : t('cardUpdatedNote', { note: change.note })
   return (
     <div className={css.card}>
-      {session !== undefined && <div className={css.live}><TeamProgress session={session} classes={TEAM} t={t} /></div>}
+      {team !== undefined && <div className={css.live}><TeamProgress session={team} classes={TEAM} t={t} /></div>}
       <button type="button" className={css.row} onClick={() => { open(latest.id) }}>
         <span className={css.glyph} aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">

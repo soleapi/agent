@@ -448,6 +448,32 @@ describe('with live builds', () => {
     expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
   })
 
+  it('shows a later edit\'s team on the turn\'s card while the edit runs and until its animation ends', () => {
+    const { builds, advance: tick } = registry()
+    const cards = new TurnCards()
+    const card = (stage: Stage, callId: string) => (
+      <ArtifactToolCard key={callId} {...cardProps({ ...stage, callId }, vi.fn(), cards)} builds={builds} callId={callId} sessionId={'s' as ArtifactToolCardProps['sessionId']} />
+    )
+    const first = card({ phase: 'result', block: { isError: false, content: [], seq: 10, meta: { ...META, turn: 2 } } }, 'c1')
+    const args = new PartialArguments()
+    args.append('{"id":"art_k1_0123abcd","base_version":1,"edits":[{"path":"index.html","new_text":"<b>')
+    const view = render(<>{first}{card({ phase: 'preparing', toolName: 'artifact_edit', block: { args, turn: 2 } }, 'c2')}</>)
+    expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
+    act(() => {
+      builds.session(builds.call('c2')!, 'stream').board({ id: 'main', name: 'Todo', width: 1280, height: 800 }, { frame: true })
+      tick(100)
+    })
+    // The edit's own card shows nothing; the turn's card shows its team beside what it edits.
+    expect(screen.getAllByRole('group', { name: en.buildTeam })).toHaveLength(1)
+    expect(rows()).toEqual([`TodoEditing index.html${en.open}`])
+    const result = { isError: false, content: [], seq: 12, meta: { ...META, version: 3, turn: 2, note: 'Second part' } }
+    view.rerender(<>{first}{card({ phase: 'result', toolName: 'artifact_edit', block: result }, 'c2')}</>)
+    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
+    expect(screen.getAllByRole('group', { name: en.buildTeam })).toHaveLength(1)
+    act(() => { tick(10_000) })
+    expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
+  })
+
   it('opens a live edit once published, reports a failure, and reports nothing for a call it never saw run', () => {
     const { builds, advance: tick } = registry()
     const open = vi.fn()

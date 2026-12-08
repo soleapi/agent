@@ -85,6 +85,18 @@ export class TurnCards {
   }
 
   /**
+   * Read which running call of a group the group's card shows.
+   * @param turn - the Session turn.
+   * @param artifact - the artifact id.
+   * @returns the id of the call that began reporting last, whose activity {@link activity} returns; undefined while no
+   *   call of the group runs.
+   */
+  runner(turn: number, artifact: string): string | undefined {
+    const calls = this.running.get(keyOf(turn, artifact))
+    return calls === undefined ? undefined : [...calls.keys()].at(-1)
+  }
+
+  /**
    * Read the calls of one turn that published one artifact.
    * @param turn - the Session turn.
    * @param artifact - the artifact id.
