@@ -143,11 +143,45 @@ it('ignores repeats without a hold and matches a key without a physical key by i
   expect(target.zoom).toBe(after)
 })
 
+it('steps once for a tap with ⌘ still down, which macOS reports without a release', () => {
+  const target = holdTarget()
+  const hold = new ZoomHold(target)
+  hold.press(1, equal({ metaKey: true }))
+  vi.advanceTimersByTime(5000)
+  expect(target.steps).toEqual([1])
+  expect(target.scales).toBe(0)
+  // A second tap steps again and still zooms no further.
+  hold.press(1, equal({ metaKey: true }))
+  vi.advanceTimersByTime(5000)
+  expect(target.steps).toEqual([1, 1])
+  expect(target.scales).toBe(0)
+  hold.release({ key: 'Meta', code: 'MetaLeft' })
+})
+
+it('zooms a key held with ⌘ once its repeats arrive, even after the delay, at the same rate', () => {
+  const target = holdTarget()
+  const hold = new ZoomHold(target)
+  hold.press(1, equal({ metaKey: true }))
+  // A slow first repeat, as with a long key repeat delay, starts the continuous zoom when it arrives.
+  vi.advanceTimersByTime(500)
+  expect(target.zoom).toBe(1.5)
+  for (let index = 0; index < 34; index += 1) {
+    hold.press(1, equal({ metaKey: true, repeat: true }))
+    vi.advanceTimersByTime(30)
+  }
+  expect(target.zoom / 1.5).toBeGreaterThan(2 * 0.95)
+  expect(target.zoom / 1.5).toBeLessThan(2 * 1.05)
+  hold.release({ key: 'Meta', code: 'MetaLeft' })
+})
+
 it('ends a key held with ⌘ when ⌘ is released or its repeats stop, as macOS sends no release then', () => {
   const target = holdTarget(0.1)
   const hold = new ZoomHold(target)
   hold.press(1, equal({ metaKey: true }))
-  vi.advanceTimersByTime(ZOOM_HOLD_DELAY_MS + 100)
+  vi.advanceTimersByTime(ZOOM_HOLD_DELAY_MS)
+  hold.press(1, equal({ metaKey: true, repeat: true }))
+  vi.advanceTimersByTime(100)
+  expect(target.scales).toBeGreaterThan(0)
   hold.release({ key: 'Meta', code: 'MetaLeft' })
   const released = target.zoom
   vi.advanceTimersByTime(500)

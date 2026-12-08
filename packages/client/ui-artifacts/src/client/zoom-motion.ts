@@ -11,7 +11,8 @@ export const ZOOM_HOLD_DELAY_MS = 300
 export const ZOOM_HOLD_RATE = 1
 /**
  * Longest wait between repeated key presses of a zoom key held with ⌘, in milliseconds, after which the key counts as
- * released. macOS sends no key release for a key released while ⌘ stays down, so the repeats stopping stand in for it.
+ * released. macOS sends no key release for a key released while ⌘ stays down, so the repeats stand in for it: such a
+ * key zooms continuously only once its repeats arrive, and stops when they stop.
  */
 export const ZOOM_HOLD_REPEAT_GAP_MS = 300
 /** Fastest wheel glide, in doublings per second. */
@@ -59,6 +60,8 @@ interface Held {
   last: number
   /** Time of the last repeated press, once one arrived. */
   repeated: number | undefined
+  /** Whether a key held with ⌘ is past the delay and waits for its first repeat to zoom continuously. */
+  waiting: boolean
 }
 
 /** Identity of a key across its press and release: the physical key, or the character when the event has none. */
@@ -70,7 +73,8 @@ function keyId(press: Pick<ZoomKeyPress, 'key' | 'code'>): string {
  * Zoom key holding: a press steps the zoom once; the key still down {@link ZOOM_HOLD_DELAY_MS} after its press zooms
  * continuously at {@link ZOOM_HOLD_RATE} doublings per second until it is released or {@link ZoomHold.stop} is called.
  * Repeated presses never step again. A press of the other zoom key ends the hold and starts its own. A key held with ⌘
- * also ends when ⌘ is released or when its repeated presses, once started, stop for {@link ZOOM_HOLD_REPEAT_GAP_MS}.
+ * zooms continuously only once its first repeated press arrives, as a tap of the key while ⌘ stays down reports no
+ * release; it ends when ⌘ is released or when its repeated presses stop for {@link ZOOM_HOLD_REPEAT_GAP_MS}.
  */
 export class ZoomHold {
   private held: Held | undefined
@@ -88,19 +92,21 @@ export class ZoomHold {
   press(direction: ZoomDirection, press: ZoomKeyPress): void {
     const held = this.held
     if (press.repeat) {
-      if (held !== undefined && held.id === keyId(press)) held.repeated = performance.now()
+      if (held === undefined || held.id !== keyId(press)) return
+      held.repeated = performance.now()
+      if (held.waiting) this.start(held)
       return
     }
     this.stop()
     const next: Held = {
-      direction, id: keyId(press), metaKey: press.metaKey, timer: undefined, frame: undefined, last: 0, repeated: undefined,
+      direction, id: keyId(press), metaKey: press.metaKey, timer: undefined, frame: undefined, last: 0, repeated: undefined, waiting: false,
     }
     this.held = next
     this.target.step(direction)
     next.timer = setTimeout(() => {
       next.timer = undefined
-      next.last = performance.now()
-      next.frame = requestAnimationFrame(() => { this.advance(next) })
+      if (next.metaKey && next.repeated === undefined) next.waiting = true
+      else this.start(next)
     }, ZOOM_HOLD_DELAY_MS)
   }
 
@@ -121,6 +127,13 @@ export class ZoomHold {
     this.held = undefined
     clearTimeout(held.timer)
     if (held.frame !== undefined) cancelAnimationFrame(held.frame)
+  }
+
+  /** Start the continuous zoom on the next frame. */
+  private start(held: Held): void {
+    held.waiting = false
+    held.last = performance.now()
+    held.frame = requestAnimationFrame(() => { this.advance(held) })
   }
 
   /** Zoom by the time since the previous frame; {@link ZoomHold.stop} cancels the next frame. */
