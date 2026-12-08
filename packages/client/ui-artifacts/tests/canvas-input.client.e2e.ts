@@ -312,7 +312,8 @@ it('pans with Space + drag over a board, and with middle-button drags over the b
 
 /**
  * Hold a key as a keyboard does: one press, then the operating system's repeats about every 33ms until `ms` passed,
- * then the release.
+ * then the release, and wait 100ms for the release to reach the canvas: a board page's release arrives over its
+ * message port after a frame or two.
  */
 async function hold(page: Page, key: string, ms: number): Promise<void> {
   const until = Date.now() + ms
@@ -323,6 +324,7 @@ async function hold(page: Page, key: string, ms: number): Promise<void> {
     await page.keyboard.down(key)
   }
   await page.keyboard.up(key)
+  await page.waitForTimeout(100)
 }
 
 it('zooms about x2 per second while = is held on the canvas and inside a board\'s page, and stops at its release', async () => {
