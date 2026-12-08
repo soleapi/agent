@@ -11,7 +11,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ArtifactsUiConfig } from '../types.ts'
 import { ARTIFACT_PATTERN, artifactAddress, parseArtifactAddress } from './address.ts'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
 import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
@@ -47,8 +49,9 @@ async function unwrap<T>(call: Promise<Outcome<T>>): Promise<T> {
  * Register the panel tab, the tool cards, the library page and its sidebar entry, and their dictionaries, and follow
  * the Host library.
  * @param ctx - Client Context with the declared `inject` services available.
+ * @param config - Host-synced library limits, read while the library page renders.
  */
-export function registerArtifactsUi(ctx: Context): void {
+export function registerArtifactsUi(ctx: Context, config: SyncedConfig<ArtifactsUiConfig>): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'artifacts: dictionaries')
   const t = ctx.locale.bind(NS)
   const library = observeLibrary(ctx)
@@ -116,7 +119,7 @@ export function registerArtifactsUi(ctx: Context): void {
   }
 
   const page: LibraryInjected = {
-    hooks, data,
+    hooks: { ...hooks, thumbnailLoads: config.thumbnailLoads }, data,
     pin: async (id, pinned) => {
       try { return (await remote.pin(id, pinned)).ok }
       catch (_error) {

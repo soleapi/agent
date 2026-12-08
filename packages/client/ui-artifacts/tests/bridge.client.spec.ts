@@ -1,6 +1,6 @@
 /** The parent side of the frame channel validates frame messages, saves page storage, and echoes it to sibling frames. */
 import { afterEach, expect, it, vi } from 'vitest'
-import { FrameHub, safeLink, type FrameDiagnostic } from '../src/client/frame/bridge.ts'
+import { FrameHub, READ_ONLY_ASK_ERROR, safeLink, type FrameAccess, type FrameDiagnostic } from '../src/client/frame/bridge.ts'
 
 const open: MessagePort[] = []
 afterEach(() => { for (const port of open.splice(0)) port.close() })
@@ -32,7 +32,8 @@ function handlers() {
     if (prompt === 'odd') throw 'odd' as string | Error
     return `answer to ${prompt}`
   })
-  return { diagnostics, links, onAsk, handlers: { onDiagnostic, onOpenLink, onAsk } }
+  const access: FrameAccess = { mode: 'interactive', handlers: { onDiagnostic, onOpenLink, onAsk } }
+  return { diagnostics, links, onAsk, access }
 }
 
 it('hands the nonce and a port to the frame, saves storage writes, and echoes them to the other frames of the artifact', async () => {
@@ -40,9 +41,9 @@ it('hands the nonce and a port to the frame, saves storage writes, and echoes th
   const hub = new FrameHub({ writeStorage })
   const a = frame(); const b = frame(); const other = frame()
   const ha = handlers()
-  const linkA = hub.connect('art_1', a.target, 'n1', ha.handlers)
-  hub.connect('art_1', b.target, 'n2', handlers().handlers)
-  hub.connect('art_2', other.target, 'n3', handlers().handlers)
+  const linkA = hub.connect('art_1', a.target, 'n1', ha.access)
+  hub.connect('art_1', b.target, 'n2', handlers().access)
+  hub.connect('art_2', other.target, 'n3', handlers().access)
   expect(a.postMessage).toHaveBeenCalledWith({ type: 'dsh-artifact-port', nonce: 'n1' }, '*', [expect.any(MessagePort)])
   a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }, { key: 'gone', value: null }] })
   await settle()
@@ -56,12 +57,51 @@ it('hands the nonce and a port to the frame, saves storage writes, and echoes th
   expect(writeStorage).toHaveBeenCalledTimes(1)
 })
 
+it('keeps a read-only frame from saving storage, asking the model, opening links, and reporting problems', async () => {
+  const writeStorage = vi.fn(async () => {})
+  const hub = new FrameHub({ writeStorage })
+  const release = hub.retain('art_1')
+  hub.seed('art_1', { k: 'host' })
+  const a = frame(); const preview = frame()
+  const ha = handlers()
+  hub.connect('art_1', a.target, 'n', ha.access)
+  const link = hub.connect('art_1', preview.target, 'p', { mode: 'read-only' })
+  expect(preview.postMessage).toHaveBeenCalledWith({ type: 'dsh-artifact-port', nonce: 'p' }, '*', [expect.any(MessagePort)])
+  preview.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'preview' }] })
+  preview.send({ type: 'storage', seq: 2, writes: 'malformed' })
+  preview.send({ type: 'diagnostic', level: 'error', message: 'boom' })
+  preview.send({ type: 'open-link', url: 'https://example.com/' })
+  preview.send({ type: 'ask', id: 1, prompt: 'hi' })
+  preview.send({ type: 'ask', prompt: 'no id' })
+  await settle()
+  expect(writeStorage).not.toHaveBeenCalled()
+  expect(hub.storage('art_1')).toEqual({ k: 'host' })
+  expect(a.received).toEqual([])
+  expect(ha.diagnostics).toEqual([])
+  expect(ha.links).toEqual([])
+  expect(ha.onAsk).not.toHaveBeenCalled()
+  expect(preview.received).toEqual([
+    { type: 'storage-saved', seq: 1 },
+    { type: 'ask-result', id: 1, ok: false, error: READ_ONLY_ASK_ERROR },
+  ])
+  a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'saved' }] })
+  await settle()
+  expect(writeStorage).toHaveBeenCalledWith('art_1', [{ key: 'k', value: 'saved' }])
+  expect(preview.received.at(-1)).toEqual({ type: 'storage-changed', key: 'k', value: 'saved' })
+  const inspected = link.inspect(1, 2)
+  await vi.waitFor(() => { expect(preview.received.at(-1)).toEqual({ type: 'inspect', id: 1, x: 1, y: 2 }) })
+  preview.send({ type: 'inspected', id: 1, scrollX: 0, scrollY: 0 })
+  expect(await inspected).toEqual({ scrollX: 0, scrollY: 0 })
+  link.disconnect()
+  release()
+})
+
 it('reports malformed writes and refused saves, and does not echo a refused save', async () => {
   const hub = new FrameHub({ writeStorage: async () => { throw new Error('quota') } })
   const a = frame(); const b = frame()
   const ha = handlers()
-  hub.connect('art_1', a.target, 'n', ha.handlers)
-  hub.connect('art_1', b.target, 'm', handlers().handlers)
+  hub.connect('art_1', a.target, 'n', ha.access)
+  hub.connect('art_1', b.target, 'm', handlers().access)
   for (const writes of [undefined, [], [{ key: 1, value: 'x' }], [{ key: 'k', value: 2 }], [null], [{ key: 'k' }], Array.from({ length: 1001 }, () => ({ key: 'k', value: 'v' }))]) {
     a.send({ type: 'storage', seq: 1, ...writes === undefined ? {} : { writes } })
   }
@@ -78,7 +118,7 @@ it('keeps well-formed diagnostics and safe links and drops everything else', asy
   const hub = new FrameHub({ writeStorage: async () => {} })
   const a = frame()
   const ha = handlers()
-  hub.connect('art_1', a.target, 'n', ha.handlers)
+  hub.connect('art_1', a.target, 'n', ha.access)
   for (const data of [
     null, 'text', { kind: 'x' }, { type: 'ready' }, { type: 'unknown' },
     { type: 'diagnostic', level: 'warning', message: 'w', source: 's', line: 3 },
@@ -103,7 +143,7 @@ it('reports a non-Error refusal and skips echoes when every frame left during th
   const hub = new FrameHub({ writeStorage: () => new Promise<void>((resolve) => { release = resolve }) })
   const a = frame()
   const ha = handlers()
-  const link = hub.connect('art_1', a.target, 'n', ha.handlers)
+  const link = hub.connect('art_1', a.target, 'n', ha.access)
   a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
   await settle()
   link.disconnect()
@@ -112,7 +152,7 @@ it('reports a non-Error refusal and skips echoes when every frame left during th
   const refusing = new FrameHub({ writeStorage: async () => { throw 'quota' as string | Error } })
   const b = frame()
   const hb = handlers()
-  refusing.connect('art_1', b.target, 'n', hb.handlers)
+  refusing.connect('art_1', b.target, 'n', hb.access)
   b.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'v' }] })
   await settle()
   expect(hb.diagnostics).toEqual([{ level: 'error', message: 'Page data was not saved: quota' }])
@@ -130,7 +170,7 @@ it('asks the frame about a point and settles unanswered, malformed, and closed i
   try {
     const hub = new FrameHub({ writeStorage: async () => {} })
     const a = frame()
-    const link = hub.connect('art_1', a.target, 'n', handlers().handlers)
+    const link = hub.connect('art_1', a.target, 'n', handlers().access)
     const answered = link.inspect(5, 6)
     await vi.waitFor(() => { expect(a.received).toEqual([{ type: 'inspect', id: 1, x: 5, y: 6 }]) })
     a.send({ type: 'inspected', id: 99, scrollX: 0, scrollY: 0 })
@@ -164,7 +204,7 @@ it('passes page requests to the owner and answers with the result or the refusal
   const hub = new FrameHub({ writeStorage: async () => {} })
   const a = frame()
   const ha = handlers()
-  const link = hub.connect('art_1', a.target, 'n', ha.handlers)
+  const link = hub.connect('art_1', a.target, 'n', ha.access)
   a.send({ type: 'ask', prompt: 'no id' })
   a.send({ type: 'ask', id: 1, prompt: 'hi' })
   a.send({ type: 'ask', id: 2, prompt: 'refuse' })
@@ -200,8 +240,8 @@ it('saves one batch at a time per artifact, merges a frame\'s writes meanwhile, 
   const release = hub.retain('art_1')
   hub.seed('art_1', { k: '0' })
   const a = frame(); const b = frame()
-  hub.connect('art_1', a.target, 'n', handlers().handlers)
-  hub.connect('art_1', b.target, 'm', handlers().handlers)
+  hub.connect('art_1', a.target, 'n', handlers().access)
+  hub.connect('art_1', b.target, 'm', handlers().access)
   a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: '1' }] })
   await settle()
   b.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: '2' }] })
@@ -235,7 +275,7 @@ it('keeps storage while a save runs after every view released it, and forgets se
   const release = hub.retain('art_1')
   const second = hub.retain('art_1')
   const a = frame()
-  hub.connect('art_1', a.target, 'n', handlers().handlers)
+  hub.connect('art_1', a.target, 'n', handlers().access)
   a.send({ type: 'storage', seq: 1, writes: [{ key: 'k', value: 'w' }] })
   await settle()
   release()

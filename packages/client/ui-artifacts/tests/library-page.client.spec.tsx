@@ -33,7 +33,8 @@ function show(snapshot: LibrarySnapshot, overrides: Partial<LibraryPageProps> = 
     hub: { retain: () => () => {} } as Pick<ArtifactData['hub'], 'retain'> as ArtifactData['hub'], openLink: vi.fn(),
   }
   const useLibrary = <T,>(select: (value: LibrarySnapshot) => T) => select(store.getSnapshot())
-  const props = { t: makeTranslate(en), useLibrary, data, pin, remove, openSession: undefined, ...overrides }
+  const useThumbnailLoads = <T,>(select: (value: number | undefined) => T) => select(undefined)
+  const props = { t: makeTranslate(en), useLibrary, useThumbnailLoads, data, pin, remove, openSession: undefined, ...overrides }
   render(<LibraryPage {...props as Partial<LibraryPageProps> as LibraryPageProps} />)
   return { pin, remove }
 }

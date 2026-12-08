@@ -1,5 +1,5 @@
 /** The Artifacts library page: every artifact on this computer, filterable by kind and workspace, and one open artifact. */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactRecord, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import { Button, Input, Modal, SegmentedControl, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -8,12 +8,21 @@ import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { ArtifactView } from './ArtifactView.tsx'
 import type { ArtifactData } from './data.ts'
 import type { LibrarySnapshot } from './library-source.ts'
+import { LibraryThumbnail } from './LibraryThumbnail.tsx'
 import type { NS } from './locales.ts'
+import { LoadSlots, PreviewCache } from './thumbnail.ts'
 import css from './LibraryPage.module.css'
+
+/** Thumbnail loading slots while the Host sends no `thumbnailLoads`; the Config default. */
+const ABSENT_THUMBNAIL_LOADS = 4
 
 /** Library mirror and the actions the page offers. */
 export interface LibraryInjected {
-  readonly hooks: { readonly library: HostObservable<LibrarySnapshot> }
+  readonly hooks: {
+    readonly library: HostObservable<LibrarySnapshot>
+    /** Most page thumbnails that load their live miniature at once; undefined while the Host sends none. */
+    readonly thumbnailLoads: HostObservable<number | undefined>
+  }
   readonly data: ArtifactData
   /** Pin or unpin one artifact; resolves whether the Host accepted it. */
   readonly pin: (id: string, pinned: boolean) => Promise<boolean>
@@ -40,14 +49,16 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
 }
 
 /**
- * Render the library: a filter bar, the artifact cards, and an empty or no-match state; selecting a card shows the
- * artifact in place with its actions.
+ * Render the library: a filter bar, the artifact cards with their thumbnails, and an empty or no-match state; selecting
+ * a card shows the artifact in place with its actions. Thumbnail previews and loading slots are shared by every card
+ * while the page is mounted.
  * @param props - library mirror, actions, and copy.
  * @returns the page.
  */
 export function LibraryPage(props: LibraryPageProps) {
-  const { useLibrary, data, pin, remove, openSession, startChat, t } = props
+  const { useLibrary, useThumbnailLoads, data, pin, remove, openSession, startChat, t } = props
   const { artifacts, connected } = useLibrary(snapshot => snapshot)
+  const thumbnailLoads = useThumbnailLoads(value => value) ?? ABSENT_THUMBNAIL_LOADS
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<KindFilter>('all')
   const [workspace, setWorkspace] = useState('')
@@ -62,6 +73,10 @@ export function LibraryPage(props: LibraryPageProps) {
   const shown = useMemo(() => index.search(query).filter(artifact => (kind === 'all' || artifact.kinds.includes(kind))
     && (workspace === '' || artifact.workspace === workspace)), [index, query, kind, workspace])
   const open = openId === null ? undefined : ordered.find(artifact => artifact.id === openId)
+  const previews = useMemo(() => new PreviewCache(data.snapshot), [data])
+  const [slots] = useState(() => new LoadSlots(thumbnailLoads))
+  useEffect(() => { slots.setLimit(thumbnailLoads) }, [slots, thumbnailLoads])
+  useEffect(() => { previews.retain(new Set(ordered.map(artifact => artifact.id))) }, [previews, ordered])
 
   const openedSession = open?.sessionId
   const confirmRemove = (target: ArtifactRecord): void => {
@@ -107,8 +122,8 @@ export function LibraryPage(props: LibraryPageProps) {
               <ul className={css.grid}>
                 {shown.map(artifact => (
                   <li key={artifact.id} className={css.card}>
+                    <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} hub={data.hub} t={t} />
                     <button type="button" className={css.cardMain} onClick={() => { setOpenId(artifact.id) }}>
-                      <span className={css.thumb} data-kind={artifact.kinds[0]} aria-hidden="true">{artifact.kinds.map(k => k.toUpperCase()).join(' · ')}</span>
                       <span className={css.title}>{artifact.pinned && <span className={css.pinned} aria-label={t('pin')}>● </span>}{artifact.title}</span>
                       <span className={css.detail}>
                         {t('versionShort', { version: artifact.head })}

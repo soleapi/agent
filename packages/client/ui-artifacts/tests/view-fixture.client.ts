@@ -5,7 +5,7 @@ import type {
 } from '@deepseek-ai/dsh-artifacts/types'
 import { vi } from 'vitest'
 import type { ArtifactData } from '../src/client/data.ts'
-import type { FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
+import type { FrameAccess, FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
 import { en } from '../src/client/locales.ts'
 
 export const t = makeTranslate(en)
@@ -44,8 +44,8 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
   const handlers: FrameHandlers[] = []
   const inspect = vi.fn(async (): Promise<FrameInspection | undefined> => ({ selector: 'body > h1', snippet: 'Todo', scrollX: 0, scrollY: 10 }))
   const disconnect = vi.fn()
-  const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, h: FrameHandlers) => {
-    handlers.push(h)
+  const connect = vi.fn((_artifact: string, _target: Window, _nonce: string, access: FrameAccess) => {
+    if (access.mode === 'interactive') handlers.push(access.handlers)
     return { disconnect, inspect }
   })
   const openLink = vi.fn()

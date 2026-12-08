@@ -16,6 +16,7 @@ Make an artifact when the user will look at or use the result: a page, tool, gam
 - One board is shown as a single page beside the conversation. Omit `boards` and include an `index.html`, an `.svg`, or an `.md` file.
 - Several boards are shown side by side on a canvas. Use them for variants the user compares: a phone and a desktop layout, light and dark themes, or alternative designs. Give each board an `id`, a `name`, its `kind`, its `entry` file, and a `width` and `height` that match the device (390x844 for a phone, 1280x800 for a desktop).
 - Boards can share files. Put shared CSS or JavaScript in its own file and load it from each board's HTML by relative path.
+- The library shows the first board as the artifact's thumbnail, so put the most representative board first. A page in the thumbnail runs without saved data, its `localStorage` writes are discarded, and `window.dsh.ask` rejects, so its first screen should show meaningful content without them.
 - The user can move boards and edit files. Their changes become new versions, so always start from the newest one.
 
 ## Writing pages
