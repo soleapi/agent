@@ -41,6 +41,12 @@ export interface CardMeta {
 /** Shortest time between two updates of the running card's progress, in milliseconds. */
 const LIVE_INTERVAL_MS = 250
 
+/**
+ * Error code of the Host's `ArtifactVersionConflictError`. Its reason is written for the model and names version
+ * numbers, so the card shows its own copy instead.
+ */
+const VERSION_CONFLICT = 'ARTIFACT_VERSION_CONFLICT'
+
 /** Shortest time between two renders of the live preview, in milliseconds. */
 const PREVIEW_INTERVAL_MS = 500
 
@@ -192,7 +198,8 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
 }
 
 /**
- * Show a running call's progress, a failed call as its reason, and a published artifact as a row that opens it beside
+ * Show a running call's progress, a failed call as its reason (for a version conflict, copy without the version
+ * numbers the model reads), and a published artifact as a row that opens it beside
  * the conversation. The published row names the artifact's title and what the turn did to it, such as "Created",
  * "Updated · <note>", or "Added board <name>", without a version number. The calls of one turn that published one
  * artifact share one row, at the turn's first such call, showing the artifact as the newest of them left it; the later
@@ -303,7 +310,9 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   }
   const { block } = props
   if (call === undefined) {
-    const reason = block.error?.reason ?? block.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+    const reason = block.error?.code === VERSION_CONFLICT
+      ? t('cardConflict')
+      : block.error?.reason ?? block.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
     return <div className={css.card}><p className={css.failed}>{t('cardFailed')}</p>{reason !== '' && <p className={css.reason}>{reason}</p>}</div>
   }
   const calls = group ?? [call] as const

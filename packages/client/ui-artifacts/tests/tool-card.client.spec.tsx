@@ -365,9 +365,15 @@ describe('once a call settles', () => {
   })
 
   it('shows why a call was not published', () => {
-    show({ phase: 'result', block: { isError: true, error: { name: 'ToolError', code: 'artifacts/conflict', reason: 'base_version 1 is not the newest version' }, content: [] } })
+    show({ phase: 'result', block: { isError: true, error: { name: 'ArtifactError', code: 'ARTIFACT_EDIT_NOT_FOUND', reason: 'old_text was not found in index.html' }, content: [] } })
     expect(screen.getByText(en.cardFailed)).toBeTruthy()
-    expect(screen.getByText('base_version 1 is not the newest version')).toBeTruthy()
+    expect(screen.getByText('old_text was not found in index.html')).toBeTruthy()
+    cleanup()
+    // A version conflict's reason names version numbers for the model; the card says what happened without them.
+    const reason = 'base_version 1 is not the newest version of art_k1_0123abcd; the newest is 3. Read version 3 and redo the change on it.'
+    show({ phase: 'result', toolName: 'artifact_edit', block: { isError: true, error: { name: 'ArtifactVersionConflictError', code: 'ARTIFACT_VERSION_CONFLICT', reason }, content: [{ type: 'text', text: reason }] } })
+    expect(screen.getByText(en.cardConflict)).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/\bversion\s*\d|\d/iu)
     cleanup()
     show({ phase: 'result', block: { isError: true, content: [{ type: 'text', text: 'bad edit' }, { type: 'reasoning', text: 'not shown' }] } })
     expect(screen.getByText('bad edit')).toBeTruthy()
