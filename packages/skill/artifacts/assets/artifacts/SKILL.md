@@ -11,6 +11,10 @@ description: Make a web page, interactive tool, dashboard, UI mock-up, SVG graph
 
 Make an artifact when the user will look at or use the result: a page, tool, game, dashboard, chart, mock-up, diagram, or a long document to keep. Answer in the reply instead for short explanations, code the user will paste into their own project, and anything under about 20 lines.
 
+## Design
+
+Before writing a new page, or restyling one, read `references/design.md` with the file-read tool and follow it; do this once per conversation. Edits that do not change the look skip it.
+
 ## Boards
 
 - One board is shown as a single page beside the conversation. Omit `boards` and include an `index.html`, an `.svg`, or an `.md` file.
