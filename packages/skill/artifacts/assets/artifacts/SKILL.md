@@ -23,7 +23,7 @@ Before writing a new page, or restyling one, read `references/design.md` with th
 - A page that sizes itself to the window, such as sections of `height: 100vh`, is not grown: it stays at the board's `height` and scrolls inside it. Let a long page take its natural height so it shows whole.
 - The user can also show one board filling the panel, at the panel's width, so pages must also read well narrow.
 - Boards can share files. Put shared CSS or JavaScript in its own file and load it from each board's HTML by relative path.
-- The library shows the first board as the artifact's thumbnail, so put the most representative board first. A page in the thumbnail runs without saved data, its `localStorage` writes are discarded, and `window.dsh.ask` rejects, so its first screen should show meaningful content without them.
+- The library shows the top of the first board, scaled to the card's width, as the artifact's thumbnail, so put the most representative board first and its key content at its top. A page in the thumbnail runs without saved data, its `localStorage` writes are discarded, and `window.dsh.ask` rejects, so its first screen should show meaningful content without them.
 - The user can edit files; their edits become new versions, so always start from the newest one. The user can also move boards on the canvas without making a version: `artifact_read` shows where each board is and which ones the user placed. A moved board stays where the user put it until you give its `x` or `y` in `artifact_edit`, so give a position only when you mean to move it.
 
 ## Writing pages

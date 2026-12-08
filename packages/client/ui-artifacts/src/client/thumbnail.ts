@@ -5,8 +5,11 @@
  */
 import type { ArtifactBoard, ArtifactSnapshot } from '@deepseek-ai/dsh-artifacts/types'
 
-/** Smallest thumbnail area in CSS pixels: `.thumb` in `LibraryPage.module.css` is this tall and at least this wide. */
-export const THUMBNAIL_BOX = { width: 236, height: 120 } as const
+/**
+ * Thumbnail area in CSS pixels in the library's narrowest column, which a miniature assumes until it measures its own:
+ * `.thumb` in `LibraryPage.module.css` is 16:10 and, through the grid's 240px columns, at least this wide.
+ */
+export const THUMBNAIL_BOX = { width: 236, height: 147.5 } as const
 
 /** Text lines a Markdown excerpt keeps besides its heading. */
 const EXCERPT_LINES = 6
@@ -83,13 +86,35 @@ function inlineText(line: string): string {
     .trim()
 }
 
+/** Where a page miniature sits in its thumbnail: scaled about its top-left corner, then moved right by `left`. */
+export interface ThumbnailFill {
+  /** Scale factor of the board rendered at its own size. */
+  readonly scale: number
+  /** Horizontal offset of the scaled board in CSS pixels; 0 or negative, so the board covers the thumbnail across. */
+  readonly left: number
+}
+
 /**
- * Scale that fits a board whole into the thumbnail area, never enlarging it.
+ * Place a board, rendered at its own width and height, so it fills the thumbnail with no empty band: it fills the
+ * thumbnail's width and shows from its top edge, with the rest cropped below; a board too short to reach the
+ * thumbnail's bottom at that scale is enlarged to fill the height instead and cropped equally left and right.
  * @param board - board size in CSS pixels.
- * @returns the scale factor.
+ * @param box - thumbnail size in CSS pixels.
+ * @returns the scale and horizontal offset.
  */
-export function thumbnailScale(board: Pick<ArtifactBoard, 'width' | 'height'>): number {
-  return Math.min(1, THUMBNAIL_BOX.width / board.width, THUMBNAIL_BOX.height / board.height)
+export function thumbnailFill(board: Pick<ArtifactBoard, 'width' | 'height'>, box: { readonly width: number; readonly height: number }): ThumbnailFill {
+  const scale = Math.max(box.width / board.width, box.height / board.height)
+  return { scale, left: (box.width - board.width * scale) / 2 }
+}
+
+/**
+ * First letter of a title, upper-cased, for the tile a card shows before its thumbnail.
+ * @param title - artifact title.
+ * @returns the first character (a whole code point) after leading spaces, or undefined for a blank title.
+ */
+export function titleInitial(title: string): string | undefined {
+  const [first] = title.trim()
+  return first?.toLocaleUpperCase()
 }
 
 /**
@@ -149,7 +174,9 @@ interface SlotEntry {
 /**
  * Bounded slots for live page miniatures, one pool for those mounted and one for those loading. At most `limit`
  * holders hold a slot at any time, also right after the limit is lowered; a free slot goes to the waiting holder
- * nearest the view, the earliest request among equally near ones. A limit of 0 grants no slot, so every request waits.
+ * nearest the view, the earliest request among equally near ones, and a holder nearer the view than the farthest
+ * holder of a slot takes that slot as soon as it asks or the holders are measured again. Holders inside the view are
+ * all at distance 0, so none of them takes a slot from another. A limit of 0 grants no slot, so every request waits.
  */
 export class ThumbnailSlots {
   private readonly running = new Set<SlotEntry>()
@@ -184,7 +211,8 @@ export class ThumbnailSlots {
   }
 
   /**
-   * Ask for a slot.
+   * Ask for a slot. Without a free slot, a request nearer the view than the farthest holder of a slot takes that slot
+   * at once, so a card in view never waits behind one outside it.
    * @param holder - called when the slot is granted and when it is taken back, and measured for order.
    * @returns the release, which frees a held slot or withdraws a waiting request; later calls do nothing.
    */
@@ -192,6 +220,7 @@ export class ThumbnailSlots {
     const entry: SlotEntry = { holder }
     this.waiting.push(entry)
     this.pump()
+    this.rebalance()
     return () => {
       if (this.running.delete(entry)) { this.pump(); return }
       const index = this.waiting.indexOf(entry)

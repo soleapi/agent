@@ -7,6 +7,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NS } from './locales.ts'
+import { useMenuTooltip } from './menu-tooltip.ts'
 import css from './ArtifactView.module.css'
 
 /** Hover delay of the header tooltips, in milliseconds. */
@@ -81,19 +82,22 @@ export interface VersionMenuProps extends PropsLocale<typeof NS> {
 /**
  * Show the shown version's number, marked when it is the newest, as a button whose menu lists every version newest
  * first with its note, its author, and how long ago it was made. Choosing a version shows it, and choosing the newest
- * follows the newest again; while an older version is shown, the menu ends with restoring it as the newest.
+ * follows the newest again; while an older version is shown, the menu ends with restoring it as the newest. The
+ * button's tooltip stays hidden while the menu is open and after it closes, until the pointer or focus leaves the button.
  * @param props - versions, the shown and newest version, actions, and copy.
  * @returns the menu with its button.
  */
 export function VersionMenu({ history, version, head, disabled, onPick, onRestore, t }: VersionMenuProps) {
   const [open, setOpen] = useState(false)
+  const tooltip = useMenuTooltip(open)
   const latest = version === head
   const close = (): void => { setOpen(false) }
   const now = Date.now()
   return (
     <Menu open={open} onClose={close} portal autoFocus maxVisibleRows={8} listClassName={css.versionList} anchor={(
-      <Tooltip label={t('versionsTooltip')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal>
+      <Tooltip label={t('versionsTooltip')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={css.versionButton} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
+          onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur}
           aria-label={latest ? t('versionLatest', { version }) : t('versionOption', { version })}
           onClick={() => { setOpen(value => !value) }}>
           <span>{t('versionShort', { version })}</span>
@@ -161,17 +165,20 @@ export interface MoreMenuProps extends PropsLocale<typeof NS> {
 
 /**
  * Collect the view's less frequent actions, reloading the pages, downloading the version, and popping the view out,
- * behind one icon button.
+ * behind one icon button, whose tooltip stays hidden while the menu is open and after it closes until the pointer or
+ * focus leaves the button.
  * @param props - the actions and copy.
  * @returns the menu with its button.
  */
 export function MoreMenu({ onReload, onDownload, onPopOut, t }: MoreMenuProps) {
   const [open, setOpen] = useState(false)
+  const tooltip = useMenuTooltip(open)
   const run = (action: () => void) => (): void => { setOpen(false); action() }
   return (
     <Menu open={open} onClose={() => { setOpen(false) }} portal autoFocus align="end" anchor={(
-      <Tooltip label={t('more')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal>
+      <Tooltip label={t('more')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={css.iconButton} aria-label={t('more')} aria-haspopup="menu" aria-expanded={open}
+          onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur}
           onClick={() => { setOpen(value => !value) }}>
           <IconEllipsisOutlineRegular size={16} />
         </Button>

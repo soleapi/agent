@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { LibraryPage, type LibraryPageProps } from '../src/client/LibraryPage.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
-import { board, fakeData, hello, snapshot, t, themeSource } from './view-fixture.client.ts'
+import { board, fakeData, hello, observers, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -60,6 +60,9 @@ function record(id: string, kind: ArtifactRecord['kinds'][number], head = 1): Ar
   return { id: id as ArtifactId, title: `Title ${id}`, boards: 1, kinds: [kind], head, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 }
 }
 
+/** The placeholder tile of every card here: the first letter of "Title …". */
+const TILE = 'T'
+
 const PAGE = (version: number): ArtifactSnapshot => snapshot(version, [{ ...board('main', 'html', 'index.html'), width: 1280, height: 800 }],
   { 'index.html': `<script>localStorage.setItem('k', 'v'); window.dsh.ask('hi')</script><h1>v${String(version)}</h1>` })
 
@@ -72,7 +75,8 @@ function place(thumb: (id: string) => HTMLElement, tops: Readonly<Record<string,
 }
 
 function show(
-  artifacts: readonly ArtifactRecord[], versions: (id: string, version: number) => ArtifactSnapshot, loads?: number, live?: number,
+  artifacts: readonly ArtifactRecord[], versions: (id: string, version: number) => ArtifactSnapshot | Promise<ArtifactSnapshot>,
+  loads?: number, live?: number,
 ) {
   const fake = fakeData({})
   const snapshotOf = vi.fn(async (id: string, version?: number) => versions(id, version ?? 0))
@@ -104,7 +108,7 @@ it('shows an SVG as an image, a Markdown document as an excerpt, and keeps the c
   const lib = show([record('art_svg', 'svg'), record('art_md', 'markdown')], id => id === 'art_svg'
     ? snapshot(1, [board('art', 'svg', 'art.svg')], { 'art.svg': svg })
     : snapshot(1, [board('doc', 'markdown', 'notes.md')], { 'notes.md': '# Release notes\n\n- Faster *search*\n- Dark mode' }))
-  expect(lib.thumb('art_svg').textContent).toBe('SVG')
+  expect(lib.thumb('art_svg').textContent).toBe(TILE)
   expect(lib.snapshotOf).not.toHaveBeenCalled()
   const observer = [...Observer.all][0]!
   expect(observer.options).toEqual({ rootMargin: '200px', scrollMargin: '200px' })
@@ -122,7 +126,7 @@ it('shows an SVG as an image, a Markdown document as an excerpt, and keeps the c
     expect(document.activeElement).toBe(button)
   }
   fireEvent.error(image)
-  expect(lib.thumb('art_svg').textContent).toBe('SVG')
+  expect(lib.thumb('art_svg').textContent).toBe(TILE)
   expect(lib.thumb('art_svg').querySelector('img')).toBeNull()
 })
 
@@ -138,9 +142,23 @@ it('renders a page as an inert, scaled, read-only miniature that reports nothing
   const box = frame.parentElement!
   expect(box.style.width).toBe('1280px')
   expect(box.style.height).toBe('800px')
-  expect(box.style.transform).toBe('translate(-50%, -50%) scale(0.15)')
+  // Until the thumbnail is measured, the narrowest column's thumbnail is assumed: the page fills its width exactly.
+  expect(box.style.transform).toBe('translateX(0px) scale(0.184375)')
+  const thumb = lib.thumb('art_page')
+  const resize = (width: number, height: number): void => {
+    Object.defineProperties(thumb, {
+      clientWidth: { value: width, configurable: true }, clientHeight: { value: height, configurable: true },
+    })
+    act(() => { for (const observer of observers.filter(each => each.targets.has(thumb))) observer.callback() })
+  }
+  // A wider column scales the page up to fill the width, from its top edge, with the rest cropped below.
+  resize(320, 200)
+  expect(box.style.transform).toBe('translateX(0px) scale(0.25)')
+  resize(320, 200)
+  resize(0, 0)
+  expect(box.style.transform).toBe('translateX(0px) scale(0.25)')
   expect(box.hasAttribute('data-loaded')).toBe(false)
-  expect(lib.thumb('art_page').textContent).toBe('HTML')
+  expect(lib.thumb('art_page').textContent).toBe(TILE)
   act(() => { hello(frame); fireEvent.load(frame) })
   expect(lib.connect).toHaveBeenCalledWith('art_page', expect.anything(), 'nonce-fixed', { mode: 'read-only' })
   expect(box.hasAttribute('data-loaded')).toBe(true)
@@ -161,7 +179,7 @@ it('mounts at most the configured number of page miniatures at once and frees a 
   const p2 = lib.thumb('p2').querySelector('iframe')!
   act(() => { hello(p2); fireEvent.load(p2); fireEvent.load(p2) })
   expect(frames()).toEqual(['p1', 'p3', 'p4'])
-  expect(lib.thumb('p2').textContent).toBe('HTML')
+  expect(lib.thumb('p2').textContent).toBe(TILE)
   expect(lib.disconnect).toHaveBeenCalledTimes(1)
   Observer.show([lib.thumb('p3')], false)
   expect(frames()).toEqual(['p1', 'p4', 'p5'])
@@ -183,16 +201,41 @@ it('keeps at most the configured number of loaded page miniatures and gives a fr
   for (const id of ['p1', 'p2']) act(() => { fireEvent.load(lib.thumb(id).querySelector('iframe')!) })
   // Loading slots are free, but the live cap holds: the other cards keep their placeholder.
   expect(frames()).toEqual(['p1', 'p2'])
-  expect(lib.thumb('p3').textContent).toBe('HTML')
+  expect(lib.thumb('p3').textContent).toBe(TILE)
   Observer.show([lib.thumb('p1')], false)
   expect(frames()).toEqual(['p2', 'p5'])
   Observer.show([lib.thumb('p2')], false)
   expect(frames()).toEqual(['p4', 'p5'])
-  // A card that comes back waits behind the live ones until a slot frees.
+  // A card that comes back inside the view takes the slot of the card farthest outside it at once.
   Observer.show([lib.thumb('p1')])
-  expect(frames()).toEqual(['p4', 'p5'])
+  await act(async () => {})
+  expect(frames()).toEqual(['p1', 'p5'])
   Observer.show([lib.thumb('p4')], false)
   expect(frames()).toEqual(['p1', 'p5'])
+})
+
+it('gives cards in view their miniatures before cards near it whose previews were read first, and holds 12 by default', async () => {
+  const below = Array.from({ length: 12 }, (_, index) => `b${String(index + 1)}`)
+  const visible = ['v1', 'v2']
+  const ids = [...visible, ...below]
+  let readVisible = (): void => {}
+  const visibleRead = new Promise<void>((resolve) => { readVisible = resolve })
+  const lib = show(ids.map(id => record(id, 'html')), async (id, version) => {
+    if (visible.includes(id)) await visibleRead
+    return PAGE(version)
+  }, 16)
+  const frames = () => ids.filter(id => lib.thumb(id).querySelector('iframe') !== null)
+  const tops: Record<string, number> = {}
+  for (const id of visible) tops[id] = 0
+  for (const [index, id] of below.entries()) tops[id] = window.innerHeight + 10 * (index + 1)
+  place(lib.thumb, tops)
+  Observer.show(ids.map(lib.thumb))
+  // The cards below the view read their previews first and take all twelve live slots.
+  await vi.waitFor(() => { expect(frames()).toEqual(below) })
+  readVisible()
+  // The cards in view take the slots of the two cards farthest below it as soon as their previews arrive.
+  await vi.waitFor(() => { expect(frames()).toEqual([...visible, ...below.slice(0, 10)]) })
+  expect(lib.thumb('b12').textContent).toBe(TILE)
 })
 
 it('moves a live slot from a card scrolled out of view to a nearer waiting card', async () => {
@@ -207,7 +250,7 @@ it('moves a live slot from a card scrolled out of view to a nearer waiting card'
   place(lib.thumb, { p1: -150, p2: 0, p3: 0 })
   Observer.show([lib.thumb('p1')], false, true)
   expect(frames()).toEqual(['p2', 'p3'])
-  expect(lib.thumb('p1').textContent).toBe('HTML')
+  expect(lib.thumb('p1').textContent).toBe(TILE)
   // Crossing the edge again with nothing nearer waiting changes nothing.
   Observer.show([lib.thumb('p3')], true, true)
   expect(frames()).toEqual(['p2', 'p3'])
@@ -244,7 +287,7 @@ it('reads a snapshot again only when the newest version changes and keeps the pl
   Observer.show([lib.thumb('art_page'), lib.thumb('art_gone')])
   await vi.waitFor(() => { expect(lib.thumb('art_page').querySelector('iframe')).not.toBeNull() })
   await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenCalledTimes(2) })
-  expect(lib.thumb('art_gone').textContent).toBe('SVG')
+  expect(lib.thumb('art_gone').textContent).toBe(TILE)
   lib.update([{ ...record('art_page', 'html', 1), title: 'Title art_page', updatedAt: 7 }, record('art_gone', 'svg')])
   Observer.show([lib.thumb('art_page')], false)
   Observer.show([lib.thumb('art_page')])
@@ -290,5 +333,14 @@ it('keeps page cards on their placeholder without running a page while the limit
   await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenCalledTimes(1) })
   await act(async () => {})
   expect(lib.thumb('art_page').querySelector('iframe')).toBeNull()
-  expect(lib.thumb('art_page').textContent).toBe('HTML')
+  expect(lib.thumb('art_page').textContent).toBe(TILE)
+})
+
+it('shows a glyph on the placeholder tile of a card whose title is blank and tints the tile by the board kind', () => {
+  const lib = show([{ ...record('art_blank', 'html'), title: ' ' }, record('art_named', 'svg')], (_id, version) => PAGE(version))
+  const blank = lib.thumb('art_named').closest('ul')!.querySelector<HTMLElement>('[data-kind="html"]')!
+  expect(blank.textContent).toBe('')
+  expect(blank.querySelector('svg')).not.toBeNull()
+  expect(lib.thumb('art_named').getAttribute('data-kind')).toBe('svg')
+  expect(lib.thumb('art_named').textContent).toBe(TILE)
 })
