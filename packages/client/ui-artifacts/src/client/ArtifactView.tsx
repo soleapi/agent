@@ -478,9 +478,9 @@ export function ArtifactView(
     }
     : undefined
 
-  // On the canvas, html and markdown boards grow with their pages unless the user resized them to a height; svg boards
-  // and a board filling the panel keep their size. On the canvas the canvas picks comment points; filling the panel,
-  // the board surface does.
+  // On the canvas, html and markdown boards grow with their pages, whose viewport stays the board's set size, unless the
+  // user resized them to a height; svg boards and a board filling the panel keep their size, and a page that does not
+  // grow follows its frame. On the canvas the canvas picks comment points; filling the panel, the board surface does.
   const renderBoard = (board: ArtifactBoard, inert: boolean, onCanvas: boolean) => {
     const grows = onCanvas && !fixedHeight.has(board.id)
     return (
@@ -492,7 +492,7 @@ export function ArtifactView(
           ? <MarkdownBoard id={board.id} base={board.height} text={texts.get(board.entry) ?? ''} onPageSize={grows ? onPageSize : keepHeight} t={t} />
           : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
             hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onInput, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
-            inert={inert || commenting} theme={theme} t={t} />}
+            inert={inert || commenting} theme={theme} viewport={grows ? 'board' : 'frame'} t={t} />}
       </BoardSurface>
     )
   }

@@ -99,11 +99,13 @@ it('grows a Markdown board to its document', async () => {
 })
 
 it('fills the panel with one picked board, remembers the choice per artifact, and returns to the canvas', async () => {
-  const { data, handlers } = fakeData({
+  const { data, handlers, viewport } = fakeData({
     1: snapshot(1, [board('main', 'html', 'index.html'), board('side', 'markdown', 's.md', 500)], { ...page, 's.md': 'Side notes' }),
   })
   const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   await connect('MAIN')
+  // On the canvas the page is laid out for the board's set size.
+  expect(viewport).toHaveBeenLastCalledWith({ width: 400, height: 300 })
   fireEvent.click(screen.getByRole('tab', { name: en.viewFill }))
   expect(data.boardViews.read(ID)).toBe('fill')
   expect(data.boardViews.read('art_other')).toBe('canvas')
@@ -111,6 +113,7 @@ it('fills the panel with one picked board, remembers the choice per artifact, an
   expect(document.getElementById(`${ID}-boards-fill-panel`)).toBeTruthy()
   expect(screen.queryByText('Side notes')).toBeNull()
   await connect('MAIN')
+  expect(viewport).toHaveBeenLastCalledWith(null)
   // A board filling the panel keeps its size whatever its page reports.
   act(() => { handlers.at(-1)!.onPageSize({ height: 2400, viewport: 300 }) })
   const pick = screen.getByRole('combobox', { name: en.boardPick })

@@ -336,7 +336,7 @@ it('renders nothing once a read-only frame stops and never reports its missing f
   const { data } = fakeData({})
   const onLoaded = vi.fn()
   const onStopped = vi.fn()
-  const { container } = render(<ArtifactFrame theme="light" artifact="art_page" board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
+  const { container } = render(<ArtifactFrame theme="light" viewport="board" artifact="art_page" board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
     files={new Map([['index.html', '<script src="gone.js"></script>']])} hub={data.hub} inert t={t}
     access={{ mode: 'read-only', onLoaded, onStopped }} />)
   const frame = container.querySelector('iframe')!

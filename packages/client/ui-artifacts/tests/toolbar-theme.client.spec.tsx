@@ -132,18 +132,27 @@ it('follows the application theme in board frames without rebuilding them', asyn
   expect(documents).toHaveLength(1)
 })
 
-it('follows the application theme in a read-only miniature', async () => {
-  const { data, theme } = fakeData({})
+it('follows the application theme and the board viewport in a read-only miniature', async () => {
+  const { data, theme, viewport } = fakeData({})
   const props = { artifact: 'art_page', board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, files: new Map(Object.entries(page)),
     hub: data.hub, inert: true, t, access: { mode: 'read-only' as const, onLoaded: vi.fn(), onStopped: vi.fn() } }
-  const view = render(<ArtifactFrame {...props} theme="dark" />)
+  const view = render(<ArtifactFrame {...props} theme="dark" viewport="board" />)
   const frame = document.querySelector('iframe')!
   expect(frame.style.colorScheme).toBe('dark')
+  expect(await documents.at(-1)!.text()).toContain('\\"viewport\\":{\\"width\\":400,\\"height\\":300}')
   act(() => { hello(frame); fireEvent.load(frame) })
   expect(theme).toHaveBeenLastCalledWith('dark')
-  view.rerender(<ArtifactFrame {...props} theme="light" />)
+  expect(viewport).toHaveBeenLastCalledWith({ width: 400, height: 300 })
+  view.rerender(<ArtifactFrame {...props} theme="light" viewport="board" />)
   expect(theme).toHaveBeenLastCalledWith('light')
   expect(document.querySelector('iframe')!.style.colorScheme).toBe('light')
+  // A new board size or viewport choice reaches the page without rebuilding its document.
+  const count = documents.length
+  view.rerender(<ArtifactFrame {...props} board={{ ...props.board, width: 375 }} theme="light" viewport="board" />)
+  expect(viewport).toHaveBeenLastCalledWith({ width: 375, height: 300 })
+  view.rerender(<ArtifactFrame {...props} board={{ ...props.board, width: 375 }} theme="light" viewport="frame" />)
+  expect(viewport).toHaveBeenLastCalledWith(null)
+  expect(documents).toHaveLength(count)
 })
 
 it('follows the application theme in the live preview of a page being written', () => {

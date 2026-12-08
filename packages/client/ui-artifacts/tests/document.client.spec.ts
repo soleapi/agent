@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest'
 import { buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, FRAME_CSP } from '../src/client/frame/document.ts'
 
-const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1', theme: 'light' as const }
+const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1', theme: 'light' as const, viewport: { width: 1280, height: 800 } }
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html')
@@ -27,7 +27,10 @@ it('puts the policy and the runtime first and inlines relative references', () =
   expect(head[2]?.getAttribute('content')).toBe('no-referrer')
   expect(head[3]?.textContent).toContain('nonce-1')
   const embedded = /JSON\.parse\(("(?:[^"\\]|\\.)*")\)/u.exec(head[3]!.textContent)![1]!
-  expect(Object.keys((JSON.parse(JSON.parse(embedded) as string) as { storage: object }).storage)).toEqual(['k', '__proto__'])
+  const init = JSON.parse(JSON.parse(embedded) as string) as { storage: object; viewport: unknown }
+  expect(Object.keys(init.storage)).toEqual(['k', '__proto__'])
+  expect(init.viewport).toEqual({ width: 1280, height: 800 })
+  expect(head[3]?.textContent).toContain(',window,function rewriteViewportUnits(css, size)')
   expect(head[3]?.textContent).not.toContain('</script><b>')
   expect(doc.querySelector('base')).toBeNull()
   expect(doc.querySelectorAll('style')[0]?.textContent).toBe('h1{color:red}<\\/style>')

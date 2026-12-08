@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 /** Boards that use JSX and bundled libraries: the view compiles them, adds the libraries to the frame, and reports problems. */
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactFrame } from '../src/client/ArtifactFrame.tsx'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
-import { board, chooseMore, fakeData, ID, LIMIT, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, hello, ID, LIMIT, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 vi.mock('../src/client/frame/libraries/library-react.ts', () => ({
@@ -52,8 +52,8 @@ it('renders a JSX board with React from the import map under the unchanged frame
   expect(screen.getByRole('button', { name: en.healthy })).toBeTruthy()
 })
 
-it('reports a JSX syntax error with its file and line, and an unsupported or unloadable library', async () => {
-  const { data } = fakeData({
+it('reports a JSX syntax error with its file and line, and an unsupported or unloadable library once', async () => {
+  const { data, handlers } = fakeData({
     1: snapshot(1, [board('main', 'html', 'index.html'), board('charts', 'html', 'charts.html', 500)], {
       'index.html': '<script type="module" src="App.jsx"></script><script type="module">import _ from \'lodash\'</script>',
       'App.jsx': 'export default function App() {\n  return <div>\n}\n',
@@ -72,6 +72,20 @@ it('reports a JSX syntax error with its file and line, and an unsupported or unl
     ],
     charts: [{ level: 'error', message: 'The page libraries did not load: artifacts: frame libraries exist only in the built Client package' }],
   })
+  // The browser's own resolution error repeats the unsupported import; an error about another specifier does not.
+  const frame = screen.getByTitle('MAIN')
+  act(() => { hello(frame); fireEvent.load(frame) })
+  act(() => {
+    handlers[0]!.onDiagnostic({ level: 'error', message: 'Uncaught TypeError: Failed to resolve module specifier "lodash". Relative references must start with either "/", "./", or "../".' })
+    handlers[0]!.onDiagnostic({ level: 'error', message: 'Uncaught TypeError: Failed to resolve module specifier "lodash-es". Relative references must start with either "/", "./", or "../".' })
+  })
+  await waitFor(() => { expect(screen.getByRole('button', { name: '4 errors' })).toBeTruthy() })
+  const mainReport = (): string[] | undefined => vi.mocked(data.reportProblems).mock.calls.filter(([, , boardId]) => boardId === 'main').at(-1)?.[3].map(problem => problem.message)
+  await waitFor(() => { expect(mainReport()).toHaveLength(3) }, { timeout: 3000 })
+  expect(mainReport()).toEqual([
+    reports.main![0]!.message, reports.main![1]!.message,
+    'Uncaught TypeError: Failed to resolve module specifier "lodash-es". Relative references must start with either "/", "./", or "../".',
+  ])
 })
 
 it('downloads a JSX board as a standalone page with its compiled modules and libraries', async () => {
@@ -102,7 +116,7 @@ it('shows the board prepared from its newest files and reports a library failure
   const onDiagnostics = vi.fn()
   const props = {
     artifact: ID, board: { ...board('main', 'html', 'index.html'), kind: 'html' as const }, hub: data.hub,
-    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() }, inert: false, theme: 'light' as const, t,
+    access: { mode: 'interactive' as const, onDiagnostics, onOpenLink: vi.fn(), onAsk: vi.fn(), onLink: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() }, inert: false, theme: 'light' as const, viewport: 'board' as const, t,
   }
   const view = render(<ArtifactFrame {...props} files={new Map(Object.entries(reactBoard))} />)
   expect(screen.getByRole('status').textContent).toBe(en.loading)
@@ -120,7 +134,7 @@ it('shows the board prepared from its newest files and reports a library failure
 
 it('shows nothing in a read-only frame while its libraries load, then a frame that reports no problems', async () => {
   const { data } = fakeData({})
-  const { container } = render(<ArtifactFrame theme="light" artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
+  const { container } = render(<ArtifactFrame theme="light" viewport="board" artifact={ID} board={{ ...board('main', 'html', 'index.html'), kind: 'html' }}
     files={new Map(Object.entries(reactBoard))} hub={data.hub} inert t={t} access={{ mode: 'read-only', onLoaded: vi.fn(), onStopped: vi.fn() }} />)
   expect(container.innerHTML).toBe('')
   await waitFor(() => { expect(container.querySelector('iframe[data-read-only]')).toBeTruthy() })

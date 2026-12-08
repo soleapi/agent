@@ -12,6 +12,7 @@
 import type { BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import type { FrameLibraryBundle } from './libraries.ts'
 import { artifactFrameRuntime, type FrameRuntimeInit, type FrameTheme } from './runtime.ts'
+import { rewriteViewportUnits, type FrameViewport } from './viewport.ts'
 
 /**
  * Policy of every artifact frame: inline and same-document code may run, nothing may reach the network, and the
@@ -43,6 +44,11 @@ export interface FrameDocumentInput {
   readonly nonce: string
   /** Application theme when the frame is built; later changes reach the runtime over the channel. */
   readonly theme: FrameTheme
+  /**
+   * Viewport size the page is laid out for however tall its frame grows, or null for a page that follows its frame;
+   * later changes reach the runtime over the channel.
+   */
+  readonly viewport: FrameViewport | null
 }
 
 /** A board's files without the frame runtime, for a standalone download. */
@@ -60,16 +66,19 @@ export interface FrameDocument {
 
 /**
  * Build one board's frame document.
- * @param input - board kind and entry, the version's files, page storage, the port nonce, and the application theme.
+ * @param input - board kind and entry, the version's files, page storage, the port nonce, the application theme, and the
+ *   board viewport.
  * @returns the HTML and the unresolved references.
  */
 export function buildFrameDocument(input: FrameDocumentInput): FrameDocument {
   const { doc, missing } = assemble(input)
   doc.documentElement.setAttribute('data-theme', input.theme)
-  const init: FrameRuntimeInit = { nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry }
+  const init: FrameRuntimeInit = {
+    nonce: input.nonce, storage: input.storage, files: Object.fromEntries(input.files), entry: input.entry, viewport: input.viewport,
+  }
   const runtime = doc.createElement('script')
   // JSON.parse keeps keys such as `__proto__` as data, which an object literal would treat as the prototype.
-  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window);document.currentScript.remove();`
+  runtime.textContent = `(${artifactFrameRuntime.toString()})(JSON.parse(${scriptJson(JSON.stringify(init))}),window,${rewriteViewportUnits.toString()});document.currentScript.remove();`
   doc.head.prepend(...policyMetas(doc), runtime)
   return finish(doc, missing)
 }
