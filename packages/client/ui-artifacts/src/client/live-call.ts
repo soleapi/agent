@@ -186,10 +186,9 @@ export function items(args: ToolArgs, key: string, closed = false): Readonly<Rec
   if (raw === undefined) return []
   const parser = new PartialParser(raw)
   const parsed = parser.value()
-  return Array.isArray(parsed)
-    ? parsed.filter((item): item is PartialObject =>
-      typeof item === 'object' && item !== null && !Array.isArray(item) && (!closed || parser.closed.has(item)))
-    : []
+  const list: readonly unknown[] = Array.isArray(parsed) ? parsed : []
+  return list.filter((item): item is PartialObject =>
+    typeof item === 'object' && item !== null && !Array.isArray(item) && (!closed || parser.closed.has(item)))
 }
 
 function field(item: Readonly<PartialObject>, key: string): string | undefined {
