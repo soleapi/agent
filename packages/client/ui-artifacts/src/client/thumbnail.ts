@@ -132,25 +132,19 @@ export class PreviewCache {
 
 /**
  * First-come slots for loading live miniatures. At most `limit` holders run at once; later requests wait in order and
- * start as holders release their slots.
+ * start as holders release their slots. A limit of 0 grants no slot, so every request waits.
  */
 export class LoadSlots {
   private running = 0
   private readonly waiting: (() => void)[] = []
 
-  /** @param limit - most holders at once, at least 1. */
+  /** @param limit - most holders at once. */
   constructor(private limit: number) {}
-
-  /** Holders currently running. */
-  get active(): number { return this.running }
-
-  /** Requests waiting for a slot. */
-  get queued(): number { return this.waiting.length }
 
   /**
    * Change the number of slots; a raised limit starts waiting requests at once, and a lowered one takes effect as
    * running holders release their slots.
-   * @param limit - most holders at once, at least 1.
+   * @param limit - most holders at once.
    */
   setLimit(limit: number): void {
     this.limit = limit

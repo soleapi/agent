@@ -87,7 +87,7 @@ it('shows an SVG as an image, a Markdown document as an excerpt, and keeps the c
   expect(lib.thumb('art_svg').textContent).toBe('SVG')
   expect(lib.snapshotOf).not.toHaveBeenCalled()
   const observer = [...Observer.all][0]!
-  expect(observer.options).toEqual({ rootMargin: '200px' })
+  expect(observer.options).toEqual({ rootMargin: '200px', scrollMargin: '200px' })
   Observer.show([lib.thumb('art_svg'), lib.thumb('art_md')])
   const image = await present(() => lib.thumb('art_svg').querySelector('img'))
   expect(image.getAttribute('src')).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`)
@@ -196,4 +196,13 @@ it('treats every thumbnail as visible where the browser has no IntersectionObser
   expect(original).toBeUndefined()
   const lib = show([record('art_md', 'markdown')], () => snapshot(1, [board('doc', 'markdown', 'a.md')], { 'a.md': 'Just text' }))
   await vi.waitFor(() => { expect(lib.thumb('art_md').textContent).toBe('Just text') })
+})
+
+it('keeps page cards on their placeholder without running a page while the limit is 0', async () => {
+  const lib = show([record('art_page', 'html')], (_id, version) => PAGE(version), 0)
+  Observer.show([lib.thumb('art_page')])
+  await vi.waitFor(() => { expect(lib.snapshotOf).toHaveBeenCalledTimes(1) })
+  await act(async () => {})
+  expect(lib.thumb('art_page').querySelector('iframe')).toBeNull()
+  expect(lib.thumb('art_page').textContent).toBe('HTML')
 })

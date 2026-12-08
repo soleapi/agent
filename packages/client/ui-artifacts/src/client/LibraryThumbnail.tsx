@@ -40,9 +40,10 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, t }: LibraryT
     if (box === null) return
     // Without the observer every thumbnail counts as visible; the slots still bound concurrent page loads.
     if (typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+    // The library scrolls inside its own page element, whose clip only `scrollMargin` widens.
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) setVisible(entry.isIntersecting)
-    }, { rootMargin: VIEW_MARGIN })
+    }, { rootMargin: VIEW_MARGIN, scrollMargin: VIEW_MARGIN })
     observer.observe(box)
     return () => { observer.disconnect() }
   }, [box])
