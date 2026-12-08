@@ -220,6 +220,10 @@ export function artifactBuildRuntime(
   const applyDraft = (message: DraftMessage): void => {
     waiting = undefined
     const parsed = new win.DOMParser().parseFromString(message.html, 'text/html')
+    // Chromium returns a document without a root element for a text that ends partway through `<!DOCTYPE`; the
+    // frame keeps what it shows until a later draft has one. A document's first element child is its root element,
+    // which the DOM typings of `documentElement` declare always present.
+    if (parsed.firstElementChild === null) return
     sanitize(parsed, message.styles)
     syncAttributes(doc.documentElement, parsed.documentElement, name => name === 'data-theme' || keepOwn(name))
     let fonts = doc.head.querySelector(`style[${OWN}="fonts"]`)

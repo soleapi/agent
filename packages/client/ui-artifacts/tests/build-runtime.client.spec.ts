@@ -152,6 +152,22 @@ describe('draft merging', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
   })
 
+  it('keeps what it shows for a draft cut partway through its doctype, which Chromium parses to no root element', () => {
+    // jsdom parses such a text to a root element, so the next parse returns what Chromium's does.
+    const rootless = document.implementation.createHTMLDocument('')
+    rootless.documentElement.remove()
+    const spy = vi.spyOn(DOMParser.prototype, 'parseFromString')
+    try {
+      const frame = install()
+      frame.receive(draft('<p>a</p>'))
+      spy.mockReturnValueOnce(rootless)
+      frame.receive(draft('<!docty'))
+      expect(document.body.innerHTML).toBe('<p>a</p>')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('keeps the runtime\'s own attributes through a merge', async () => {
     const frame = install()
     frame.receive(draft('<h1 style="color:red">Hi</h1>'))
