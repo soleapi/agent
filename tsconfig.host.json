@@ -78,6 +78,7 @@
     "apps/web/tests/question-composer.e2e.ts",
     "apps/web/tests/question-composer-recommended.e2e.ts",
     "apps/web/tests/question-ptc.e2e.ts",
+    "apps/web/tests/artifact-build.e2e.ts",
     "apps/web/tests/approval-composer.e2e.ts",
     "apps/web/tests/plan-control-row.e2e.ts",
     "apps/web/tests/plan-review.e2e.ts",
