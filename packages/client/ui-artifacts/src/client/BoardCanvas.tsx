@@ -12,7 +12,8 @@ import {
   between, enclose, entryWith, HANDLES, lockedAxis, resizeBox, SNAP_SCREEN_PX, snapMove, touches,
   type Box, type Gap, type Guide, type Handle, type Resized,
 } from './board-arrange.ts'
-import { CanvasMenu, type CanvasMenuTarget } from './CanvasMenu.tsx'
+import { followStep, sameView } from './build/camera.ts'
+import { CanvasMenu, type CanvasAnimationToggle, type CanvasMenuTarget } from './CanvasMenu.tsx'
 import { boardPoint } from './Comments.tsx'
 import type { CanvasKeys } from './CanvasToolbar.tsx'
 import {
@@ -181,6 +182,20 @@ export interface BoardCanvasHandle {
    * @returns whether it did something; nothing happens while the user interacts with a board.
    */
   readonly key: (shortcut: BoardShortcut) => boolean
+  /** @returns the zoom on screen now. */
+  readonly zoom: () => number
+}
+
+/** A camera the canvas follows while the owner asks it to, such as the build animation's (see `build/camera.ts`). */
+export interface CanvasFollow {
+  /**
+   * The view to move toward, read on every display frame.
+   * @param viewport - viewport size in screen pixels.
+   * @returns the goal, or undefined to hold the view where it is.
+   */
+  readonly goal: (viewport: Size) => CanvasView | undefined
+  /** The user moved the view or worked with the boards; the owner stops following. */
+  readonly release: () => void
 }
 
 /** Inputs of the canvas. */
@@ -213,6 +228,16 @@ export interface BoardCanvasProps extends PropsLocale<typeof NS> {
   readonly toolbar?: ((zoom: number, run: (command: CanvasCommand) => void) => ReactNode) | undefined
   /** Receives the handle while the canvas is mounted. */
   readonly ref?: Ref<BoardCanvasHandle> | undefined
+  /** Drawn over the boards in canvas coordinates, taking no pointer input, such as the build animation's cursors. */
+  readonly overlay?: ReactNode
+  /** Shown after a board's name and width, such as the avatars of the cursors drawing it. */
+  readonly labelExtra?: ((board: ArtifactBoard) => ReactNode) | undefined
+  /** Boards hidden, name included, until their frame is drawn. */
+  readonly pending?: ReadonlySet<string> | undefined
+  /** Camera to follow; absent while the canvas follows none. */
+  readonly follow?: CanvasFollow | undefined
+  /** The build animation setting its background menu toggles; absent where no build plays. */
+  readonly animation?: CanvasAnimationToggle | undefined
 }
 
 /**
@@ -243,12 +268,17 @@ export interface BoardCanvasProps extends PropsLocale<typeof NS> {
  * - Comment tool: a click on a board picks a comment point.
  * - Context menu: on a board, zoom to it, show it filling the panel, comment there, or reset its position or size; on
  *   the background, zoom to fit, zoom to 100%, or open the shortcut sheet.
+ * - Following: while `follow` is given, each display frame eases the view toward its goal (see `build/camera.ts`). Any
+ *   pan, zoom, view command, press on the canvas, or board key the user makes calls its `release` first.
+ * - Build overlay: `overlay` is drawn over the boards in canvas coordinates, `labelExtra` follows each board's name,
+ *   and boards in `pending` stay hidden until their frame is drawn.
  * @param props - boards and their layout, displayed heights, the board renderer, callbacks, the tool, Space, keycaps,
- *   the toolbar, the handle, and copy.
+ *   the toolbar, the handle, the build overlay, label extras, pending boards, the camera to follow, and copy.
  * @returns the canvas.
  */
 export function BoardCanvas(props: BoardCanvasProps) {
   const { boards, fitKey, heights, renderBoard, layout, onArrange, onComment, onFill, onShortcuts, tool, space, keys, toolbar, ref } = props
+  const { overlay, labelExtra, pending, follow, animation: animationToggle } = props
   const { t } = props
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null)
@@ -278,6 +308,10 @@ export function BoardCanvas(props: BoardCanvasProps) {
   const animation = useRef<number | undefined>(undefined)
   const latest = useRef({ boards, heights, selected, layout, onArrange, nudge, interacting })
   latest.current = { boards, heights, selected, layout, onArrange, nudge, interacting }
+  const followed = useRef(follow)
+  followed.current = follow
+  /** The user takes the view or the boards over, which ends following. */
+  const takeOver = (): void => { followed.current?.release() }
 
   const boxOf = (board: ArtifactBoard): Box =>
     ({ x: board.x, y: board.y, width: board.width, height: latest.current.heights.get(board.id) ?? board.height })
@@ -295,6 +329,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
     setView(next)
   }
   const move = (change: (current: CanvasView) => CanvasView): void => {
+    takeOver()
     // A change during an animation starts from the frame on screen.
     if (animation.current !== undefined) target.current = shown.current
     jump(change(target.current), false)
@@ -309,6 +344,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
   const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches
   /** Change the view over the animation duration; it ends a wheel glide. */
   const glide = (next: CanvasView, fit: boolean): void => {
+    takeOver()
     wheelGlide.stop()
     if (reducedMotion()) { jump(next, fit); return }
     stop()
@@ -323,7 +359,10 @@ export function BoardCanvas(props: BoardCanvasProps) {
     }
     animation.current = requestAnimationFrame(step)
   }
-  const fitAll = (): CanvasView => fitView(boardBounds(latest.current.boards), size.current)
+  // A canvas without boards, such as a call's before it names one, keeps its view.
+  const fitAll = (): CanvasView => latest.current.boards.length === 0
+    ? shown.current
+    : fitView(boardBounds(latest.current.boards), size.current)
   const fitBoxes = (boxes: readonly Box[]): void => { glide(fitView(enclose(boxes), size.current), false) }
   const run = (command: CanvasCommand): void => {
     const center = { x: size.current.width / 2, y: size.current.height / 2 }
@@ -403,6 +442,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
     key: (shortcut) => {
       const { boards: all, selected: chosen, interacting: inside, onArrange: save, nudge: pending } = latest.current
       if (inside !== undefined) return false
+      takeOver()
       switch (shortcut.kind) {
         case 'select-all':
           setSelected(all.map(board => board.id))
@@ -426,6 +466,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
         }
       }
     },
+    zoom: () => shown.current.zoom,
   }))
 
   // Refit when the viewport mounts or the owner asks; a moved or resized board keeps the view the user had.
@@ -435,6 +476,27 @@ export function BoardCanvas(props: BoardCanvasProps) {
     wheelGlide.stop()
     jump(fitAll(), true)
   }, [fitKey, viewport])
+  // While following, each display frame eases the view toward the camera's goal.
+  const following = follow !== undefined
+  useEffect(() => {
+    if (!following) return undefined
+    let last: number | undefined
+    let frame = requestAnimationFrame(function step(now: number) {
+      const seconds = last === undefined ? 0 : (now - last) / 1000
+      last = now
+      const goal = followed.current?.goal(size.current)
+      if (goal !== undefined && !sameView(shown.current, goal)) {
+        const next = followStep(shown.current, goal, seconds, size.current)
+        stop()
+        fitted.current = false
+        target.current = next
+        shown.current = next
+        setView(next)
+      }
+      frame = requestAnimationFrame(step)
+    })
+    return () => { cancelAnimationFrame(frame) }
+  }, [following])
   // Unmounting saves the nudges still waiting.
   useEffect(() => () => { stop(); wheelGlide.stop(); flushNudge() }, [])
   // A board that leaves the version leaves the selection.
@@ -511,8 +573,9 @@ export function BoardCanvas(props: BoardCanvasProps) {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     // The middle button pans anywhere; its press is cancelled so the browser does not autoscroll.
-    if (event.button === 1) { event.preventDefault(); flushNudge(); startPan(event); return }
+    if (event.button === 1) { event.preventDefault(); takeOver(); flushNudge(); startPan(event); return }
     if (event.button !== 0) return
+    takeOver()
     flushNudge()
     const element = elementOf(event)
     const board = boardAt(element)
@@ -696,6 +759,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
             const inside = interacting === board.id
             return (
               <section key={board.id} className={css.board} aria-label={board.name} data-board={board.id}
+                data-pending={pending?.has(board.id) === true || undefined}
                 data-moving={box.offset || undefined} data-selected={isSelected || undefined} data-interacting={inside || undefined}
                 style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
                 <button type="button" className={css.boardLabel} style={{ transform: `scale(${String(1 / view.zoom)})` }}
@@ -705,6 +769,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
                   data-label="" title={label} aria-label={label}>
                   <span className={css.boardName}>{board.name}</span>
                   <span className={css.boardSize}>{t('boardWidth', { width: board.width })}</span>
+                  {labelExtra?.(board)}
                 </button>
                 <div className={css.boardBody}>{renderBoard(board, inside && !dragging && !grabbing)}</div>
                 {!inside && (
@@ -728,6 +793,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
               </section>
             )
           })}
+          {overlay}
         </div>
         <svg className={css.overlay} aria-hidden="true">
           {gesture?.kind === 'marquee' && gesture.started && (() => {
@@ -761,7 +827,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
         t={t}
         onZoomBoard={(board) => { fitBoxes([boxOf(board)]) }} onFill={onFill} onComment={onComment}
         onReset={(board, part) => { onArrange?.([entryWith(layout, board.id, {}, part)]) }}
-        onCommand={run} onShortcuts={onShortcuts} />
+        onCommand={run} onShortcuts={onShortcuts} animation={animationToggle} />
     </div>
   )
 }

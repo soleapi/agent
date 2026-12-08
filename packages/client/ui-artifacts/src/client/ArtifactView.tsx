@@ -10,10 +10,15 @@ import type {
 } from '@deepseek-ai/dsh-artifacts/types'
 import { Button, MarkdownText, SegmentedControl, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { ArtifactFrame } from './ArtifactFrame.tsx'
+import { ArtifactFrame, type ArtifactFrameBuild } from './ArtifactFrame.tsx'
 import { BoardCanvas, type BoardCanvasHandle } from './BoardCanvas.tsx'
-import { replaceEntries } from './board-arrange.ts'
+import { replaceEntries, type Box } from './board-arrange.ts'
 import type { BoardView } from './board-views.ts'
+import { scriptBuilt } from './build/draft.ts'
+import type { LiveBuilds } from './build/live.ts'
+import type { BuildBoardHandle } from './build/session.ts'
+import { MIN_UNIT_SIZE } from './build/settings.ts'
+import type { BuildUnit } from './build/units.ts'
 import {
   activatedBySpace, boardShortcut, canvasShortcut, inMenuOrDialog, isApple, isEditable, zoomDirection,
   type CanvasShortcut, type CanvasTool, type KeyInput,
@@ -26,6 +31,7 @@ import type { FrameDiagnostic, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
 import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
+import { useLiveCall, useLiveCanvas } from './LiveCanvas.tsx'
 import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
 import { authorLabel, CommentButton, HistoryMenu, MoreMenu, problemSummary, timeAgo } from './Toolbar.tsx'
@@ -43,12 +49,20 @@ const keepHeight = (): void => {}
 const CANVAS_TOOLS: readonly CanvasTool[] = ['move', 'hand', 'comment']
 const FILL_TOOLS: readonly CanvasTool[] = ['move', 'comment']
 
+/** Live boards of no live call. */
+const NO_REPLAY: ReadonlyMap<string, BuildBoardHandle> = new Map()
+
 /** Size handler of one board. */
 type OnPageSize = (board: string, base: number, size: PageSize | undefined) => void
 
 /** Inputs of the view. */
 export interface ArtifactViewProps extends PropsLocale<typeof NS> {
-  readonly id: string
+  /** The artifact; undefined while the call that creates it runs, before the Host published it. */
+  readonly id: string | undefined
+  /** The live calls of this Client, whose build animation the view plays; absent where none plays. */
+  readonly builds?: LiveBuilds | undefined
+  /** The `artifact_create` call whose canvas the view is, for a view a running call opened. */
+  readonly callId?: string | undefined
   /** Newest version number the library reports, so a view that follows the newest version reloads when it changes. */
   readonly head: number | undefined
   /** Open comment count the library reports, so the comment list reloads when the agent resolves comments. */
@@ -75,6 +89,8 @@ type Loaded =
     readonly files: readonly [ArtifactFileContent, ...ArtifactFileContent[]]
     readonly texts: ReadonlyMap<string, string>
     readonly generation: number
+    /** Handles of the boards whose published page the live call that published it replays, by board id. */
+    readonly replay: ReadonlyMap<string, BuildBoardHandle>
   }
 
 /** A page's model request waiting for the user's answer. */
@@ -104,13 +120,25 @@ interface PendingAsk {
  * whose width or set height changes measures its page again. The footer summarizes the problems the pages reported,
  * which also go to the Host for the agent to read; with a conversation, errors in the newest version can be handed to the agent to fix.
  * Every board frame follows `theme`.
- * @param props - artifact id, library counters, data access, the board height limit, conversation and window actions,
- *   the application theme, and copy.
+ *
+ * A live call of `builds` plays its build animation in the view (see `LiveCanvas.tsx`): the call the view's `callId`
+ * names, or the newest live edit of its artifact. Before a creating call's artifact exists, the view is its canvas
+ * alone, with its draft boards; the same canvas then shows the published boards, so nothing reloads. The version a
+ * live call published replays the boards its drafts could not show: boards that build themselves by script and, for
+ * an edit by text replacement, every html board whose entry the call did not write whole, comparing against the units
+ * the page had before.
+ * @param props - artifact id, live calls and the view's call, library counters, data access, the board height limit,
+ *   conversation and window actions, the application theme, and copy.
  * @returns the view.
  */
 export function ArtifactView(
-  { id, head, openComments, layoutRevision, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps,
+  { id, builds, callId, head, openComments, layoutRevision, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps,
 ) {
+  const live = useLiveCall(builds, callId, id)
+  const liveRef = useRef(live)
+  liveRef.current = live
+  const animation = builds?.animation
+  const animated = useSyncExternalStore(animation?.subscribe ?? noSubscription, () => animation?.enabled() ?? false)
   const [picked, setPicked] = useState<number | undefined>(undefined)
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [history, setHistory] = useState<readonly ArtifactVersionSummary[]>([])
@@ -140,7 +168,7 @@ export function ArtifactView(
   const [draft, setDraft] = useState<{ readonly board: ArtifactBoard; readonly anchor: CommentAnchor; readonly text: string } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
-  const boardView = useSyncExternalStore(data.boardViews.subscribe, () => data.boardViews.read(id))
+  const boardView = useSyncExternalStore(data.boardViews.subscribe, () => id === undefined ? 'canvas' : data.boardViews.read(id))
   // Board shown while filling the panel; the first board when unset or gone.
   const [fillBoard, setFillBoard] = useState<string | undefined>(undefined)
   // Displayed heights of canvas boards whose pages reported their size, while their frames stay connected.
@@ -180,19 +208,24 @@ export function ArtifactView(
   const sendReport = useRef<(() => void) | undefined>(undefined)
   const target = picked ?? head
 
-  useEffect(() => data.hub.retain(id), [data.hub, id])
+  useEffect(() => id === undefined ? undefined : data.hub.retain(id), [data.hub, id])
   useEffect(() => {
+    if (id === undefined) return undefined
     // The newest version may already be shown, as when the library first reports a head the view loaded without.
     const last = lastLoad.current
     if (last?.id === id && last.version === target && last.reloads === reloads) return
     const stale = new AbortController()
+    // Read after each await, which the abort may have passed.
+    const isStale = (): boolean => stale.signal.aborted
     const started = moves.current.started
     void (async () => {
       try {
         const [snapshot, storage, versions] = await Promise.all([data.snapshot(id, target), data.storage(id), data.versions(id)])
         const [first, ...rest] = snapshot.files
         if (first === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no files`)
-        if (stale.signal.aborted) return
+        if (isStale()) return
+        const replay = await replayOf(snapshot, liveRef.current, builds, links.current, stale.signal)
+        if (isStale()) return
         data.hub.seed(id, storage)
         setHistory(versions)
         // A layout change saved meanwhile carries a newer layout than the snapshot's.
@@ -201,7 +234,7 @@ export function ArtifactView(
         const texts = new Map(snapshot.files.map(file => [file.path, file.text]))
         lastLoad.current = { id, version: snapshot.version.version, reloads }
         shownVersion.current = snapshot.version.version
-        setLoaded({ state: 'ready', snapshot, files: [first, ...rest], texts, generation: reloads })
+        setLoaded({ state: 'ready', snapshot, files: [first, ...rest], texts, generation: reloads, replay })
       } catch (_error) {
         // A deleted artifact or an unreadable version renders the missing state; the library stays authoritative.
         if (stale.signal.aborted) return
@@ -210,7 +243,7 @@ export function ArtifactView(
       }
     })()
     return () => { stale.abort() }
-  }, [data, id, target, reloads, keepLayout])
+  }, [data, id, target, reloads, keepLayout, builds])
 
   const frames = loaded.state === 'ready' ? `${String(loaded.snapshot.version.version)}:${String(loaded.generation)}` : undefined
   // A layout effect drops the requests in the commit that replaces the frames, before a new frame can make one.
@@ -222,6 +255,7 @@ export function ArtifactView(
   }, [id, frames])
 
   useEffect(() => {
+    if (id === undefined) return undefined
     const stale = new AbortController()
     data.comments(id).then(
       (list) => { if (!stale.signal.aborted) setComments(list) },
@@ -233,7 +267,7 @@ export function ArtifactView(
 
   useEffect(() => {
     // A loaded version carries the positions in effect when it was read; a later position change reads them again.
-    if (layoutChange.current === layoutRevision) return
+    if (id === undefined || layoutChange.current === layoutRevision) return
     layoutChange.current = layoutRevision
     const stale = new AbortController()
     const started = moves.current.started
@@ -249,7 +283,7 @@ export function ArtifactView(
 
   const shown = loaded.state === 'ready' ? loaded.snapshot.version.version : undefined
   useEffect(() => {
-    if (shown === undefined || problems.size === 0) return
+    if (id === undefined || shown === undefined || problems.size === 0) return
     const send = (): void => {
       sendReport.current = undefined
       for (const [board, list] of problems) {
@@ -274,10 +308,17 @@ export function ArtifactView(
     else links.current.set(board, frame)
   }, [])
   const onAsk = useCallback(async (prompt: string): Promise<string> => {
+    /* v8 ignore next -- only a published page asks, and a view renders published pages only once its artifact is known. */
+    if (id === undefined) throw new Error('The artifact is not published yet.')
     if (allowedVersion.current !== undefined && allowedVersion.current === shownVersion.current) return await data.ask(id, prompt)
     return await new Promise<string>((resolve, reject) => { setAsks(queue => [...queue, { prompt, resolve, reject }]) })
   }, [data, id])
 
+  // Published frames that finished their first load, by `<frames>\n<board>`.
+  const [framesLoaded, setFramesLoaded] = useState<ReadonlySet<string>>(new Set())
+  const onLoaded = useCallback((board: string) => {
+    setFramesLoaded(current => new Set(current).add(`${String(frames)}\n${board}`))
+  }, [frames])
   const boards = loaded.state === 'ready' ? placeBoards(loaded.snapshot.version.boards, layout) : []
   // Boards the user resized to a height keep it; the others grow with their pages on the canvas.
   const fixedHeight = new Set(layout.flatMap(entry => entry.height === undefined ? [] : [entry.board]))
@@ -296,6 +337,42 @@ export function ArtifactView(
     })
   }, [measured])
 
+  const ready = loaded.state === 'ready' ? loaded : undefined
+  const author = ready?.snapshot.version.author
+  const fitCanvas = useCallback(() => { canvas.current?.run('fit') }, [])
+  // The boards on the canvas, read by the build overlay and camera after this render.
+  const canvasBoards = useRef<readonly ArtifactBoard[]>([])
+  const liveInput = live === undefined || builds === undefined ? undefined : {
+    builds, call: live, hub: data.hub, theme, t, onPageSize,
+    base: live.text.toolName === 'artifact_edit' && ready !== undefined ? { boards, files: ready.texts } : undefined,
+    published: author?.kind === 'agent' && author.callId === live.callId,
+    shown: new Set(boards.map(board => board.id)),
+    loaded: new Set(boards.flatMap(board => framesLoaded.has(`${String(frames)}\n${board.id}`) ? [board.id] : [])),
+    boxes: (): ReadonlyMap<string, Box> => new Map(canvasBoards.current.map(board => [board.id, {
+      x: board.x, y: board.y, width: board.width, height: heights.get(board.id)?.shown ?? board.height,
+    }])),
+    zoom: () => canvas.current?.zoom() ?? 1,
+    fit: fitCanvas,
+  }
+  const shownLive = useLiveCanvas(liveInput)
+  useEffect(() => {
+    if (live === undefined) return
+    live.zoom = () => canvas.current?.zoom() ?? 1
+  }, [live])
+  // The boards on the canvas: a creating call's drafts until its artifact loads.
+  const shownBoards = ready === undefined ? shownLive?.draft.boards ?? [] : boards
+  canvasBoards.current = shownBoards
+  const liveCanvasProps = {
+    overlay: shownLive?.overlay, labelExtra: shownLive?.labelExtra, pending: shownLive?.pending, follow: shownLive?.follow,
+    animation: builds === undefined ? undefined : { enabled: animated, onChange: (enabled: boolean) => { builds.setAnimation(enabled) } },
+  }
+  // A call's canvas keeps its view from its drafts to its published boards.
+  const callFit = callId === undefined ? undefined : `call:${callId}`
+
+  const hover = {
+    onPointerEnter: () => { hovered.current = true },
+    onPointerLeave: () => { hovered.current = false },
+  }
   const all = useMemo(() => [...problems.values()].flat(), [problems])
   const errors = all.filter(problem => problem.level === 'error').length
 
@@ -420,9 +497,42 @@ export function ArtifactView(
     }
   }, [hold])
 
-  if (loaded.state !== 'ready') return <ViewStatus state={loaded.state} t={t} />
-  const { snapshot, files, texts, generation } = loaded
-  const { version, author, title, createdAt } = snapshot.version
+  if (loaded.state !== 'ready' || id === undefined) {
+    if (shownLive === undefined || callFit === undefined) return <ViewStatus state={loaded.state === 'ready' ? 'loading' : loaded.state} t={t} />
+    // The same elements as the full view below, so its canvas and draft frames stay as the published version loads.
+    return (
+      <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event, true) }}>
+        <header className={css.toolbar}><span className={css.liveTitle}>{live?.text.title ?? t('buildCreating')}</span></header>
+        {null}{null}{null}{null}
+        <div className={css.main}>
+          <div role="tabpanel" className={css.body}>
+            <div className={css.boardPanel} {...hover}>
+              <BoardCanvas ref={canvas} boards={shownBoards} layout={[]} tool={tool === 'comment' ? 'move' : tool} space={space} keys={keys} fitKey={callFit}
+                heights={new Map([...heights].map(([board, height]) => [board, height.shown] as const))}
+                renderBoard={board => (
+                  <BoardSurface key={board.id} board={board} commenting={false} onPick={ignore} t={t} pins={[]} onPin={ignore}>
+                    <div className={css.boardLayers}>{null}{shownLive.layer(board)}</div>
+                  </BoardSurface>
+                )}
+                onComment={ignore} onFill={ignore} onShortcuts={() => { setSheet(true) }}
+                toolbar={(zoom, run) => (
+                  <CanvasToolbar tools={DRAFT_TOOLS} tool={tool === 'hand' ? 'hand' : 'move'} onTool={pickTool} view={null} extra={shownLive.resume}
+                    zoom={{ value: zoom, run }} onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
+                )}
+                {...liveCanvasProps} t={t} />
+            </div>
+          </div>
+          {null}
+        </div>
+        {null}
+        <footer className={css.footer} />
+        <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
+        {null}
+      </div>
+    )
+  }
+  const { snapshot, files, texts, generation, replay } = loaded
+  const { version, title, createdAt } = snapshot.version
   const latest = version === head
   const open = comments.filter(comment => !comment.resolved)
 
@@ -521,11 +631,23 @@ export function ArtifactView(
         {board.kind === 'markdown'
           // The Host refuses a version whose board entry is missing; an empty document stands in for an inconsistent response.
           ? <MarkdownBoard id={board.id} base={board.height} text={texts.get(board.entry) ?? ''} onPageSize={grows ? onPageSize : keepHeight} t={t} />
-          : <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
-            hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onInput, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
-            inert={inert || commenting} theme={theme} viewport={grows ? 'board' : 'frame'} t={t} />}
+          : (
+            <div className={css.boardLayers}>
+              <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
+                hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onInput, onLoaded, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
+                inert={inert || commenting} theme={theme} viewport={grows ? 'board' : 'frame'} t={t} build={frameBuild(board.id)} />
+              {onCanvas && board.kind === 'html' ? shownLive?.layer(board) : null}
+            </div>
+          )}
       </BoardSurface>
     )
+  }
+  /** A published page's part in the build: replayed by the live call that published it, else answering scans. */
+  const frameBuild = (board: string): ArtifactFrameBuild | undefined => {
+    if (builds === undefined) return undefined
+    const limits = { unitLimit: builds.settings().unitLimit, minSize: MIN_UNIT_SIZE }
+    const handle = replay.get(board)
+    return handle === undefined ? { mode: 'scan', ...limits } : { mode: 'page', handle, ...limits }
   }
   const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
   const switchView = (
@@ -540,10 +662,6 @@ export function ArtifactView(
     setPicked(active ? version : undefined)
   }
   const [ask] = asks
-  const hover = {
-    onPointerEnter: () => { hovered.current = true },
-    onPointerLeave: () => { hovered.current = false },
-  }
   const restore = !latest && !editing && head !== undefined
     ? (): void => { attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason })) }
     : undefined
@@ -611,14 +729,14 @@ export function ArtifactView(
               ? (
                 <div id={`${id}-boards-canvas-panel`} role="tabpanel" aria-labelledby={`${id}-boards-canvas`} className={css.boardPanel} {...hover}>
                   <BoardCanvas ref={canvas} boards={boards} layout={layout} onArrange={arrange} tool={tool} space={space} keys={keys}
-                    fitKey={snapshot.version.boards.map(board => `${board.id}:${String(board.width)}x${String(board.height)}`).join(';')}
+                    fitKey={callFit ?? snapshot.version.boards.map(board => `${board.id}:${String(board.width)}x${String(board.height)}`).join(';')}
                     heights={new Map([...heights].flatMap(([board, height]) =>
                       fixedHeight.has(board) ? [] : [[board, height.shown] as const]))}
                     renderBoard={(board, interactive) => renderBoard(board, !interactive, true)}
                     onComment={(board, x, y) => { setShowComments(true); pick(board, x, y) }}
                     onFill={(board) => { setFillBoard(board.id); data.boardViews.write(id, 'fill') }}
                     onShortcuts={() => { setSheet(true) }}
-                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, undefined, { value: zoom, run })} t={t} />
+                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, shownLive?.resume, { value: zoom, run })} {...liveCanvasProps} t={t} />
                 </div>
               )
               : (
@@ -673,7 +791,7 @@ export function ArtifactView(
           </button>
           {fix !== undefined && !showProblems && <Button size="sm" variant="ghost" className={css.footerAction} onClick={fix}>{t('fixWithAgent')}</Button>}
         </div>
-        <span className={css.meta}>{t('savedAt', { time: timeAgo(createdAt, Date.now(), t) })} · {authorLabel(author, t)}</span>
+        <span className={css.meta}>{t('savedAt', { time: timeAgo(createdAt, Date.now(), t) })} · {authorLabel(snapshot.version.author, t)}</span>
       </footer>
       <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
       {showProblems && all.length > 0 && (
@@ -688,6 +806,54 @@ export function ArtifactView(
       )}
     </div>
   )
+}
+
+/** Subscription to no store. */
+function noSubscription(): () => void {
+  return () => {}
+}
+
+/** Pointer handlers of a call's canvas before its artifact exists, where boards take no comments and fill nothing. */
+function ignore(): void {}
+
+/** Tools of a call's canvas before its artifact exists. */
+const DRAFT_TOOLS: readonly CanvasTool[] = ['move', 'hand']
+
+/**
+ * Start the replay of a version a live call published, once: the boards that build themselves by script and, for an
+ * edit by text replacement, the html boards whose entry the call did not write whole, against the units their pages
+ * had before. Pages that do not answer the scan replay every unit.
+ * @param snapshot - the version being loaded.
+ * @param call - the view's live call.
+ * @param builds - the live calls.
+ * @param links - links of the frames on screen, by board id.
+ * @param signal - aborted when the load is superseded, which leaves the replay to the next load.
+ * @returns the replayed boards' handles, by board id.
+ */
+async function replayOf(
+  snapshot: ArtifactSnapshot,
+  call: ReturnType<typeof useLiveCall>,
+  builds: LiveBuilds | undefined,
+  links: ReadonlyMap<string, FrameLink>,
+  signal: AbortSignal,
+): Promise<ReadonlyMap<string, BuildBoardHandle>> {
+  const { author, boards } = snapshot.version
+  if (builds === undefined || call === undefined || call.replayed || author.kind !== 'agent' || author.callId !== call.callId) return NO_REPLAY
+  const texts = new Map(snapshot.files.map(file => [file.path, file.text]))
+  const chosen = boards.filter(board => board.kind === 'html' && (
+    scriptBuilt(board.entry, texts.get(board.entry) ?? '', true) || (call.text.edits && !call.text.written.has(board.entry))))
+  const scans = await Promise.all(chosen.map(async board => [
+    board.id, call.text.edits ? await links.get(board.id)?.scan() : undefined,
+  ] as const))
+  if (signal.aborted) return NO_REPLAY
+  call.replayed = true
+  call.changed()
+  if (chosen.length === 0) return NO_REPLAY
+  const previous = new Map<string, readonly BuildUnit[] | undefined>(scans)
+  const session = builds.session(call, 'replay')
+  return new Map(chosen.map(board => [board.id, session.board(
+    { id: board.id, name: board.name, width: board.width, height: board.height }, { frame: false, previous: previous.get(board.id) },
+  )]))
 }
 
 /**

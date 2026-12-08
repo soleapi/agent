@@ -15,10 +15,13 @@ import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ArtifactsUiConfig } from '../types.ts'
-import { ARTIFACT_PATTERN, artifactAddress, parseArtifactAddress } from './address.ts'
+import { ARTIFACT_PATTERN, artifactAddress, callAddress, parseArtifactAddress, parseCallAddress } from './address.ts'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
 import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
 import { BOARD_VIEWS_KEY, createBoardViews } from './board-views.ts'
+import { BUILD_ANIMATION_KEY, createBuildAnimation, LiveBuilds } from './build/live.ts'
+import { browserClock } from './build/session.ts'
+import { BUILD_PALETTE, buildSettings } from './build/settings.ts'
 import type { ArtifactData } from './data.ts'
 import { FrameHub, safeLink } from './frame/bridge.ts'
 import { LibraryIcon } from './LibraryIcon.tsx'
@@ -94,10 +97,19 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     },
   }
   const hooks = { library: library.state }
+  const builds = new LiveBuilds({
+    openCall: (call) => { ctx.sidebarRight.openResource(callAddress(call.callId)) },
+    settings: () => buildSettings(config),
+    animation: createBuildAnimation(createSnapshotStore<unknown>(true, { persist: { name: BUILD_ANIMATION_KEY } })),
+    defaults: () => unwrap(remote.boardDefaults()),
+    clock: browserClock(),
+    reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    palette: BUILD_PALETTE,
+  })
 
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID, kind: 'artifact', patterns: [ARTIFACT_PATTERN], priority: 'builtin', keepMounted: true,
-    canOpen: address => parseArtifactAddress(address) !== undefined,
+    canOpen: address => parseArtifactAddress(address) !== undefined || parseCallAddress(address) !== undefined,
     title: () => t('tabTitle'),
   }), 'artifacts: sidebar type')
   const discuss = (sessionId: SessionId, prompt: string): void => {
@@ -111,19 +123,23 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS,
     // The composer hand-off appears only while the conversation input is present.
-    inject: (): ArtifactTabInjected => ({ hooks: { ...hooks, pageHeightLimit: config.pageHeightLimit }, data, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
+    inject: (): ArtifactTabInjected => ({ hooks: { ...hooks, pageHeightLimit: config.pageHeightLimit }, data, builds, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
   }, ArtifactTab))
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks }),
+    name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks, builds }),
   }, ArtifactTabTitle))
 
-  const openArtifact = (id: string): void => { ctx.sidebarRight.openResource(artifactAddress(id)) }
+  // An artifact a live creation published shows in the canvas that creation opened.
+  const openArtifact = (id: string): void => {
+    const creator = builds.creator(id)
+    ctx.sidebarRight.openResource(creator === undefined ? artifactAddress(id) : callAddress(creator.callId))
+  }
   // Both tools' cards of one Session share its turn groups, for the registration's lifetime.
   const turnCards = new Map<SessionId, TurnCards>()
   const cardFor = (sessionId: SessionId): ArtifactToolCardInjected => {
     const cards = turnCards.get(sessionId) ?? new TurnCards()
     turnCards.set(sessionId, cards)
-    return { open: openArtifact, turnCards: cards }
+    return { open: openArtifact, turnCards: cards, builds }
   }
   for (const tool of ['artifact_create', 'artifact_edit']) {
     ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({

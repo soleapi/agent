@@ -4,6 +4,9 @@ import { Button, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/clien
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
+import { readCall, type CallText } from './build/draft.ts'
+import type { LiveBuilds } from './build/live.ts'
+import { TeamProgress } from './BuildOverlay.tsx'
 import { buildPreviewDocument } from './frame/document.ts'
 import { fontsOfFiles, loadFrameFonts, type FrameFontName, type FrameFontStyles } from './frame/fonts.ts'
 import { codeTail, liveProgress, utf8Bytes, type LiveProgress } from './live-call.ts'
@@ -17,6 +20,8 @@ export interface ArtifactToolCardInjected {
   readonly open: (id: string) => void
   /** Published calls of the card's Session, which the cards of one turn share to show one card per artifact. */
   readonly turnCards: TurnCards
+  /** The live calls of this Client, which the card reports its running call to; absent where no build plays. */
+  readonly builds?: LiveBuilds | undefined
 }
 
 /** Registration shares of the card. */
@@ -36,6 +41,12 @@ export interface CardMeta {
   readonly turn?: number
   /** Ids of the boards an edit added; absent when it added none and on results recorded before they were. */
   readonly addedBoards?: readonly string[]
+}
+
+/** Class names of the team progress, from the card's styles. */
+const TEAM = {
+  team: css.team, board: css.teamBoard, boardHead: css.teamHead, boardCount: css.teamCount, worker: css.worker,
+  dot: css.workerDot, role: css.workerRole, status: css.workerStatus,
 }
 
 /** Shortest time between two updates of the running card's progress, in milliseconds. */
@@ -197,6 +208,11 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
   return bytes < 1024 ? t('sizeBytes', { bytes }) : t('sizeKilobytes', { kilobytes: (bytes / 1024).toFixed(1) })
 }
 
+/** No subscription, for a card without live calls. */
+function noSubscription(): () => void {
+  return () => {}
+}
+
 /**
  * Show a running call's progress, a failed call as its reason (for a version conflict, copy without the version
  * numbers the model reads), and a published artifact as a row that opens it beside
@@ -208,8 +224,14 @@ function sizeLabel(t: ArtifactToolCardProps['t'], text: string): string {
  * edit in a turn that already published shows none until then either. Calls recorded before turns were each keep their
  * own row. While a creation streams, the card names its title and the file being written
  * with its size and last lines, and previews its page without running scripts; while an edit streams, it names the
- * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once; a
- * card mounted on a settled call, such as a reloaded transcript, does not.
+ * files being edited and the last lines of the new text. A call the card watched finish opens the artifact once,
+ * unless its creation already opened its canvas; a card mounted on a settled call, such as a reloaded transcript, does
+ * not.
+ *
+ * A card that watched its call run reports what the call wrote and how it ended to `builds` (see `build/live.ts`).
+ * While the call's build animation plays, the card shows the team drawing each board (see {@link TeamProgress}) and
+ * keeps the preview and the code tail behind the preview toggle, off until the user turns it on; the progress stays
+ * after the result until the animation ends.
  *
  * The preview follows the application theme: its frame's `color-scheme` changes in place, and because the preview runs
  * no scripts, its document is rebuilt with the new `data-theme` on its root element. It shows the bundled fonts the
@@ -231,11 +253,29 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   const { group, activity: groupActivity } = useTurnGroup(turnCards, call)
   const watched = useRef(running)
   const published = meta?.id
+  const { builds, callId, sessionId } = props
+  const live = useSyncExternalStore(builds?.subscribe.bind(builds) ?? noSubscription, () => builds?.call(callId))
+  useSyncExternalStore(listener => live?.subscribe(listener) ?? (() => {}), () => live?.version() ?? 0)
   useEffect(() => {
     if (published === undefined || !watched.current) return
     watched.current = false
+    // A creation with a live call already shows on the canvas it opened.
+    if (!editing && live !== undefined) return
     open(published)
-  }, [published, open])
+  }, [published, open, editing, live])
+  // The arguments are read during the render that has them; the registry keeps the plain reading.
+  const written = useRef<CallText | undefined>(undefined)
+  if (running) written.current = readCall(props.toolName, props.block.args)
+  const reported = written.current
+  const phase = running ? 'running' : meta === undefined ? 'failed' : 'published'
+  useEffect(() => {
+    if (builds === undefined || reported === undefined) return
+    builds.report({
+      callId, sessionId, phase, text: reported,
+      ...meta === undefined ? {} : { published: { id: meta.id, version: meta.version } },
+    })
+  })
+  const session = live?.active()
 
   const progress = useThrottled(running ? liveProgress(props.toolName, props.block.args) : NO_PROGRESS, LIVE_INTERVAL_MS, sameProgress)
   // A running edit of an artifact its turn already published shows its progress on that turn's card instead of its own.
@@ -255,7 +295,10 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
     turnCards.report(runningTurn, target, props.callId, activity)
     return () => { turnCards.report(runningTurn, target, props.callId, undefined) }
   }, [turnCards, runningTurn, target, props.callId, activity])
-  const [previewing, setPreviewing] = useState(true)
+  const [chosen, setChosen] = useState<boolean | undefined>(undefined)
+  // The team's progress takes the preview's place until the user asks for the preview.
+  const previewing = chosen ?? session === undefined
+  const setPreviewing = (change: (value: boolean) => boolean): void => { setChosen(change(previewing)) }
   const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
   const { entry, files } = previewSource
   const fonts = usePreviewFonts(files, !editing && previewing && entry !== undefined)
@@ -281,10 +324,11 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
         <div className={css.live}>
           <div className={css.liveHead}>
             <TextShimmer active>{heading}</TextShimmer>
-            {!editing && progress.entry !== undefined && (
+            {(session !== undefined || !editing && progress.entry !== undefined) && (
               <Button size="sm" variant="toolbar" aria-pressed={previewing} onClick={() => { setPreviewing(value => !value) }}>{t('livePreview')}</Button>
             )}
           </div>
+          {session !== undefined && <TeamProgress session={session} classes={TEAM} t={t} />}
           {!editing && current !== undefined && (
             <div className={css.liveFile}>
               <span className={css.livePath}>{t('cardWriting', { path: current.path })}</span>
@@ -303,7 +347,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
               style={{ colorScheme: theme }}
             />
           )}
-          {tail !== '' && <pre ref={tailView} className={css.tail} aria-label={t('liveCode')}>{tail}</pre>}
+          {tail !== '' && previewing && <pre ref={tailView} className={css.tail} aria-label={t('liveCode')}>{tail}</pre>}
         </div>
       </div>
     )
@@ -327,6 +371,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
       : change.note === undefined ? t('cardUpdated') : t('cardUpdatedNote', { note: change.note })
   return (
     <div className={css.card}>
+      {session !== undefined && <div className={css.live}><TeamProgress session={session} classes={TEAM} t={t} /></div>}
       <button type="button" className={css.row} onClick={() => { open(latest.id) }}>
         <span className={css.glyph} aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">

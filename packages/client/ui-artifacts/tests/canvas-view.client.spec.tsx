@@ -10,6 +10,7 @@ import type { ArtifactBoard, ArtifactBoardLayout } from '@deepseek-ai/dsh-artifa
 import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
 import { BoardCanvas, NUDGE_SAVE_DELAY_MS, VIEW_ANIMATION_MS, type BoardCanvasHandle, type BoardCanvasProps } from '../src/client/BoardCanvas.tsx'
 import { canvasKeys } from '../src/client/CanvasToolbar.tsx'
+import { sameView } from '../src/client/build/camera.ts'
 import type { CanvasCommand } from '../src/client/canvas-input.ts'
 import { en } from '../src/client/locales.ts'
 
@@ -749,4 +750,51 @@ it('opens a board menu and a background menu on right-click', () => {
   rerender({ onArrange: undefined })
   fireEvent.contextMenu(hit('b'), { clientX: 0, clientY: 0 })
   expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: en.menuResetSize }).disabled).toBe(true)
+})
+
+it('follows a camera each display frame until the user moves the view, and draws the build overlay', () => {
+  const release = vi.fn()
+  let goal: { x: number; y: number; zoom: number } | undefined = { x: 100, y: 50, zoom: 1 }
+  const follow = { goal: () => goal, release }
+  const { transform, canvas, rerender, handle } = setup({
+    follow, overlay: <i data-testid="overlay" />, labelExtra: board => <b>{`extra ${board.id}`}</b>, pending: new Set(['a']),
+  })
+  expect(screen.getByTestId('overlay')).toBeTruthy()
+  expect(screen.getByText('extra b')).toBeTruthy()
+  expect(document.querySelector('[data-board="a"]')!.hasAttribute('data-pending')).toBe(true)
+  expect(document.querySelector('[data-board="b"]')!.hasAttribute('data-pending')).toBe(false)
+  const start = transform()
+  advance(0)
+  expect(transform()).toEqual(start)
+  advance(50)
+  expect(transform()).not.toEqual(start)
+  expect(handle().zoom()).toBe(transform().zoom)
+  for (let step = 2; step < 200; step++) advance(step * 50)
+  const reached = transform()
+  expect(sameView(reached, { x: 100, y: 50, zoom: 1 })).toBe(true)
+  // At the goal, or without one, the view stays.
+  advance(10_000)
+  goal = undefined
+  advance(10_050)
+  expect(transform()).toEqual(reached)
+  fireEvent.pointerDown(canvas, { button: 1, pointerId: 3 })
+  fireEvent.pointerUp(canvas, { pointerId: 3 })
+  expect(release).toHaveBeenCalled()
+  rerender({ follow: undefined })
+  expect(frames.size).toBe(0)
+})
+
+it('keeps the view when it has no boards to fit, and toggles the build animation from the background menu', () => {
+  const changes: boolean[] = []
+  const onChange = (enabled: boolean) => { changes.push(enabled) }
+  const { canvas, transform, rerender } = setup({ boards: [], animation: { enabled: true, onChange } })
+  const start = transform()
+  rerender({ boards: [], fitKey: 'two', animation: { enabled: true, onChange } })
+  expect(transform()).toEqual(start)
+  fireEvent.contextMenu(canvas, { clientX: 400, clientY: 300 })
+  fireEvent.click(screen.getByRole('menuitem', { name: en.buildAnimation }))
+  rerender({ boards: [], animation: { enabled: false, onChange } })
+  fireEvent.contextMenu(canvas, { clientX: 400, clientY: 300 })
+  fireEvent.click(screen.getByRole('menuitem', { name: en.buildAnimation }))
+  expect(changes).toEqual([false, true])
 })

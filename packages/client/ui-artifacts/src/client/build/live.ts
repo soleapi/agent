@@ -1,0 +1,359 @@
+/**
+ * Live artifact calls of this Client: the `artifact_create` and `artifact_edit` calls whose cards watched them stream,
+ * with what each has written so far and the build animations that show it. The plugin instance owns one
+ * {@link LiveBuilds}; tool cards report their calls to it, and artifact views and cards read it.
+ *
+ * A call enters when its card first reports it running, so a transcript loaded after the call settled never animates.
+ * A creation opens its canvas beside the conversation once, when it enters. A call's stream session draws its draft
+ * boards and completes when the call publishes; its replay session replays the published version's boards that the
+ * draft could not show, at most once. Turning the build animation off stops every session, which shows everything.
+ */
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { BoardDefaults, CallText, DraftBoard } from './draft.ts'
+import { sameCall } from './draft.ts'
+import type { BuildPalette } from './scheduler.ts'
+import { BuildSession, type BuildBoardHandle, type BuildClock } from './session.ts'
+import type { BuildSettings } from './settings.ts'
+
+/** Browser storage key of the build animation setting. A change an earlier build would misread takes a new key. */
+export const BUILD_ANIMATION_KEY = 'dsh.artifacts.build-animation.v1'
+
+/** Whether live artifact calls play the build animation, kept in this browser; on unless the user turned it off. */
+export interface BuildAnimationSetting {
+  /** @returns whether the animation plays. */
+  readonly enabled: () => boolean
+  /**
+   * Keep the user's choice.
+   * @param enabled - whether the animation plays.
+   */
+  readonly set: (enabled: boolean) => void
+  /**
+   * @param listener - called after the choice changes.
+   * @returns the unsubscriber.
+   */
+  readonly subscribe: (listener: () => void) => () => void
+}
+
+/**
+ * Keep the build animation setting in a store.
+ * @param store - the store, usually persisted; its value may be anything JSON can hold, and only `false` turns the
+ *   animation off.
+ * @returns the setting.
+ */
+export function createBuildAnimation(store: SnapshotStore<unknown>): BuildAnimationSetting {
+  return {
+    enabled: () => store.getSnapshot() !== false,
+    set: (enabled) => { store.set(enabled) },
+    subscribe: listener => store.subscribe(listener),
+  }
+}
+
+/**
+ * Where a call is:
+ *
+ * - `running`: the model is writing it or the tool runs it.
+ * - `published`: it published `published.version` of `published.id`.
+ * - `failed`: it ended without publishing.
+ */
+export type LivePhase = 'running' | 'published' | 'failed'
+
+/** What a card reports about its call on each change. */
+export interface CallReport {
+  readonly callId: string
+  readonly sessionId: string
+  readonly phase: LivePhase
+  /** What the call has written so far. */
+  readonly text: CallText
+  /** The published artifact and version, once `phase` is `published`. */
+  readonly published?: { readonly id: string; readonly version: number } | undefined
+}
+
+/** A draft board's part in its call's stream session. */
+export interface StreamBoard {
+  readonly handle: BuildBoardHandle
+  /** Id of the board in the session's frames, which differs from the canvas board's after a takeover. */
+  readonly board: string
+  /** Entry path the board was first drawn for. */
+  readonly entry: string
+}
+
+/** One live call; see the module description. */
+export class LiveCall {
+  /** What the call has written so far. */
+  text: CallText
+  /** Whether the call still runs, published a version, or failed. */
+  phase: LivePhase = 'running'
+  /** The version the call published, once it did. */
+  published: { readonly id: string; readonly version: number } | undefined
+  /** Session drawing the call's draft boards, once a view showed them. */
+  stream: BuildSession | undefined
+  /** Session replaying the published version, once a view loaded it. */
+  replay: BuildSession | undefined
+  /** Whether a view started the published version's replay, or found it had nothing to replay. */
+  replayed = false
+  /** Canvas scale of the view showing the call, which the sessions measure on-screen distances with. */
+  zoom: () => number = () => 1
+  /** The stream session's boards by canvas board id. */
+  readonly streamBoards = new Map<string, StreamBoard>()
+  private readonly listeners = new Set<() => void>()
+  private revision = 0
+
+  /**
+   * @param callId - the tool call id.
+   * @param sessionId - the session the call runs in.
+   * @param text - what the call has written when it enters.
+   */
+  constructor(readonly callId: string, readonly sessionId: string, text: CallText) {
+    this.text = text
+  }
+
+  /** The id of the artifact the call creates or edits: the edited one from its arguments, else the published one. */
+  get artifact(): string | undefined {
+    return this.published?.id ?? this.text.artifact
+  }
+
+  /**
+   * The session whose animation still plays, the stream session first.
+   * @returns the session, or undefined when neither plays.
+   */
+  active(): BuildSession | undefined {
+    if (this.stream !== undefined && !this.stream.finished) return this.stream
+    return this.replay !== undefined && !this.replay.finished ? this.replay : undefined
+  }
+
+  /**
+   * Follow the call's changes: its text, phase, and sessions.
+   * @param listener - called after each change.
+   * @returns the unsubscriber.
+   */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * The call's revision, for `useSyncExternalStore`.
+   * @returns a number that changes with every change of the call.
+   */
+  version(): number {
+    return this.revision
+  }
+
+  /** Tell subscribers the call changed. */
+  changed(): void {
+    this.revision += 1
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+/** What the registry needs from the plugin instance. */
+export interface LiveBuildsOptions {
+  /** Open a creation's canvas beside the conversation of its session. */
+  readonly openCall: (call: LiveCall) => void
+  /** Build animation Config values now. */
+  readonly settings: () => BuildSettings
+  readonly animation: BuildAnimationSetting
+  /** Read the Host's board defaults. */
+  readonly defaults: () => Promise<BoardDefaults>
+  readonly clock: BuildClock
+  /** Whether the user prefers reduced motion now. */
+  readonly reducedMotion: () => boolean
+  readonly palette: BuildPalette
+}
+
+/** The live calls of one Client; see the module description. */
+export class LiveBuilds {
+  private readonly calls = new Map<string, LiveCall>()
+  private readonly listeners = new Set<() => void>()
+  private revision = 0
+  private loaded: BoardDefaults | undefined
+  private loading: Promise<void> | undefined
+
+  /** @param options - canvas opener, settings, animation setting, board defaults, clock, motion preference, palette. */
+  constructor(private readonly options: LiveBuildsOptions) {}
+
+  /** The build animation setting. */
+  get animation(): BuildAnimationSetting {
+    return this.options.animation
+  }
+
+  /**
+   * The build animation's Config values now.
+   * @returns the settings.
+   */
+  settings(): BuildSettings {
+    return this.options.settings()
+  }
+
+  /**
+   * Take a card's report. A call enters only while running; a creation then opens its canvas. A published call
+   * completes its stream session; a failed one stops it.
+   * @param report - the call's id, session, phase, text, and publication.
+   */
+  report(report: CallReport): void {
+    let call = this.calls.get(report.callId)
+    if (call === undefined) {
+      if (report.phase !== 'running') return
+      call = new LiveCall(report.callId, report.sessionId, report.text)
+      this.calls.set(report.callId, call)
+      this.changed()
+      if (report.text.toolName === 'artifact_create') this.options.openCall(call)
+      call.changed()
+      return
+    }
+    const textChanged = !sameCall(call.text, report.text)
+    if (textChanged) call.text = report.text
+    if (call.phase !== 'running' || report.phase === 'running') {
+      if (textChanged) call.changed()
+      return
+    }
+    call.phase = report.phase
+    call.published = report.published
+    if (report.phase === 'published') call.stream?.complete()
+    else call.stream?.stop()
+    this.changed()
+    call.changed()
+  }
+
+  /**
+   * The live call of a tool call.
+   * @param callId - a tool call id.
+   * @returns the live call, or undefined for a call that never entered.
+   */
+  call(callId: string): LiveCall | undefined {
+    return this.calls.get(callId)
+  }
+
+  /**
+   * The live creation that published an artifact.
+   * @param artifact - artifact id.
+   * @returns the call, or undefined when no live creation published it.
+   */
+  creator(artifact: string): LiveCall | undefined {
+    return [...this.calls.values()].find(call => call.text.toolName === 'artifact_create' && call.published?.id === artifact)
+  }
+
+  /**
+   * The newest live edit of an artifact that is still worth showing: running, or published with its animation or
+   * replay still to come.
+   * @param artifact - artifact id.
+   * @returns the call, or undefined.
+   */
+  editOf(artifact: string): LiveCall | undefined {
+    let found: LiveCall | undefined
+    for (const call of this.calls.values()) {
+      if (call.text.toolName !== 'artifact_edit' || call.artifact !== artifact || call.phase === 'failed') continue
+      if (call.phase === 'running' || !call.replayed || call.active() !== undefined) found = call
+    }
+    return found
+  }
+
+  /**
+   * Create a call's stream or replay session with the current settings. Without the animation, or with reduced
+   * motion, its frames show their units at once.
+   * @param call - the call.
+   * @param mode - `stream` for draft boards, `replay` for the published version.
+   * @returns the session, also kept on the call.
+   */
+  session(call: LiveCall, mode: 'stream' | 'replay'): BuildSession {
+    const existing = mode === 'stream' ? call.stream : call.replay
+    if (existing !== undefined) return existing
+    const settings = this.options.settings()
+    const session = new BuildSession({
+      ...settings, mode, palette: this.options.palette, clock: this.options.clock, zoom: () => call.zoom(),
+      reducedMotion: this.options.reducedMotion() || !this.options.animation.enabled(),
+    })
+    if (mode === 'stream') call.stream = session
+    else call.replay = session
+    // A session that ends changes which session the call's card follows.
+    const unsubscribe = session.subscribe((frame) => {
+      if (frame !== undefined) return
+      unsubscribe()
+      call.changed()
+    })
+    if (mode === 'stream' && call.phase === 'published') session.complete()
+    if (mode === 'stream' && call.phase === 'failed') session.stop()
+    call.changed()
+    return session
+  }
+
+  /**
+   * A draft board's part in its call's stream session, added on first use. A creation drafts the Host's default board
+   * until the call names its boards; the first named board with the same entry takes that board over, so the cursors
+   * already drawing it continue on the named board.
+   * @param call - the call.
+   * @param board - the draft board.
+   * @param frame - whether the Layout cursor first draws the board's frame, as for a board the call creates.
+   * @returns the board's handle and its id in the session's frames.
+   */
+  streamBoard(call: LiveCall, board: DraftBoard, frame: boolean): StreamBoard {
+    const known = call.streamBoards.get(board.id)
+    if (known !== undefined) return known
+    const named = new Set(call.text.boards.map(item => item.id))
+    const orphan = [...call.streamBoards].find(([id, item]) => item.entry === board.entry && !named.has(id))
+    if (orphan !== undefined) {
+      call.streamBoards.delete(orphan[0])
+      call.streamBoards.set(board.id, orphan[1])
+      return orphan[1]
+    }
+    const handle = this.session(call, 'stream').board({ id: board.id, name: board.name, width: board.width, height: board.height }, { frame })
+    const added = { handle, board: board.id, entry: board.entry }
+    call.streamBoards.set(board.id, added)
+    return added
+  }
+
+  /**
+   * Turn the build animation on or off; off stops every session, which shows everything at once.
+   * @param enabled - whether the animation plays.
+   */
+  setAnimation(enabled: boolean): void {
+    this.options.animation.set(enabled)
+    if (enabled) return
+    for (const call of this.calls.values()) {
+      call.stream?.stop()
+      call.replay?.stop()
+    }
+  }
+
+  /**
+   * The Host's board defaults, loading them on first use; a view lays out drafts once they arrive.
+   * @returns the defaults, or undefined while they load or after the load failed, in which case the next use loads again.
+   */
+  boardDefaults(): BoardDefaults | undefined {
+    if (this.loaded === undefined && this.loading === undefined) {
+      this.loading = this.options.defaults().then(
+        (defaults) => { this.loaded = defaults },
+        (_error: unknown) => {
+          // Drafts stay hidden without the defaults; the published version still shows once the call ends.
+        },
+      ).finally(() => {
+        this.loading = undefined
+        this.changed()
+      })
+    }
+    return this.loaded
+  }
+
+  /**
+   * Follow the set of live calls and the board defaults.
+   * @param listener - called after a call enters or changes phase, and after the defaults load.
+   * @returns the unsubscriber.
+   */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * The registry's revision, for `useSyncExternalStore`.
+   * @returns a number that changes whenever subscribers are told.
+   */
+  version(): number {
+    return this.revision
+  }
+
+  private changed(): void {
+    this.revision += 1
+    for (const listener of [...this.listeners]) listener()
+  }
+}

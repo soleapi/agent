@@ -1,0 +1,269 @@
+/** The live calls of a Client, the camera that follows their animation, and the address of a creation's canvas. */
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { describe, expect, it, vi } from 'vitest'
+import { callAddress, parseArtifactAddress, parseCallAddress } from '../src/client/address.ts'
+import { fitView } from '../src/client/BoardCanvas.tsx'
+import { cameraGoal, followStep, sameView } from '../src/client/build/camera.ts'
+import type { CallText, DraftBoard } from '../src/client/build/draft.ts'
+import { createBuildAnimation, LiveBuilds, type CallReport, type LiveBuildsOptions } from '../src/client/build/live.ts'
+import type { BuildFrame, UnitView } from '../src/client/build/scheduler.ts'
+import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
+import { BOARD_UNIT } from '../src/client/build/units.ts'
+import { fakeClock } from './build-fixture.client.ts'
+
+/** What a call wrote, over the empty reading of a creation. */
+function text(fields: Partial<CallText> = {}): CallText {
+  return {
+    toolName: 'artifact_create', title: 'Site', artifact: undefined, written: new Map(), writing: undefined, boards: [],
+    filesEnded: false, edits: false, ...fields,
+  }
+}
+
+function report(callId: string, fields: Partial<CallReport> = {}): CallReport {
+  return { callId, sessionId: 's', phase: 'running', text: text(), ...fields }
+}
+
+function registry(options: Partial<LiveBuildsOptions> = {}) {
+  const time = fakeClock()
+  const store = createSnapshotStore<unknown>(true)
+  const openCall = vi.fn()
+  const defaults = vi.fn(async () => ({ width: 1280, height: 800, gap: 80 }))
+  const builds = new LiveBuilds({
+    openCall, settings: () => ABSENT_BUILD_SETTINGS, animation: createBuildAnimation(store), defaults, clock: time.clock,
+    reducedMotion: () => false, palette: BUILD_PALETTE, ...options,
+  })
+  return { builds, openCall, defaults, store, ...time }
+}
+
+function draft(id: string, entry = 'index.html'): DraftBoard {
+  return { id, name: id, kind: 'html', entry, width: 1280, height: 800, x: 0, y: 0, text: '<h1>', scriptBuilt: false }
+}
+
+describe('build animation setting', () => {
+  it('plays unless the user turned it off, and keeps the choice in its store', () => {
+    const store = createSnapshotStore<unknown>({})
+    const setting = createBuildAnimation(store)
+    const listener = vi.fn()
+    const stop = setting.subscribe(listener)
+    expect(setting.enabled()).toBe(true)
+    setting.set(false)
+    expect([setting.enabled(), store.getSnapshot(), listener.mock.calls.length]).toEqual([false, false, 1])
+    stop()
+    setting.set(true)
+    expect([setting.enabled(), listener.mock.calls.length]).toEqual([true, 1])
+  })
+})
+
+describe('live calls', () => {
+  it('admits a call only while it runs, and opens a creation\'s canvas once', () => {
+    const { builds, openCall } = registry()
+    const changed = vi.fn()
+    builds.subscribe(changed)
+    builds.report(report('settled', { phase: 'published', published: { id: 'art_a', version: 1 } }))
+    expect(builds.call('settled')).toBeUndefined()
+    builds.report(report('c1'))
+    const call = builds.call('c1')!
+    expect([call.callId, call.sessionId, call.phase, call.artifact]).toEqual(['c1', 's', 'running', undefined])
+    expect(openCall).toHaveBeenCalledWith(call)
+    const version = builds.version()
+    builds.report(report('c1'))
+    builds.report(report('c1', { text: text({ title: 'Site 2' }) }))
+    expect([openCall.mock.calls.length, call.text.title, builds.version()]).toEqual([1, 'Site 2', version])
+    builds.report(report('edit', { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) }))
+    expect(openCall).toHaveBeenCalledTimes(1)
+    expect(builds.call('edit')!.artifact).toBe('art_a')
+    expect(changed).toHaveBeenCalled()
+  })
+
+  it('completes the stream session on publication and stops it on failure, once', () => {
+    const { builds } = registry()
+    builds.report(report('ok'))
+    builds.report(report('bad'))
+    const ok = builds.call('ok')!
+    const bad = builds.call('bad')!
+    const stream = builds.session(ok, 'stream')
+    const failing = builds.session(bad, 'stream')
+    const complete = vi.spyOn(stream, 'complete')
+    const stop = vi.spyOn(failing, 'stop')
+    builds.report(report('ok', { phase: 'published', published: { id: 'art_ok', version: 1 } }))
+    builds.report(report('bad', { phase: 'failed' }))
+    builds.report(report('ok', { phase: 'failed', text: text({ title: 'Later' }) }))
+    expect([ok.phase, ok.published, ok.artifact, ok.text.title]).toEqual(['published', { id: 'art_ok', version: 1 }, 'art_ok', 'Later'])
+    expect([complete.mock.calls.length, stop.mock.calls.length, bad.phase]).toEqual([1, 1, 'failed'])
+    expect(builds.creator('art_ok')).toBe(ok)
+    expect(builds.creator('art_other')).toBeUndefined()
+  })
+
+  it('creates each session once, completes or stops a stream that starts after its call ended, and tells the call when one ends', () => {
+    const { builds, advance } = registry()
+    builds.report(report('done'))
+    builds.report(report('failed'))
+    const done = builds.call('done')!
+    const failed = builds.call('failed')!
+    builds.report(report('done', { phase: 'published', published: { id: 'art_d', version: 1 } }))
+    builds.report(report('failed', { phase: 'failed' }))
+    const late = builds.session(done, 'stream')
+    expect(builds.session(done, 'stream')).toBe(late)
+    late.board({ id: 'b', name: 'B', width: 100, height: 100 }, { frame: true })
+    advance(4000)
+    expect(late.finished).toBe(true)
+    expect(builds.session(failed, 'stream').finished).toBe(true)
+    const replay = builds.session(done, 'replay')
+    expect([builds.session(done, 'replay'), done.replay]).toEqual([replay, replay])
+    const changed = vi.fn()
+    done.subscribe(changed)
+    expect(done.active()).toBe(replay)
+    replay.stop()
+    expect(changed).toHaveBeenCalled()
+    expect(done.active()).toBeUndefined()
+  })
+
+  it('follows the active session: the stream first, then the replay', () => {
+    const { builds } = registry()
+    builds.report(report('c'))
+    const call = builds.call('c')!
+    expect(call.active()).toBeUndefined()
+    const stream = builds.session(call, 'stream')
+    const replay = builds.session(call, 'replay')
+    expect(call.active()).toBe(stream)
+    stream.stop()
+    expect(call.active()).toBe(replay)
+    const listener = vi.fn()
+    const stop = call.subscribe(listener)
+    stop()
+    call.changed()
+    expect(listener).not.toHaveBeenCalled()
+    expect(call.zoom()).toBe(1)
+  })
+
+  it('finds the newest edit of an artifact worth showing', () => {
+    const { builds } = registry()
+    const edit = (callId: string) => report(callId, { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) })
+    builds.report(report('create', { text: text() }))
+    builds.report(edit('old'))
+    builds.report(edit('new'))
+    builds.report(report('elsewhere', { text: text({ toolName: 'artifact_edit', artifact: 'art_b' }) }))
+    expect(builds.editOf('art_a')?.callId).toBe('new')
+    builds.report(edit('broken'))
+    builds.report({ ...edit('broken'), phase: 'failed' })
+    expect(builds.editOf('art_a')?.callId).toBe('new')
+    builds.report({ ...edit('new'), phase: 'published', published: { id: 'art_a', version: 3 } })
+    expect(builds.editOf('art_a')?.callId).toBe('new')
+    const call = builds.call('new')!
+    call.replayed = true
+    const replay = builds.session(call, 'replay')
+    expect(builds.editOf('art_a')?.callId).toBe('new')
+    replay.stop()
+    expect(builds.editOf('art_a')?.callId).toBe('old')
+    builds.report({ ...edit('old'), phase: 'failed' })
+    expect(builds.editOf('art_a')).toBeUndefined()
+  })
+
+  it('gives each draft board one part in the stream, and lets a named board take over the default board of its entry', () => {
+    const { builds } = registry()
+    builds.report(report('c'))
+    const call = builds.call('c')!
+    const main = builds.streamBoard(call, draft('main'), true)
+    expect(builds.streamBoard(call, draft('main'), true)).toBe(main)
+    call.text = text({ boards: [{ id: 'desktop', entry: 'index.html' }, { id: 'phone', entry: 'index.html' }] })
+    const desktop = builds.streamBoard(call, draft('desktop'), true)
+    expect(desktop).toBe(main)
+    expect(desktop.board).toBe('main')
+    const phone = builds.streamBoard(call, draft('phone'), true)
+    expect(phone.board).toBe('phone')
+    expect([...call.streamBoards.keys()]).toEqual(['desktop', 'phone'])
+  })
+
+  it('stops every session when the animation is turned off, and plays none while it is off or motion is reduced', () => {
+    const reduced = { value: false }
+    const { builds, store } = registry({ reducedMotion: () => reduced.value })
+    builds.report(report('c'))
+    const call = builds.call('c')!
+    const stream = builds.session(call, 'stream')
+    const replay = builds.session(call, 'replay')
+    builds.setAnimation(true)
+    expect([stream.finished, replay.finished, store.getSnapshot()]).toEqual([false, false, true])
+    builds.setAnimation(false)
+    expect([stream.finished, replay.finished, builds.animation.enabled()]).toEqual([true, true, false])
+    builds.report(report('d'))
+    const handle = builds.streamBoard(builds.call('d')!, draft('x'), true)
+    expect(builds.call('d')!.stream!.current).toBeUndefined()
+    expect(handle.board).toBe('x')
+    builds.setAnimation(true)
+    reduced.value = true
+    builds.report(report('e'))
+    builds.streamBoard(builds.call('e')!, draft('y'), true)
+    expect(builds.call('e')!.stream!.current).toBeUndefined()
+    expect(builds.settings()).toBe(ABSENT_BUILD_SETTINGS)
+  })
+
+  it('loads the Host\'s board defaults once, and again after a failed load', async () => {
+    const defaults = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ width: 1, height: 2, gap: 3 })
+    const { builds } = registry({ defaults })
+    const changed = vi.fn()
+    builds.subscribe(changed)
+    expect(builds.boardDefaults()).toBeUndefined()
+    expect(builds.boardDefaults()).toBeUndefined()
+    await vi.waitFor(() => { expect(changed).toHaveBeenCalledTimes(1) })
+    expect(builds.boardDefaults()).toBeUndefined()
+    await vi.waitFor(() => { expect(builds.boardDefaults()).toEqual({ width: 1, height: 2, gap: 3 }) })
+    expect(defaults).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('camera', () => {
+  const viewport = { width: 1000, height: 600 }
+  const boards = new Map([['a', { x: 0, y: 0, width: 1200, height: 800 }], ['b', { x: 1400, y: 0, width: 400, height: 800 }]])
+  const unitView = (board: string, id: string, y: number): UnitView => ({
+    board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0,
+  })
+  const frame = (fields: Partial<BuildFrame>): BuildFrame => ({
+    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,
+    boards: [{ id: 'a', name: 'A', width: 1200, avatars: [], drawn: 0, total: 1 }], ...fields,
+  })
+
+  it('shows every board when a board starts, between units, and at the end, and follows the region being drawn otherwise', () => {
+    const whole = fitView({ x: 0, y: 0, width: 1200, height: 800 }, viewport)
+    expect(cameraGoal(frame({}), boards, viewport, fitView)).toEqual(whole)
+    expect(cameraGoal(frame({ units: [unitView('a', BOARD_UNIT, 0)] }), boards, viewport, fitView)).toEqual(whole)
+    expect(cameraGoal(frame({ units: [unitView('a', '1:p', 300)], done: true }), boards, viewport, fitView)).toEqual(whole)
+    const followed = cameraGoal(frame({ units: [unitView('a', '1:p', 300), unitView('a', '2:p', 500), unitView('gone', '3:p', 0)] }), boards, viewport, fitView)!
+    expect(followed.zoom).toBeCloseTo(0.625)
+    expect(followed.x).toBeCloseTo(500 - 600 * 0.625)
+    expect(followed.y).toBeCloseTo(150 - 300 * 0.625)
+    // Wide regions never zoom past 100%.
+    const narrow = new Map([['a', { x: 0, y: 0, width: 200, height: 800 }]])
+    expect(cameraGoal(frame({ units: [unitView('a', '1:p', 0)] }), narrow, viewport, fitView)!.zoom).toBe(1)
+    expect(cameraGoal(frame({ boards: [] }), boards, viewport, fitView)).toBeUndefined()
+    expect(cameraGoal(frame({ boards: [{ id: 'unplaced', name: 'U', width: 1, avatars: [], drawn: 0, total: 1 }] }), boards, viewport, fitView)).toBeUndefined()
+  })
+
+  it('eases the zoom in log space and the centre linearly, by 1 − e^(−3·dt), and treats a stalled frame as 50 ms', () => {
+    const from = { x: 0, y: 0, zoom: 0.25 }
+    const to = { x: -400, y: -300, zoom: 1 }
+    expect(followStep(from, to, 0, viewport)).toEqual(from)
+    const step = followStep(from, to, 0.05, viewport)
+    const k = 1 - Math.exp(-0.15)
+    expect(step.zoom).toBeCloseTo(Math.exp(Math.log(0.25) * (1 - k)))
+    expect(followStep(from, to, 5, viewport)).toEqual(step)
+    expect(followStep(from, to, -1, viewport)).toEqual(from)
+    let view = from
+    for (let index = 0; index < 400; index++) view = followStep(view, to, 0.05, viewport)
+    expect(sameView(view, to)).toBe(true)
+    expect(sameView(from, to)).toBe(false)
+    expect(sameView(from, { ...from, x: 1 })).toBe(false)
+    expect(sameView(from, { ...from, y: 1 })).toBe(false)
+    expect(sameView(from, { ...from, zoom: 0.26 })).toBe(false)
+  })
+})
+
+describe('call canvas address', () => {
+  it('names a running call, which no artifact address parses as', () => {
+    const address = callAddress('call/1 x')
+    expect(address).toBe('dsh-resource://artifact/call/call%2F1%20x')
+    expect([parseCallAddress(address), parseArtifactAddress(address)]).toEqual(['call/1 x', undefined])
+    expect(parseCallAddress('dsh-resource://artifact/call/')).toBeUndefined()
+    expect(parseCallAddress('dsh-resource://artifact/call/%E0%A4%A')).toBeUndefined()
+    expect(parseCallAddress('dsh-resource://artifact/art_k1_0123abcd')).toBeUndefined()
+  })
+})

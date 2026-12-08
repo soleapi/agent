@@ -1,11 +1,15 @@
-/** Right sidebar tab of one artifact and its title. */
+/** Right sidebar tab of one artifact, or of the canvas a running creation opened, and its title. */
+import { useEffect, useState } from 'react'
+import type { ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, SessionIdOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
-import { parseArtifactAddress } from './address.ts'
+import { parseArtifactAddress, parseCallAddress } from './address.ts'
 import { ArtifactView } from './ArtifactView.tsx'
+import type { LiveBuilds } from './build/live.ts'
 import type { ArtifactData } from './data.ts'
 import type { LibrarySnapshot } from './library-source.ts'
+import { useLiveCall } from './LiveCanvas.tsx'
 import type { NS } from './locales.ts'
 import { ABSENT_PAGE_HEIGHT_LIMIT } from './page-height.ts'
 import { ViewStatus } from './ViewStatus.tsx'
@@ -20,6 +24,44 @@ export interface ArtifactTabInjected {
   readonly data: ArtifactData
   /** Add a request to a session's composer; undefined while no conversation input is available. */
   readonly discuss: ((sessionId: SessionIdOf, prompt: string) => void) | undefined
+  /** The live calls of this Client; absent where no build plays. */
+  readonly builds?: LiveBuilds | undefined
+}
+
+/**
+ * The artifact a call created, for a call canvas whose call this Client no longer knows, as after a reload: the
+ * artifact of the tab's session whose first version the call wrote.
+ * @param callId - the call the tab's address names; undefined for an artifact address.
+ * @param known - whether the call is live, so its published artifact is known without a search.
+ * @param sessionId - the tab's session.
+ * @param artifacts - the library listing, or null before it arrives.
+ * @param data - data access.
+ * @returns the artifact id, undefined while searching, or null when no artifact of the session came from the call.
+ */
+function useCallArtifact(
+  callId: string | undefined, known: boolean, sessionId: string, artifacts: readonly ArtifactRecord[] | null | undefined,
+  data: ArtifactData,
+): string | null | undefined {
+  const [found, setFound] = useState<{ readonly callId: string; readonly id: string | null } | undefined>(undefined)
+  const searching = callId !== undefined && !known && artifacts !== null && artifacts !== undefined
+  const candidates = searching ? artifacts.filter(artifact => artifact.sessionId === sessionId).map(artifact => artifact.id).join(' ') : ''
+  useEffect(() => {
+    if (!searching) return undefined
+    const stale = new AbortController()
+    void (async () => {
+      for (const id of candidates === '' ? [] : candidates.split(' ')) {
+        const versions = await data.versions(id).catch((_error: unknown) => [])
+        if (stale.signal.aborted) return
+        if (versions.some(entry => entry.version === 1 && entry.author.kind === 'agent' && entry.author.callId === callId)) {
+          setFound({ callId, id })
+          return
+        }
+      }
+      setFound({ callId, id: null })
+    })()
+    return () => { stale.abort() }
+  }, [searching, candidates, callId, data])
+  return found !== undefined && found.callId === callId ? found.id : undefined
 }
 
 /** Registration shares of the tab body. */
@@ -28,43 +70,57 @@ export type ArtifactTabProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLoc
 /**
  * Show the artifact the tab's address names, following its newest version, comment count, and board positions, with its
  * pages following the application's light or dark theme. Comment and fix requests go to this tab's session composer,
- * and a docked tab can move itself to a floating panel.
+ * and a docked tab can move itself to a floating panel. A call canvas address shows the live call's canvas, then the
+ * artifact it published; when this Client no longer knows the call, the tab shows the artifact the call created.
  * @param props - tab navigation and actions, the session, library mirror, application theme, data access, hand-off,
- *   and copy.
+ *   live calls, and copy.
  * @returns the artifact view, or the missing state for an unknown address.
  */
-export function ArtifactTab({ useTabInfo, useLibrary, usePageHeightLimit, useTheme, data, discuss, sessionId, t }: ArtifactTabProps) {
+export function ArtifactTab(
+  { useTabInfo, useLibrary, usePageHeightLimit, useTheme, data, discuss, builds, sessionId, t }: ArtifactTabProps,
+) {
   const pageHeightLimit = usePageHeightLimit(value => value) ?? ABSENT_PAGE_HEIGHT_LIMIT
   const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const { tab, panel } = useTabInfo()
   const { actions, navigation: { address } } = tab
-  const id = parseArtifactAddress(address)
+  const callId = parseCallAddress(address)
+  const live = useLiveCall(builds, callId, undefined)
+  const artifacts = useLibrary(snapshot => snapshot.artifacts)
+  const created = useCallArtifact(callId, live !== undefined, sessionId, artifacts, data)
+  const id = callId === undefined ? parseArtifactAddress(address) : live?.published?.id ?? created ?? undefined
   const head = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.head)
   const openComments = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.openComments)
   const layoutRevision = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.layoutRevision)
-  if (id === undefined) return <ViewStatus state="missing" t={t} />
+  if (callId === undefined ? id === undefined : live === undefined && created !== undefined && id === undefined) {
+    return <ViewStatus state="missing" t={t} />
+  }
+  if (id === undefined && live === undefined) return <ViewStatus state="loading" t={t} />
   const popOut = panel.isFloating ? undefined : () => {
     actions.openResource(address, { destination: 'float' })
     actions.close()
   }
   return (
-    <ArtifactView key={id} id={id} head={head} openComments={openComments} layoutRevision={layoutRevision} data={data}
+    <ArtifactView key={callId === undefined ? id : address} id={id} builds={builds} callId={live === undefined ? undefined : callId}
+      head={head} openComments={openComments} layoutRevision={layoutRevision} data={data}
       pageHeightLimit={pageHeightLimit} theme={theme} t={t} popOut={popOut}
       discuss={discuss === undefined ? undefined : (prompt) => { discuss(sessionId, prompt) }} />
   )
 }
 
 /** Registration shares of the tab title. */
-export type ArtifactTabTitleProps = PropsRuntime<'sidebar.right.pane.tab.title'> & InjectFace<{ readonly hooks: Pick<ArtifactTabInjected['hooks'], 'library'> }>
+export type ArtifactTabTitleProps = PropsRuntime<'sidebar.right.pane.tab.title'>
+  & InjectFace<{ readonly hooks: Pick<ArtifactTabInjected['hooks'], 'library'>; readonly builds?: LiveBuilds | undefined }>
 
 /**
- * Title the tab with the artifact's newest title.
- * @param props - tab navigation and the library mirror.
+ * Title the tab with the artifact's newest title; a call canvas takes its call's title while the call runs.
+ * @param props - tab navigation, the library mirror, and live calls.
  * @returns the title text.
  */
-export function ArtifactTabTitle({ useTabInfo, useLibrary }: ArtifactTabTitleProps) {
+export function ArtifactTabTitle({ useTabInfo, useLibrary, builds }: ArtifactTabTitleProps) {
   const tab = useTabInfo().tab
-  const id = parseArtifactAddress(tab.navigation.address)
+  const callId = parseCallAddress(tab.navigation.address)
+  const live = useLiveCall(builds, callId, undefined)
+  const id = callId === undefined ? parseArtifactAddress(tab.navigation.address) : live?.published?.id
   const title = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.title)
-  return <>{title ?? tab.title}</>
+  return <>{title ?? live?.text.title ?? tab.title}</>
 }

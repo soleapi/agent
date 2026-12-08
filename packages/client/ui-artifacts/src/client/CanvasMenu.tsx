@@ -35,17 +35,30 @@ export interface CanvasMenuProps extends PropsLocale<typeof NS> {
   readonly onCommand: (command: CanvasCommand) => void
   /** Open the keyboard shortcut sheet. */
   readonly onShortcuts: () => void
+  /** The build animation setting the background menu toggles; absent where no build plays. */
+  readonly animation?: CanvasAnimationToggle | undefined
+}
+
+/** The build animation setting as the background menu shows it. */
+export interface CanvasAnimationToggle {
+  readonly enabled: boolean
+  /**
+   * Keep the user's choice.
+   * @param enabled - whether live artifact calls play the build animation.
+   */
+  readonly onChange: (enabled: boolean) => void
 }
 
 /**
  * Show the board menu (zoom to the board, show it filling the panel, comment at the point, reset its position or
- * size) or the background menu (zoom to fit, zoom to 100%, keyboard shortcuts) at the pointer. A reset is disabled
+ * size) or the background menu (zoom to fit, zoom to 100%, keyboard shortcuts, and, where given, the build animation
+ * toggle, checked while on) at the pointer. A reset is disabled
  * while the board has no user value to reset or boards cannot change.
  * @param props - the target, the layout, callbacks, keycaps, and copy.
  * @returns the menu, closed while there is no target.
  */
 export function CanvasMenu(props: CanvasMenuProps) {
-  const { target, onClose, layout, canArrange, keys, onZoomBoard, onFill, onComment, onReset, onCommand, onShortcuts, t } = props
+  const { target, onClose, layout, canArrange, keys, onZoomBoard, onFill, onComment, onReset, onCommand, onShortcuts, animation, t } = props
   const entry = target?.board === undefined ? undefined : layout.find(candidate => candidate.board === target.board.id)
   const items: readonly MenuEntry[] = target?.board === undefined
     ? [
@@ -53,6 +66,10 @@ export function CanvasMenu(props: CanvasMenuProps) {
       { id: 'zoom100', label: t('zoomTo', { percent: 100 }), shortcut: { keys: keys.zoom100 } },
       { type: 'separator', id: 'sheet-separator' },
       { id: 'shortcuts', label: t('shortcutsTitle'), shortcut: { keys: keys.shortcuts } },
+      ...animation === undefined ? [] : [
+        { type: 'separator', id: 'animation-separator' } as const,
+        { id: 'build-animation', label: t('buildAnimation') },
+      ],
     ]
     : [
       { id: 'zoom-board', label: t('menuZoomBoard'), shortcut: { keys: keys.selection } },
@@ -67,6 +84,7 @@ export function CanvasMenu(props: CanvasMenuProps) {
     // The menu opens only with a target; without a board it is the background menu.
     if (target?.board === undefined) {
       if (id === 'shortcuts') onShortcuts()
+      else if (id === 'build-animation') animation?.onChange(!animation.enabled)
       else onCommand(id === 'fit' ? 'fit' : 'zoom100')
       return
     }
@@ -81,6 +99,7 @@ export function CanvasMenu(props: CanvasMenuProps) {
   return (
     <Menu open={target !== undefined} anchor={null}
       anchorPoint={target === undefined ? undefined : { x: target.clientX, y: target.clientY }}
-      portal contextual autoFocus items={items} onSelect={select} onClose={onClose} />
+      portal contextual autoFocus items={items} onSelect={select} onClose={onClose}
+      selectedIds={animation?.enabled === true ? ['build-animation'] : undefined} />
   )
 }

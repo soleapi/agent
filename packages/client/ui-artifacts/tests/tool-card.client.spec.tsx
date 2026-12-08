@@ -12,6 +12,10 @@ import { ArtifactToolCard, cardMeta, type ArtifactToolCardProps } from '../src/c
 import { TurnCards } from '../src/client/turn-cards.ts'
 import { FRAME_CSP } from '../src/client/frame/document.ts'
 import { en } from '../src/client/locales.ts'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createBuildAnimation, LiveBuilds } from '../src/client/build/live.ts'
+import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
+import { fakeClock } from './build-fixture.client.ts'
 import { themeSource } from './view-fixture.client.ts'
 
 vi.mock('../src/client/frame/fonts/font-archivo.ts', () => ({ default: '@font-face{font-family:"Archivo"}' }))
@@ -402,5 +406,67 @@ describe('once a call settles', () => {
       expect(failed).not.toHaveBeenCalled()
       cleanup()
     }
+  })
+})
+
+describe('with live builds', () => {
+  function registry() {
+    const time = fakeClock()
+    const openCall = vi.fn()
+    const builds = new LiveBuilds({
+      openCall, settings: () => ABSENT_BUILD_SETTINGS, animation: createBuildAnimation(createSnapshotStore<unknown>(true)),
+      defaults: () => new Promise(() => {}), clock: time.clock, reducedMotion: () => false, palette: BUILD_PALETTE,
+    })
+    return { builds, openCall, ...time }
+  }
+  const live = (stage: Stage, builds: LiveBuilds, open: (id: string) => void, callId = 'c') =>
+    <ArtifactToolCard {...cardProps(stage, open)} builds={builds} callId={callId} sessionId={'s' as ArtifactToolCardProps['sessionId']} />
+
+  it('reports the call as it runs, shows the team in place of the preview, and leaves a creation on the canvas it opened', () => {
+    const { builds, openCall, advance: tick } = registry()
+    const open = vi.fn()
+    const args = new PartialArguments()
+    args.append('{"title":"Site","files":[{"path":"index.html","content":"<h1>Hi')
+    const view = render(live({ phase: 'preparing', block: { args } }, builds, open))
+    const call = builds.call('c')!
+    expect(call.text.title).toBe('Site')
+    expect(openCall).toHaveBeenCalledWith(call)
+    act(() => {
+      builds.session(call, 'stream').board({ id: 'main', name: 'Site', width: 1280, height: 800 }, { frame: true })
+      tick(100)
+    })
+    expect(screen.getByRole('group', { name: en.buildTeam })).toBeTruthy()
+    expect(frame()).toBeNull()
+    expect(tail()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.livePreview }))
+    expect(tail()).not.toBeNull()
+    view.rerender(live({ phase: 'result', block: { isError: false, content: [], meta: { ...META, version: 1 } } }, builds, open))
+    expect(call.published).toEqual({ id: META.id, version: 1 })
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.getByRole('group', { name: en.buildTeam })).toBeTruthy()
+    act(() => { tick(10_000) })
+    expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
+  })
+
+  it('opens a live edit once published, reports a failure, and reports nothing for a call it never saw run', () => {
+    const { builds, advance: tick } = registry()
+    const open = vi.fn()
+    const args = new PartialArguments()
+    args.append('{"id":"art_k1_0123abcd","write":[{"path":"index.html","content":"<h1>')
+    const edit = render(live({ phase: 'preparing', toolName: 'artifact_edit', block: { args } }, builds, open, 'e'))
+    act(() => {
+      builds.session(builds.call('e')!, 'stream').board({ id: 'main', name: 'Todo', width: 1280, height: 800 }, { frame: true })
+      tick(100)
+    })
+    expect(screen.getByRole('button', { name: en.livePreview })).toBeTruthy()
+    edit.rerender(live({ phase: 'result', toolName: 'artifact_edit', block: { isError: false, content: [], meta: META } }, builds, open, 'e'))
+    expect(open).toHaveBeenCalledWith(META.id)
+    cleanup()
+    const failing = render(live({ phase: 'preparing', block: { args: PartialArguments.EMPTY } }, builds, open, 'f'))
+    failing.rerender(live({ phase: 'result', block: { isError: true, content: [] } }, builds, open, 'f'))
+    expect(builds.call('f')!.phase).toBe('failed')
+    cleanup()
+    render(live({ phase: 'result', block: { isError: false, content: [], meta: META } }, builds, open, 'old'))
+    expect(builds.call('old')).toBeUndefined()
   })
 })

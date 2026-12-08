@@ -12,6 +12,7 @@ import { ArtifactToolCard, type ArtifactToolCardInjected } from '../src/client/A
 import { apply, inject } from '../src/client/index.ts'
 import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
+import { LiveBuilds } from '../src/client/build/live.ts'
 import { LIBRARY_PANEL } from '../src/client/mount.ts'
 import { Config, apply as hostApply } from '../src/index.ts'
 
@@ -36,6 +37,7 @@ async function fixture() {
     snapshot: ok({ files: [] }), versions: ok([]), storage: ok({ k: 'v' }), writeStorage: ok(1), pin: ok({}), delete: ok(undefined),
     comments: ok([]), addComment: ok({ id: 'c_1' }), resolveComments: ok([]), reportProblems: ok(undefined), publish: ok({ version: 2 }),
     restore: ok({ version: 3 }), ask: ok('answer'), layout: ok([]), arrangeBoards: ok([{ board: 'b', x: 1, y: 2 }]),
+    boardDefaults: ok({ width: 1280, height: 800, gap: 80 }),
   }
   ctx.provide('remote.artifacts', remote)
   const unregister = vi.fn()
@@ -81,6 +83,7 @@ it('registers every contribution and withdraws them on disposal', async () => {
     const definition = b.register.mock.calls[0]![0]
     expect(definition.canOpen('dsh-resource://artifact/art_k1_0123abcd')).toBe(true)
     expect(definition.canOpen('dsh-resource://artifact/nope')).toBe(false)
+    expect(definition.canOpen('dsh-resource://artifact/call/call_1')).toBe(true)
     expect(definition.title()).toBe('Artifact')
     await fiber.dispose()
     expect(entry(b.ctx, 'main', LibraryPage)).toBeUndefined()
@@ -102,6 +105,19 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     const card: Partial<ArtifactToolCardInjected> | undefined = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)?.inject?.()
     card!.open!('art_k1_0123abcd')
     expect(b.openResource).toHaveBeenCalledWith('dsh-resource://artifact/art_k1_0123abcd')
+    // A running creation opens its canvas, which then shows the artifact it published.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+    const builds = card!.builds!
+    const text = { toolName: 'artifact_create', title: 'T', artifact: undefined, written: new Map([['index.html', '<h1>']]), writing: 'index.html', boards: [], filesEnded: false, edits: false }
+    builds.report({ callId: 'call_1', sessionId: 's', phase: 'running', text })
+    expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1')
+    await vi.waitFor(() => { expect(builds.boardDefaults()).toEqual({ width: 1280, height: 800, gap: 80 }) })
+    builds.streamBoard(builds.call('call_1')!, { id: 'main', name: 'T', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0, text: '<h1>', scriptBuilt: false }, true)
+    expect(builds.settings().unitLimit).toBeGreaterThan(0)
+    builds.report({ callId: 'call_1', sessionId: 's', phase: 'published', text, published: { id: 'art_k1_0123abcd', version: 1 } })
+    card!.open!('art_k1_0123abcd')
+    expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1')
+    vi.unstubAllGlobals()
     const tabInjected: Partial<ArtifactTabInjected> | undefined = entry(b.ctx, 'sidebar.right.pane.tab', ArtifactTab)?.inject?.()
     const data = tabInjected!.data!
     await expect(data.storage('a')).resolves.toEqual({ k: 'v' })
@@ -113,7 +129,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     data.openLink('https://example.com/')
     data.openLink('javascript:alert(1)')
     expect(opened.mock.calls).toEqual([['https://example.com/', '_blank', 'noopener,noreferrer']])
-    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object })
+    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object, builds: expect.any(LiveBuilds) as object })
     const channel = { port: undefined as MessagePort | undefined }
     const target = { postMessage: (_message: object, _origin: string, transfer: MessagePort[]) => { channel.port = transfer[0] } }
     const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { mode: 'interactive', handlers: { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() } })
