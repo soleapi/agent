@@ -24,8 +24,9 @@ import { PageAsk } from './ask.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import { ArtifactStore, BOARD_EXTENSIONS, placeBoard, type VersionInput } from './store.ts'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem,
-  ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
+  ArtifactAuthor, ArtifactBoard, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId,
+  ArtifactProblem, ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary,
+  BoardKind,
 } from './types.ts'
 
 export type * from './types.ts'
