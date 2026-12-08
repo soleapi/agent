@@ -1,5 +1,5 @@
 /** Shared fixtures of the artifact view specs: versions, boards, comments, and an in-memory data layer. */
-import { act, fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
   ArtifactAuthor, ArtifactBoard, ArtifactBoardPosition, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactSnapshot,
@@ -50,22 +50,14 @@ globalThis.ResizeObserver = class {
 export const NONCE = 'nonce-fixed'
 
 /**
- * Post the runtime's request for the channel from a frame's window, as its document does while it parses.
+ * Post the runtime's request for the channel from a frame's window, as its document does while it parses. The frame
+ * listens from the commit that inserts it, so a spec may post as soon as the frame is in the document.
  * @param frame - the board frame.
  * @param nonce - the nonce the request carries.
  */
 export function hello(frame: HTMLElement, nonce = NONCE): void {
   const source = (frame as HTMLIFrameElement).contentWindow
   window.dispatchEvent(new MessageEvent('message', { data: { type: 'dsh-artifact-hello', nonce }, source }))
-}
-
-/**
- * Let React run the effects of renders that happened while a query waited, such as the one that inserted a frame, so
- * the frame listens for its document's request before a spec posts one.
- * @returns after those effects ran.
- */
-export async function settled(): Promise<void> {
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 
 export function board(id: string, kind: ArtifactBoard['kind'], entry: string, x = 0): ArtifactBoard {
@@ -78,7 +70,7 @@ const AUTHORS: Readonly<Record<'agent' | 'user' | 'restore', ArtifactAuthor>> = 
 
 export function snapshot(version: number, boards: ArtifactBoard[], files: Record<string, string>, author: keyof typeof AUTHORS = 'agent', title = 'Todo'): ArtifactSnapshot {
   return {
-    artifact: { id: ID, title, boards: boards.length, kinds: ['html'], head: version, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 },
+    artifact: { id: ID, title, boards: boards.length, kinds: ['html'], head: version, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1, layoutRevision: 0 },
     version: { artifact: ID, version, title, boards, files: [], author: AUTHORS[author], createdAt: 1 },
     files: Object.entries(files).map(([path, text]) => ({ path, text })),
   }

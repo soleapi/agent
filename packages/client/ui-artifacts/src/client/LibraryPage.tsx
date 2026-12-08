@@ -12,11 +12,13 @@ import type { LibrarySnapshot } from './library-source.ts'
 import { LibraryThumbnail } from './LibraryThumbnail.tsx'
 import type { NS } from './locales.ts'
 import { ABSENT_PAGE_HEIGHT_LIMIT } from './page-height.ts'
-import { LoadSlots, PreviewCache } from './thumbnail.ts'
+import { PreviewCache, ThumbnailSlots } from './thumbnail.ts'
 import css from './LibraryPage.module.css'
 
 /** Thumbnail loading slots while the Host sends no `thumbnailLoads`; the Config default. */
 const ABSENT_THUMBNAIL_LOADS = 4
+/** Live page miniatures while the Host sends no `liveThumbnails`; the Config default. */
+const ABSENT_LIVE_THUMBNAILS = 8
 
 /** Library mirror and the actions the page offers. */
 export interface LibraryInjected {
@@ -24,6 +26,8 @@ export interface LibraryInjected {
     readonly library: HostObservable<LibrarySnapshot>
     /** Most page thumbnails that load their live miniature at once; undefined while the Host sends none. */
     readonly thumbnailLoads: HostObservable<number | undefined>
+    /** Most page thumbnails that show a live miniature at once; undefined while the Host sends none. */
+    readonly liveThumbnails: HostObservable<number | undefined>
     /** Tallest an html or markdown board grows to on the canvas; undefined while the Host sends none. */
     readonly pageHeightLimit: HostObservable<number | undefined>
   }
@@ -60,10 +64,13 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
  * @returns the page.
  */
 export function LibraryPage(props: LibraryPageProps) {
-  const { useLibrary, useThumbnailLoads, usePageHeightLimit, useTheme, data, pin, remove, openSession, startChat, t } = props
+  const {
+    useLibrary, useThumbnailLoads, useLiveThumbnails, usePageHeightLimit, useTheme, data, pin, remove, openSession, startChat, t,
+  } = props
   const { artifacts, connected } = useLibrary(snapshot => snapshot)
   const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const thumbnailLoads = useThumbnailLoads(value => value) ?? ABSENT_THUMBNAIL_LOADS
+  const liveThumbnails = useLiveThumbnails(value => value) ?? ABSENT_LIVE_THUMBNAILS
   const pageHeightLimit = usePageHeightLimit(value => value) ?? ABSENT_PAGE_HEIGHT_LIMIT
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<KindFilter>('all')
@@ -80,8 +87,9 @@ export function LibraryPage(props: LibraryPageProps) {
     && (workspace === '' || artifact.workspace === workspace)), [index, query, kind, workspace])
   const open = openId === null ? undefined : ordered.find(artifact => artifact.id === openId)
   const previews = useMemo(() => new PreviewCache(data.snapshot), [data])
-  const [slots] = useState(() => new LoadSlots(thumbnailLoads))
-  useEffect(() => { slots.setLimit(thumbnailLoads) }, [slots, thumbnailLoads])
+  const [slots] = useState(() => ({ live: new ThumbnailSlots(liveThumbnails), loads: new ThumbnailSlots(thumbnailLoads) }))
+  useEffect(() => { slots.loads.setLimit(thumbnailLoads) }, [slots, thumbnailLoads])
+  useEffect(() => { slots.live.setLimit(liveThumbnails) }, [slots, liveThumbnails])
   useEffect(() => { previews.retain(new Set(ordered.map(artifact => artifact.id))) }, [previews, ordered])
 
   const openedSession = open?.sessionId
@@ -159,7 +167,7 @@ export function LibraryPage(props: LibraryPageProps) {
             {actions(open)}
           </header>
           <div className={css.viewer}>
-            <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} updatedAt={open.updatedAt}
+            <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} layoutRevision={open.layoutRevision}
               data={data} pageHeightLimit={pageHeightLimit} theme={theme} t={t} discuss={startChat} />
           </div>
         </div>

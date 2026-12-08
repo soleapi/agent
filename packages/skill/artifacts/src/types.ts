@@ -112,8 +112,13 @@ export interface ArtifactRecord {
   readonly openComments: number
   /** Unix epoch milliseconds. */
   readonly createdAt: number
-  /** Unix epoch milliseconds of the newest version, comment, board move, or metadata change. */
+  /** Unix epoch milliseconds of the newest version, comment, or metadata change; moving a board leaves it unchanged. */
   readonly updatedAt: number
+  /**
+   * Count of changes to the board positions the user set: each board move and each version that drops such a position
+   * adds one. Records stored before the count existed read as 0.
+   */
+  readonly layoutRevision: number
 }
 
 /** One immutable version of an artifact. */

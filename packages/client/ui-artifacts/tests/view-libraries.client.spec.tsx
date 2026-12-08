@@ -62,7 +62,7 @@ it('reports a JSX syntax error with its file and line, and an unsupported or unl
   })
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   expect(await screen.findByRole('status')).toBeTruthy()
-  await waitFor(() => { expect(screen.getByRole('button', { name: '3 errors' })).toBeTruthy() })
+  await waitFor(() => { expect(screen.getByRole('button', { name: '3 errors' })).toBeTruthy() }, { timeout: 3000 })
   await waitFor(() => { expect(data.reportProblems).toHaveBeenCalledTimes(2) }, { timeout: 3000 })
   const reports = Object.fromEntries(vi.mocked(data.reportProblems).mock.calls.map(([, , boardId, problems]) => [boardId, problems]))
   expect(reports).toEqual({

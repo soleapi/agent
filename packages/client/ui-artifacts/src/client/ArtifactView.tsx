@@ -2,7 +2,7 @@
  * Full view of one artifact: its boards in sandboxed frames or on a canvas, comments on them, its code with editing
  * and comparison, versions, downloads, and the problems and requests its pages raise.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 // The bare specifier resolves to the Node build, which requires Node built-ins the Client module table lacks.
 import { strToU8, zipSync } from 'fflate/browser'
 import type {
@@ -42,8 +42,8 @@ export interface ArtifactViewProps extends PropsLocale<typeof NS> {
   readonly head: number | undefined
   /** Open comment count the library reports, so the comment list reloads when the agent resolves comments. */
   readonly openComments?: number | undefined
-  /** Last change time the library reports, so board positions moved in another view are read again. */
-  readonly updatedAt?: number | undefined
+  /** Board position change count the library reports, so board positions moved in another view are read again. */
+  readonly layoutRevision?: number | undefined
   readonly data: ArtifactData
   /** Tallest an html or markdown board grows to on the canvas, in CSS pixels. */
   readonly pageHeightLimit: number
@@ -87,7 +87,9 @@ interface PendingAsk {
  *   the application theme, and copy.
  * @returns the view.
  */
-export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps) {
+export function ArtifactView(
+  { id, head, openComments, layoutRevision, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps,
+) {
   const [picked, setPicked] = useState<number | undefined>(undefined)
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [history, setHistory] = useState<readonly ArtifactVersionSummary[]>([])
@@ -136,8 +138,8 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
   const pendingAsks = useRef<readonly PendingAsk[]>([])
   pendingAsks.current = asks
   const lastLoad = useRef<{ readonly id: string; readonly version: number; readonly reloads: number } | undefined>(undefined)
-  // Library change time whose board positions the view has read.
-  const layoutChange = useRef(updatedAt)
+  // Library board position change count whose positions the view has read.
+  const layoutChange = useRef(layoutRevision)
   // Counts the moves started in this view and those still saving: a reading or a move result is shown only when no
   // move started after it began and none is still saving, so an older result never undoes a newer drop.
   const moves = useRef({ started: 0, saving: 0 })
@@ -175,7 +177,8 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
   }, [data, id, target, reloads])
 
   const frames = loaded.state === 'ready' ? `${String(loaded.snapshot.version.version)}:${String(loaded.generation)}` : undefined
-  useEffect(() => () => {
+  // A layout effect drops the requests in the commit that replaces the frames, before a new frame can make one.
+  useLayoutEffect(() => () => {
     // Requests from frames that are being replaced cannot be answered to them.
     for (const request of pendingAsks.current) request.reject(new Error('The page was reloaded.'))
     pendingAsks.current = []
@@ -193,9 +196,9 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
   }, [data, id, openComments])
 
   useEffect(() => {
-    // A loaded version carries the positions in effect when it was read; a later library change reads them again.
-    if (layoutChange.current === updatedAt) return
-    layoutChange.current = updatedAt
+    // A loaded version carries the positions in effect when it was read; a later position change reads them again.
+    if (layoutChange.current === layoutRevision) return
+    layoutChange.current = layoutRevision
     const stale = new AbortController()
     const started = moves.current.started
     data.layout(id).then(
@@ -206,7 +209,7 @@ export function ArtifactView({ id, head, openComments, updatedAt, data, pageHeig
       (_error: unknown) => {},
     )
     return () => { stale.abort() }
-  }, [data, id, updatedAt, keepLayout])
+  }, [data, id, layoutRevision, keepLayout])
 
   const shown = loaded.state === 'ready' ? loaded.snapshot.version.version : undefined
   useEffect(() => {

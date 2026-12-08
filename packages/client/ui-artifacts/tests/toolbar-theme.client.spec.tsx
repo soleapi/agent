@@ -16,7 +16,7 @@ import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import { de, en, es, fr, ja, pt, ru, zh } from '../src/client/locales.ts'
 import { authorLabel, CommentButton, problemSummary, timeAgo } from '../src/client/Toolbar.tsx'
-import { board, fakeData, hello, ID, LIMIT, settled, snapshot, t, themeSource } from './view-fixture.client.ts'
+import { board, fakeData, hello, ID, LIMIT, snapshot, t, themeSource } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -93,7 +93,6 @@ it('shows a footer status dot for no problems, warnings, and errors', async () =
   const { data, handlers } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html')], page) })
   render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   act(() => { hello(frame); fireEvent.load(frame) })
   const dot = (): string | null => screen.getByRole('button', { name: /problem|warning|error/u }).querySelector('[data-state]')!.getAttribute('data-state')
   expect(dot()).toBe('done')
@@ -118,7 +117,6 @@ it('follows the application theme in board frames without rebuilding them', asyn
   }) as Partial<ArtifactTabProps> as ArtifactTabProps
   const view = render(<ArtifactTab {...props('light')} />)
   const frame = await screen.findByTitle('MAIN')
-  await settled()
   expect(frame.style.colorScheme).toBe('light')
   expect(await documents[0]!.text()).toContain('data-theme="light"')
   // The theme changes before the page asks for its channel; the connection brings the page up to date.

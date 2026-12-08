@@ -1,8 +1,9 @@
 /**
  * Prepares a board's files for its frame document. Starting from the module and classic scripts of the board's HTML
- * entry, it follows relative imports, compiles each `.jsx` and `.tsx` module it reaches, and collects the bundled
- * libraries the modules import and the classic scripts name. The compiler and each library are separate Client chunks,
- * loaded only for a board that needs them, so a board that needs neither is prepared synchronously.
+ * entry, it reads each module's imports with a lexer, follows relative imports, compiles each `.jsx` and `.tsx` module
+ * it reaches, and collects the bundled libraries the modules import and the classic scripts name. The lexer, the
+ * compiler, and each library are separate Client chunks, loaded only for a board that needs them, so a board without
+ * module scripts that names no library is prepared synchronously.
  */
 import { resolvePath, type StandaloneDocumentInput } from './document.ts'
 import type { JsxResult } from './jsx.ts'
@@ -27,14 +28,19 @@ export interface FrameSources {
 /** Compile one JSX or TSX module. */
 export type CompileJsx = (path: string, text: string) => JsxResult
 
-/** Where the compiler and the library code come from. */
+/** Read the import specifiers of one JavaScript module, each once; none when the module cannot be read. */
+export type ReadImports = (text: string) => string[]
+
+/** Where the import lexer, the compiler, and the library code come from. */
 export interface SourceLoaders {
+  readonly lexer: () => Promise<ReadImports>
   readonly compiler: () => Promise<CompileJsx>
   readonly library: (name: FrameLibraryName) => Promise<FrameLibraryBundle>
 }
 
-/** The Client chunks of the compiler and the libraries. */
+/** The Client chunks of the import lexer, the compiler, and the libraries. */
 const chunkLoaders: SourceLoaders = {
+  lexer: async () => (await import('./imports.ts')).moduleSpecifiers,
   compiler: async () => (await import('./jsx.ts')).compileJsx,
   library: async name => await FRAME_LIBRARIES[name].load(),
 }
@@ -42,62 +48,52 @@ const chunkLoaders: SourceLoaders = {
 /** Whether a path names a module this step compiles. */
 const JSX_FILE = /\.[jt]sx$/iu
 
-/**
- * Specifiers of a module's static imports and re-exports, side-effect imports, and dynamic imports written as string
- * literals. A static import counts only at the start of a statement, so prose such as `"from 'x'"` inside a string
- * is not taken for one.
- */
-const IMPORTS = [
-  /(?:^|[;}\n])\s*(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"\n]+)\1/gu,
-  /(?:^|[;}\n])\s*import\s*(['"])([^'"\n]+)\1/gu,
-  /\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/gu,
-]
-
-/**
- * Import specifiers a module names.
- * @param text - module text.
- * @returns the specifiers, each once.
- */
-export function moduleSpecifiers(text: string): string[] {
-  // Group 2, the specifier, takes part in every match of every pattern.
-  return [...new Set(IMPORTS.flatMap(pattern => [...text.matchAll(pattern)].map(match => String(match[2]))))]
-}
-
 /** What one pass over the board found, with the code it still has to load. */
 interface Pass {
   readonly sources: FrameSources
+  readonly needsLexer: boolean
   readonly needsCompiler: boolean
   readonly needsLibraries: ReadonlySet<FrameLibraryName>
 }
 
 /** Code loaded for earlier passes. */
 interface Loaded {
+  readImports: ReadImports | undefined
   compile: CompileJsx | undefined
   readonly libraries: Map<FrameLibraryName, FrameLibraryBundle>
+}
+
+/** Whether a pass found nothing left to load. */
+function complete(pass: Pass): boolean {
+  return !pass.needsLexer && !pass.needsCompiler && pass.needsLibraries.size === 0
 }
 
 /**
  * Prepare one board's files.
  * @param input - board kind and entry, and the version's files.
- * @param loaders - where the compiler and library code come from; the Client chunks unless a caller supplies others.
- * @returns the prepared files, synchronously when the board needs no compiler and no library, otherwise once the
- *   needed code is loaded; the promise rejects when a chunk fails to load.
+ * @param loaders - where the lexer, compiler, and library code come from; the Client chunks unless a caller supplies
+ *   others.
+ * @returns the prepared files, synchronously when the board has no module script and names no library, otherwise once
+ *   the needed code is loaded; the promise rejects when a chunk fails to load.
  */
 export function prepareFrameSources(
   input: StandaloneDocumentInput,
   loaders: SourceLoaders = chunkLoaders,
 ): FrameSources | Promise<FrameSources> {
-  const loaded: Loaded = { compile: undefined, libraries: new Map() }
+  const loaded: Loaded = { readImports: undefined, compile: undefined, libraries: new Map() }
   const first = scan(input, loaded)
-  if (!first.needsCompiler && first.needsLibraries.size === 0) return first.sources
+  if (complete(first)) return first.sources
   return (async () => {
-    // Compiled modules can import more libraries, such as React's runtime, so passes repeat until nothing is missing.
+    // Each pass reaches further: the lexer reveals imports, compiled modules import more, such as React's runtime, so
+    // passes repeat until nothing is missing.
     for (let pass = first; ; pass = scan(input, loaded)) {
-      if (!pass.needsCompiler && pass.needsLibraries.size === 0) return pass.sources
-      const [compile, libraries] = await Promise.all([
+      if (complete(pass)) return pass.sources
+      const [readImports, compile, libraries] = await Promise.all([
+        pass.needsLexer ? loaders.lexer() : loaded.readImports,
         pass.needsCompiler ? loaders.compiler() : loaded.compile,
         Promise.all([...pass.needsLibraries].map(async name => [name, await loaders.library(name)] as const)),
       ])
+      loaded.readImports = readImports
       loaded.compile = compile
       for (const [name, bundle] of libraries) loaded.libraries.set(name, bundle)
     }
@@ -108,6 +104,7 @@ function scan(input: StandaloneDocumentInput, loaded: Loaded): Pass {
   const files = new Map(input.files)
   const problems: SourceProblem[] = []
   const used = new Set<FrameLibraryName>()
+  let needsLexer = false
   let needsCompiler = false
   const visited = new Set<string>()
   const visit = (path: string): void => {
@@ -116,16 +113,18 @@ function scan(input: StandaloneDocumentInput, loaded: Loaded): Pass {
     visited.add(path)
     let code = text
     if (JSX_FILE.test(path)) {
-      // Before the compiler loads, the uncompiled text still names the module's imports.
+      // The lexer reads JavaScript, so a JSX module's imports are known once it compiles. A module that does not
+      // compile is read as written, which yields its imports when the lexer can read it, or none.
       const result = loaded.compile?.(path, text)
-      if (result === undefined) needsCompiler = true
-      else if (result.ok) files.set(path, code = result.code)
+      if (result === undefined) { needsCompiler = true; return }
+      if (result.ok) files.set(path, code = result.code)
       else problems.push({ kind: 'syntax', path, line: result.line, column: result.column, message: result.message })
     }
     follow(code, path)
   }
   const follow = (code: string, from: string): void => {
-    for (const specifier of moduleSpecifiers(code)) {
+    if (loaded.readImports === undefined) { needsLexer = true; return }
+    for (const specifier of loaded.readImports(code)) {
       // Absolute URLs stay as written; the frame policy blocks the network ones.
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(specifier)) continue
       const relative = /^\.{0,2}\//u.test(specifier) ? resolvePath(specifier, from) : undefined
@@ -160,6 +159,7 @@ function scan(input: StandaloneDocumentInput, loaded: Loaded): Pass {
         scripts: Object.fromEntries(bundles.flatMap(bundle => Object.entries(bundle.scripts))),
       },
     },
+    needsLexer,
     needsCompiler,
     needsLibraries: new Set([...used].filter(name => !loaded.libraries.has(name))),
   }

@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, chooseMore, fakeData, hello, ID, LIMIT, pickVersion, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, hello, ID, LIMIT, pickVersion, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -39,7 +39,6 @@ function dragBy400(label: HTMLElement): void {
 
 async function loadedFrame(title = 'MAIN'): Promise<HTMLElement> {
   const frame = await screen.findByTitle(title)
-  await settled()
   act(() => { hello(frame); fireEvent.load(frame) })
   return frame
 }
@@ -250,7 +249,7 @@ it('restores an earlier version, downloads the files with standalone pages, and 
 it('keeps moved board positions without publishing, reports a refused move, and follows moves made elsewhere', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }), 2: snapshot(2, boards, { ...page, 'a.md': 'doc' }) })
-  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={1} data={data} t={t} />)
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   expect(data.layout).not.toHaveBeenCalled()
@@ -271,16 +270,16 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   expect(data.publish).not.toHaveBeenCalled()
 
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 900, y: 40 }, { board: 'gone', x: 1, y: 1 }])
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={2} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('900px') })
   vi.mocked(data.layout).mockRejectedValueOnce(new Error('offline'))
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={3} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(3) })
   expect(left()).toBe('900px')
   const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={4} data={data} t={t} />)
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} updatedAt={5} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={4} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} layoutRevision={5} data={data} t={t} />)
   await waitFor(() => { expect(left()).toBe('500px') })
   await act(async () => { late.resolve([{ board: 'doc', x: 1, y: 1 }]); await late.promise })
   expect(left()).toBe('500px')
@@ -296,7 +295,7 @@ it('keeps moved board positions without publishing, reports a refused move, and 
 it('shows only the newest move\'s result and returns a refused board to its saved position', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })
-  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={1} data={data} t={t} />)
+  const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={1} data={data} t={t} />)
   const label = await screen.findByRole('button', { name: /^DOC/u })
   const left = (): string => (label.closest('section') as HTMLElement).style.left
   const drag = (): void => { dragBy400(label) }
@@ -311,7 +310,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   const [, , x, y] = vi.mocked(data.moveBoard).mock.calls[1]!
   // A reading taken while the moves save, and the first move's result, are older than the second drop.
   vi.mocked(data.layout).mockResolvedValueOnce([{ board: 'doc', x: 1, y: 1 }])
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={2} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={2} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(1) })
   await act(async () => { first.resolve([{ board: 'doc', x: 2, y: 2 }]); await first.promise })
   expect(left()).toBe(latest)
@@ -321,7 +320,7 @@ it('shows only the newest move\'s result and returns a refused board to its save
   // A reading that began before a drop does not undo it.
   const late = Promise.withResolvers<readonly ArtifactBoardPosition[]>()
   vi.mocked(data.layout).mockReturnValueOnce(late.promise)
-  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} updatedAt={3} data={data} t={t} />)
+  view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={3} data={data} t={t} />)
   await waitFor(() => { expect(data.layout).toHaveBeenCalledTimes(2) })
   drag()
   const third = left()
@@ -398,8 +397,12 @@ it('hands errors of the newest version to the agent after sending the waiting re
   pickVersion(1)
   view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={2} data={data} discuss={discuss} t={t} />)
   await waitFor(() => { expect(screen.getByText('v1 · by the agent')).toBeTruthy() })
+  // The frame of version 1 gets a channel of its own; the problems it reports belong to version 1.
+  const reported = handlers.length
+  act(() => { hello(screen.getByTitle('MAIN')) })
+  expect(handlers).toHaveLength(reported + 1)
   act(() => { handlers.at(-1)!.onDiagnostic({ level: 'error', message: 'old' }) })
-  expect(screen.getByRole('button', { name: /errors/u }).hasAttribute('data-errors')).toBe(true)
+  expect(screen.getByRole('button', { name: '1 error' }).hasAttribute('data-errors')).toBe(true)
   expect(fixButtons()).toEqual([])
 })
 

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /** Every artifact opens on the canvas, whole-page boards grow with their pages, and one board can fill the panel. */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import { en } from '../src/client/locales.ts'
-import { board, chooseMore, fakeData, hello, ID, LIMIT, observers, settled, snapshot, t } from './view-fixture.client.ts'
+import { board, chooseMore, fakeData, hello, ID, LIMIT, observers, snapshot, t } from './view-fixture.client.ts'
 
 vi.mock('@deepseek-ai/dsh-util-crypto', async original => ({ ...await original<object>(), randomUUID: () => 'nonce-fixed' }))
 
@@ -27,7 +27,6 @@ function desktop(id: string, kind: ArtifactBoard['kind'], entry: string, x = 0):
 /** Wait for a board's frame and connect its channel. */
 async function connect(title: string): Promise<void> {
   const frame = await screen.findByTitle(title)
-  await settled()
   act(() => { hello(frame); fireEvent.load(frame) })
 }
 
@@ -67,8 +66,8 @@ it('grows an html board to its page, keeps a page that follows the frame height 
   expect(shownHeight('ART')).toBe('800px')
 
   chooseMore(en.reload)
-  await settled()
-  expect(shownHeight('PAGE')).toBe('800px')
+  // The reloaded frame replaces the old one and starts again from the set height.
+  await waitFor(() => { expect(shownHeight('PAGE')).toBe('800px') })
   await connect('PAGE')
   const sections = handlers.at(-1)!
   // Three sections of height: 100vh: the content grows with the frame.
@@ -167,8 +166,8 @@ it('anchors a comment at the page point on a grown board and adds the page scrol
   expect(screen.getByRole('button', { name: 'Comment 1: Grown' }).style.top).toBe('1100px')
 
   chooseMore(en.reload)
-  await settled()
-  expect(shownHeight('MAIN')).toBe('300px')
+  // The reloaded frame replaces the old one and starts again from the set height.
+  await waitFor(() => { expect(shownHeight('MAIN')).toBe('300px') })
   await connect('MAIN')
   expect(handlers).toHaveLength(2)
   act(() => {

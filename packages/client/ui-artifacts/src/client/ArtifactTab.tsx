@@ -41,14 +41,14 @@ export function ArtifactTab({ useTabInfo, useLibrary, usePageHeightLimit, useThe
   const id = parseArtifactAddress(address)
   const head = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.head)
   const openComments = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.openComments)
-  const updatedAt = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.updatedAt)
+  const layoutRevision = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.layoutRevision)
   if (id === undefined) return <ViewStatus state="missing" t={t} />
   const popOut = panel.isFloating ? undefined : () => {
     actions.openResource(address, { destination: 'float' })
     actions.close()
   }
   return (
-    <ArtifactView key={id} id={id} head={head} openComments={openComments} updatedAt={updatedAt} data={data}
+    <ArtifactView key={id} id={id} head={head} openComments={openComments} layoutRevision={layoutRevision} data={data}
       pageHeightLimit={pageHeightLimit} theme={theme} t={t} popOut={popOut}
       discuss={discuss === undefined ? undefined : (prompt) => { discuss(sessionId, prompt) }} />
   )

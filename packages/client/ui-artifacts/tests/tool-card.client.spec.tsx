@@ -188,6 +188,15 @@ describe('while a call runs', () => {
     expect(tail()).toBeNull()
   })
 
+  it('previews the html file a board names as its entry rather than index.html', () => {
+    const call = stream('artifact_create', '{"title":"T","files":[{"path":"index.html","content":"<p>home</p>"},{"path":"login.html","content":"<p>login</p>"}]')
+    expect(frame()!.title).toBe('Live preview of index.html')
+    call.push(',"boards":[{"id":"login","name":"Login","kind":"html","entry":"login.html"}]')
+    advance(500)
+    expect(frame()!.title).toBe('Live preview of login.html')
+    expect(frame()!.getAttribute('srcdoc')).toContain('<p>login</p>')
+  })
+
   it('offers no preview before an HTML file is written', () => {
     stream('artifact_create', '{"title":"T","files":[{"path":"notes.md","content":"# a')
     expect(frame()).toBeNull()

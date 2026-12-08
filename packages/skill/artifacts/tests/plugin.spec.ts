@@ -87,6 +87,9 @@ describe('artifacts plugin', () => {
     await turn(agent)
     expect(declared(adapter.requests[0])).toEqual([])
     expect(declared(adapter.requests[1])).toEqual(TOOLS)
+    expect(adapter.requests[1]?.tools?.find(tool => tool.name === 'artifact_check')?.description).toBe(
+      'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, JSX syntax errors, imports of packages that are not bundled, missing files, or requests the offline sandbox blocked.',
+    )
     const [created] = await ctx.artifacts.store.list()
     expect(created).toMatchObject({ title: 'Todo', head: 1, boards: 1, kinds: ['html'], sessionId: agent.session.id, workspace: root })
     const id = created!.id
@@ -209,7 +212,9 @@ describe('artifacts plugin', () => {
     const follow = ctx.artifacts.follow(lifetime.signal)[Symbol.asyncIterator]()
     await follow.next()
     expect(await ctx.artifacts.moveBoard(id, 'desktop', 600, 120)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
-    expect(((await follow.next()).value as { id: string; head: number }[])[0]).toMatchObject({ id, head: 1 })
+    // A move reaches the library without changing the artifact's place in it.
+    expect(((await follow.next()).value as { id: string; head: number }[])[0])
+      .toMatchObject({ id, head: 1, updatedAt: created!.updatedAt, layoutRevision: 1 })
     lifetime.abort()
     await follow.return?.()
     expect(await ctx.artifacts.versions(id)).toHaveLength(1)

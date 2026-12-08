@@ -71,6 +71,7 @@
     "@testing-library/react": "^16.3.3",
     "chart.js": "4.6.2",
     "d3": "7.9.0",
+    "es-module-lexer": "2.1.0",
     "fflate": "^0.8.3",
     "playwright": "^1.49.0",
     "react": "^19.3.1",

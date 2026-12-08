@@ -4269,6 +4269,9 @@ importers:
       d3:
         specifier: 7.9.0
         version: 7.9.0
+      es-module-lexer:
+        specifier: 2.1.0
+        version: 2.1.0
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
