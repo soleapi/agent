@@ -10,11 +10,13 @@
  * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
  * element to the application theme the parent announces. Once the parent asks, it forwards to the parent the input the
  * page leaves to the canvas: key presses that may be canvas shortcuts, outside editable elements and not handled by
- * the page; Ctrl/⌘ wheel events and pinches, which it cancels so the browser never zooms the application; wheel
- * events that no scroll container under the pointer can use in their main direction, which it cancels so the scroll
- * does not chain to the application; and middle-button drags. It also cancels Safari's pinch gesture events, so a
- * pinch never zooms the application. Space on a focused control is left to the control. Messages travel only over
- * the `MessagePort` the parent transfers with the matching nonce; until it arrives, outgoing messages queue.
+ * the page, marked when they are key repeats; the release of Space, and of each zoom key whose press it forwarded,
+ * which it also sends when the page loses focus with the key down; Ctrl/⌘ wheel events and pinches, which it cancels
+ * so the browser never zooms the application; wheel events that no scroll container under the pointer can use in their
+ * main direction, which it cancels so the scroll does not chain to the application; and middle-button drags. It also
+ * cancels Safari's pinch gesture events, so a pinch never zooms the application. Space on a focused control is left to
+ * the control. Messages travel only over the `MessagePort` the parent transfers with the matching nonce; until it
+ * arrives, outgoing messages queue.
  *
  * While the parent sets a board viewport, the page is laid out as if its viewport had that size however tall the frame
  * grows: viewport-relative lengths resolve to it, and `innerWidth`, `innerHeight`, and the visual viewport's `width`
@@ -70,7 +72,10 @@ export type FrameMessage =
     readonly scrollY: number
   }
   | { readonly type: 'ask'; readonly id: number; readonly prompt: string }
-  /** A key press the page left alone that may be a canvas shortcut; `up` is sent only for Space. */
+  /**
+   * A key press the page left alone that may be a canvas shortcut; `up` is sent for Space, and for a zoom key whose press
+   * was sent, when it is released or the page loses focus.
+   */
   | {
     readonly type: 'key'
     readonly phase: 'down' | 'up'
@@ -80,6 +85,8 @@ export type FrameMessage =
     readonly ctrlKey: boolean
     readonly metaKey: boolean
     readonly altKey: boolean
+    /** Whether the press is the operating system's repeat of a held key; always false for `up`. */
+    readonly repeat: boolean
   }
   /** A wheel event the page left to the canvas, its pointer in the frame's CSS pixels. */
   | {
@@ -474,10 +481,11 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       return target instanceof win.HTMLTextAreaElement || target instanceof win.HTMLSelectElement
         || (target instanceof win.HTMLElement && target.isContentEditable)
     }
+    const zoomKey = (event: KeyboardEvent): boolean => /^[+=_-]$/u.test(event.key) || event.code === 'NumpadAdd' || event.code === 'NumpadSubtract'
     // A loose match of the canvas shortcuts; the parent checks each press exactly.
     const canvasKey = (event: KeyboardEvent): boolean => {
       if (event.altKey) return false
-      if (/^[+=_-]$/u.test(event.key) || event.code === 'NumpadAdd' || event.code === 'NumpadSubtract') return true
+      if (zoomKey(event)) return true
       if (event.ctrlKey || event.metaKey) return false
       if (event.shiftKey) return /^Digit[012]$/u.test(event.code) || event.key === '?'
       // Space activates a focused control, so it pans only from elsewhere in the page.
@@ -488,16 +496,30 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       return event.key === 'Escape' || /^[vhc]$/iu.test(event.key) || /^Key[VHC]$/u.test(event.code)
     }
     const keyMessage = (event: KeyboardEvent, phase: 'down' | 'up') => ({
-      type: 'key', phase, key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
+      type: 'key', phase, key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+      altKey: event.altKey, repeat: phase === 'down' && event.repeat,
     })
+    // Zoom keys whose press was forwarded and whose release was not, by physical key; a held zoom key zooms until released.
+    const heldZoom = new Map<string, ReturnType<typeof keyMessage>>()
     win.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.isComposing || editable(event.target) || !canvasKey(event)) return
       // Ctrl/⌘ with + or - would zoom the whole application.
       if (event.ctrlKey || event.metaKey) event.preventDefault()
-      send(keyMessage(event, 'down'))
+      const message = keyMessage(event, 'down')
+      if (zoomKey(event)) heldZoom.set(event.code, { ...message, phase: 'up', repeat: false })
+      send(message)
     })
     win.addEventListener('keyup', (event) => {
-      if (event.key === ' ') send(keyMessage(event, 'up'))
+      const release = heldZoom.get(event.code)
+      heldZoom.delete(event.code)
+      // The release repeats the press's key and modifiers, which may have changed while the key was held.
+      if (release !== undefined) send(release)
+      else if (event.key === ' ') send(keyMessage(event, 'up'))
+    })
+    // A page that loses focus never sees its held zoom keys released, so their release is sent now.
+    win.addEventListener('blur', () => {
+      for (const release of heldZoom.values()) send(release)
+      heldZoom.clear()
     })
     /** Whether an element can scroll further along an axis in the direction of a distance. */
     const scrollsFurther = (element: Element, vertical: boolean, distance: number): boolean => {

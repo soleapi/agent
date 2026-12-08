@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef } from 'react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ArtifactBoard, ArtifactBoardLayout } from '@deepseek-ai/dsh-artifacts/types'
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
 import { BoardCanvas, NUDGE_SAVE_DELAY_MS, VIEW_ANIMATION_MS, type BoardCanvasHandle, type BoardCanvasProps } from '../src/client/BoardCanvas.tsx'
 import { canvasKeys } from '../src/client/CanvasToolbar.tsx'
 import type { CanvasCommand } from '../src/client/canvas-input.ts'
@@ -18,6 +18,7 @@ let reduced = true
 let resized: (() => void) | undefined
 const frames = new Map<number, FrameRequestCallback>()
 let nextFrame = 0
+let clock: MockInstance<() => number>
 
 beforeAll(() => {
   HTMLElement.prototype.setPointerCapture = () => {}
@@ -33,12 +34,13 @@ beforeAll(() => {
   window.requestAnimationFrame = (callback) => { nextFrame += 1; frames.set(nextFrame, callback); return nextFrame }
   window.cancelAnimationFrame = (id) => { frames.delete(id) }
   // Animations measure time from a fixed clock, which only the frames below advance.
-  vi.spyOn(performance, 'now').mockReturnValue(1000)
+  clock = vi.spyOn(performance, 'now').mockReturnValue(1000)
 })
 beforeEach(() => {
   size = { width: 1000, height: 600 }
   reduced = true
   frames.clear()
+  clock.mockReturnValue(1000)
 })
 afterEach(cleanup)
 
@@ -195,6 +197,78 @@ it('pans by a trackpad scroll, the wheel, and Shift + wheel, and zooms about the
   expect((300 - after.y) / after.zoom).toBeCloseTo((300 - before.y) / before.zoom, 6)
   wheel(canvas, { deltaY: 2, metaKey: true, clientX: 600, clientY: 350 })
   expect(transform().zoom / after.zoom).toBeCloseTo(2 ** -0.02, 6)
+})
+
+it('glides a mouse wheel notch\'s zoom about the pointer over 100ms, adds up notches, and keeps a pinch immediate', () => {
+  reduced = false
+  const { transform, canvas, handle } = setup()
+  canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 1000, height: 600 }) as DOMRect
+  /** Run the pending frames at a time `elapsed` milliseconds after the clock's start. */
+  const tick = (elapsed: number): void => {
+    clock.mockReturnValue(1000 + elapsed)
+    advance(elapsed)
+  }
+  const at = { ctrlKey: true, clientX: 600, clientY: 350 }
+  const before = transform()
+  expect(wheel(canvas, { deltaY: -100, ...at })).toBe(false)
+  expect(transform()).toEqual(before)
+  tick(50)
+  expect(transform().zoom / before.zoom).toBeCloseTo(2 ** 0.12, 6)
+  tick(100)
+  const after = transform()
+  expect(after.zoom / before.zoom).toBeCloseTo(2 ** 0.24, 6)
+  // The canvas point under the pointer, at (500, 300) in the viewport, stays under it.
+  expect((500 - after.x) / after.zoom).toBeCloseTo((500 - before.x) / before.zoom, 6)
+  expect(frames.size).toBe(0)
+  // Three quick line-mode notches add up to 0.72 doublings, which take 240ms at 3 doublings per second.
+  for (const _notch of [1, 2, 3]) wheel(canvas, { deltaY: -3, deltaMode: 1, ...at })
+  tick(220)
+  expect(transform().zoom / after.zoom).toBeCloseTo(2 ** 0.36, 6)
+  tick(400)
+  const added = transform()
+  expect(added.zoom / after.zoom).toBeCloseTo(2 ** 0.72, 6)
+  // A pinch's small steps apply at once and end a glide; so does a command.
+  wheel(canvas, { deltaY: 100, ...at })
+  tick(420)
+  wheel(canvas, { deltaY: 2, ...at })
+  const pinched = transform()
+  tick(600)
+  expect(transform()).toEqual(pinched)
+  wheel(canvas, { deltaY: -100, ...at })
+  act(() => { handle().run('zoom100') })
+  tick(1000)
+  expect(transform().zoom).toBe(1)
+  // A notch during an animated command starts from the frame on screen.
+  act(() => { handle().run('zoom50') })
+  tick(1050)
+  const midway = transform()
+  wheel(canvas, { deltaY: 100, ...at })
+  expect(transform()).toEqual(midway)
+  tick(1300)
+  expect(transform().zoom / midway.zoom).toBeCloseTo(2 ** -0.24, 6)
+  // Under reduced motion a notch applies at once.
+  reduced = true
+  const still = transform()
+  wheel(canvas, { deltaY: -100, ...at })
+  expect(transform().zoom / still.zoom).toBeCloseTo(2 ** 0.24, 6)
+  expect(frames.size).toBe(0)
+})
+
+it('scales about the viewport centre from the handle and reports when a limit stops it', () => {
+  const { transform, handle } = setup()
+  const before = transform()
+  let more = false
+  act(() => { more = handle().scale(2) })
+  expect(more).toBe(true)
+  const after = transform()
+  expect(after.zoom / before.zoom).toBeCloseTo(2, 6)
+  expect((500 - after.x) / after.zoom).toBeCloseTo((500 - before.x) / before.zoom, 6)
+  act(() => { more = handle().scale(100) })
+  expect([more, transform().zoom]).toEqual([false, 8])
+  act(() => { more = handle().scale(0.5) })
+  expect(more).toBe(true)
+  act(() => { more = handle().scale(0.001) })
+  expect([more, transform().zoom]).toEqual([false, 0.02])
 })
 
 it('zooms about the pointer by Safari pinch gestures, at most a notch per event, and takes the wheel over the tools bar', () => {

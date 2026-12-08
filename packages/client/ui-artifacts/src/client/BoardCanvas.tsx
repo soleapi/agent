@@ -15,8 +15,12 @@ import {
 import { CanvasMenu, type CanvasMenuTarget } from './CanvasMenu.tsx'
 import { boardPoint } from './Comments.tsx'
 import type { CanvasKeys } from './CanvasToolbar.tsx'
-import { clampZoom, gestureInput, gestureZoomFactor, stepZoom, wheelAction, type BoardShortcut, type CanvasCommand, type CanvasTool, type WheelInput } from './canvas-input.ts'
+import {
+  clampZoom, gestureInput, gestureZoomFactor, isMouseWheel, MAX_ZOOM, MIN_ZOOM, stepZoom, wheelAction,
+  type BoardShortcut, type CanvasCommand, type CanvasTool, type WheelInput,
+} from './canvas-input.ts'
 import type { NS } from './locales.ts'
+import { ZoomGlide } from './zoom-motion.ts'
 import css from './ArtifactView.module.css'
 
 /** Space kept beside and above the boards when fitting them, in screen pixels. */
@@ -144,7 +148,13 @@ export interface BoardCanvasHandle {
    */
   readonly run: (command: CanvasCommand) => void
   /**
-   * Pan or zoom by one wheel event, at once.
+   * Scale the view about the viewport centre at once, as a held zoom key does on each frame.
+   * @param factor - multiplier of the zoom.
+   * @returns whether the zoom can still change in the factor's direction: false once it reaches its limit.
+   */
+  readonly scale: (factor: number) => boolean
+  /**
+   * Pan or zoom by one wheel event, as a wheel over the canvas does (see {@link BoardCanvas}).
    * @param input - the wheel event, its pointer in this window's client coordinates.
    */
   readonly wheel: (input: WheelInput) => void
@@ -212,7 +222,9 @@ export interface BoardCanvasProps extends PropsLocale<typeof NS> {
  *   {@link wheelAction}; Safari's pinch gesture events zoom by at most as much per event), over the boards and the
  *   tools bar alike, and a middle-button drag, a drag while Space is held, or any drag with the Hand tool pans.
  *   Commands from the toolbar, the menus, and the owner animate over {@link VIEW_ANIMATION_MS}, unless the user prefers
- *   reduced motion; wheel, pinch, and drags apply at once. The view refits when `fitKey` changes; when the viewport
+ *   reduced motion. A mouse wheel notch's zoom (see {@link isMouseWheel}) glides toward the zoom of every notch so far
+ *   (see {@link ZoomGlide}) unless the user prefers reduced motion; trackpad scrolls, pinches, wheel pans, and drags
+ *   apply at once. Commands, fits, and pinches end a glide. The view refits when `fitKey` changes; when the viewport
  *   resizes, it refits if the user has not zoomed or panned since the last fit, and otherwise keeps the canvas point at
  *   the viewport's centre.
  * - Selection, with the Move tool: boards are inert, and a layer over each takes the pointer; comment pins stay
@@ -287,9 +299,18 @@ export function BoardCanvas(props: BoardCanvasProps) {
     if (animation.current !== undefined) target.current = shown.current
     jump(change(target.current), false)
   }
-  /** Change the view over the animation duration. */
+  // The wheel glide, created once, moves the view through the newest `move`.
+  const latestMove = useRef(move)
+  latestMove.current = move
+  const [wheelGlide] = useState(() => new ZoomGlide({
+    zoom: () => target.current.zoom,
+    scale: (factor, at) => { latestMove.current(current => zoomAt(current, factor, at)) },
+  }))
+  const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  /** Change the view over the animation duration; it ends a wheel glide. */
   const glide = (next: CanvasView, fit: boolean): void => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { jump(next, fit); return }
+    wheelGlide.stop()
+    if (reducedMotion()) { jump(next, fit); return }
     stop()
     const from = shown.current
     const start = performance.now()
@@ -328,7 +349,15 @@ export function BoardCanvas(props: BoardCanvasProps) {
     const action = wheelAction(input, size.current.height)
     if (action.kind === 'pan') { move(current => ({ ...current, x: current.x + action.dx, y: current.y + action.dy })); return }
     const rect = viewport.getBoundingClientRect()
-    move(current => zoomAt(current, action.factor, { x: input.clientX - rect.left, y: input.clientY - rect.top }))
+    const at = { x: input.clientX - rect.left, y: input.clientY - rect.top }
+    if (isMouseWheel(input) && !reducedMotion()) {
+      // The glide starts from the view on screen, not from where an animated command would end.
+      if (animation.current !== undefined) move(current => current)
+      wheelGlide.add(Math.log2(action.factor), at)
+      return
+    }
+    wheelGlide.stop()
+    move(current => zoomAt(current, action.factor, at))
   }
   /** Save positions of boards moved by an offset, from their layout entries. */
   const saveMove = (ids: readonly string[], dx: number, dy: number): void => {
@@ -353,6 +382,10 @@ export function BoardCanvas(props: BoardCanvasProps) {
   }
   useImperativeHandle(ref, () => ({
     run,
+    scale: (factor) => {
+      move(current => zoomAt(current, factor, { x: size.current.width / 2, y: size.current.height / 2 }))
+      return factor > 1 ? target.current.zoom < MAX_ZOOM : target.current.zoom > MIN_ZOOM
+    },
     wheel,
     pan: (phase, screenX, screenY) => {
       const last = framePan.current
@@ -399,10 +432,11 @@ export function BoardCanvas(props: BoardCanvasProps) {
   useLayoutEffect(() => {
     if (viewport === null) return
     size.current = { width: viewport.clientWidth, height: viewport.clientHeight }
+    wheelGlide.stop()
     jump(fitAll(), true)
   }, [fitKey, viewport])
   // Unmounting saves the nudges still waiting.
-  useEffect(() => () => { stop(); flushNudge() }, [])
+  useEffect(() => () => { stop(); wheelGlide.stop(); flushNudge() }, [])
   // A board that leaves the version leaves the selection.
   const ids = boards.map(board => board.id).join('\n')
   useEffect(() => {
@@ -483,7 +517,8 @@ export function BoardCanvas(props: BoardCanvasProps) {
     const element = elementOf(event)
     const board = boardAt(element)
     if (board?.id !== interacting) leave()
-    if (element.closest('button') === null) event.currentTarget.focus({ preventScroll: true })
+    // A pointer press focuses the canvas without the keyboard focus ring, even right after a key press.
+    if (element.closest('button') === null) event.currentTarget.focus({ preventScroll: true, focusVisible: false })
     pressed.current = undefined
     if (grabbing) { startPan(event); return }
     // A comment pin is a button of its own; capturing its press would send its click to the canvas.

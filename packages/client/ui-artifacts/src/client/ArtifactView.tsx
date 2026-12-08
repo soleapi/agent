@@ -15,7 +15,8 @@ import { BoardCanvas, type BoardCanvasHandle } from './BoardCanvas.tsx'
 import { replaceEntries } from './board-arrange.ts'
 import type { BoardView } from './board-views.ts'
 import {
-  activatedBySpace, boardShortcut, canvasShortcut, inMenuOrDialog, isApple, isEditable, type CanvasShortcut, type CanvasTool, type KeyInput,
+  activatedBySpace, boardShortcut, canvasShortcut, inMenuOrDialog, isApple, isEditable, zoomDirection,
+  type CanvasShortcut, type CanvasTool, type KeyInput,
 } from './canvas-input.ts'
 import { CanvasToolbar, canvasKeys, ShortcutSheet, type ToolbarZoom } from './CanvasToolbar.tsx'
 import { CodePanel } from './CodePanel.tsx'
@@ -29,6 +30,7 @@ import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
 import { authorLabel, CommentButton, MoreMenu, problemSummary, VersionMenu } from './Toolbar.tsx'
 import { ViewStatus } from './ViewStatus.tsx'
+import { ZoomHold } from './zoom-motion.ts'
 import css from './ArtifactView.module.css'
 
 /** Wait after the last problem change before reporting a board's problems to the Host. */
@@ -91,7 +93,9 @@ interface PendingAsk {
  * overflow menu. A floating tools bar picks the Move, Hand, or Comment tool, switches the board view, and zooms the
  * canvas. Canvas shortcuts (see {@link canvasShortcut}) work while focus is anywhere in the view, including a board's
  * page, which forwards them, and while the pointer is over the boards with focus outside any editable element; never
- * while typing in an input, a textarea, a select, or editable content. Board keys (see {@link boardShortcut}) work only
+ * while typing in an input, a textarea, a select, or editable content. A zoom key steps the zoom once and, held, zooms
+ * continuously (see {@link ZoomHold}) until its release, a pointer press, a tool change, or the window losing focus or
+ * being hidden; a board's page reports the release of a zoom key it forwarded. Board keys (see {@link boardShortcut}) work only
  * while focus is in the view outside a page. Escape leaves the Comment tool and the comment list, and otherwise steps back on the
  * canvas: out of a board's page, then out of the selection. Picking a tool leaves a board's page. On the newest
  * version, moving or resizing boards keeps their layout for the artifact without publishing a version (see
@@ -121,6 +125,11 @@ export function ArtifactView(
   const [space, setSpace] = useState(false)
   const [sheet, setSheet] = useState(false)
   const canvas = useRef<BoardCanvasHandle>(null)
+  // A zoom key press steps the zoom; holding the key zooms continuously until its release.
+  const [hold] = useState(() => new ZoomHold({
+    step: (direction) => { canvas.current?.run(direction === 1 ? 'in' : 'out') },
+    scale: factor => canvas.current?.scale(factor) ?? false,
+  }))
   const root = useRef<HTMLDivElement>(null)
   // Whether the pointer is over the boards, where shortcuts work with focus outside the view.
   const hovered = useRef(false)
@@ -297,6 +306,7 @@ export function ArtifactView(
     setDraft(null)
   }
   const pickTool = (next: CanvasTool): void => {
+    hold.stop()
     canvas.current?.leave()
     if (next === 'comment') {
       setMode('preview')
@@ -307,15 +317,23 @@ export function ArtifactView(
     setTool(next)
   }
   /**
-   * Apply a canvas shortcut.
+   * Apply a canvas shortcut's key press or release.
    * @returns whether it did something, so its key press is marked handled.
    */
-  const applyShortcut = (shortcut: CanvasShortcut, phase: 'down' | 'up'): boolean => {
+  const applyShortcut = (shortcut: CanvasShortcut, key: KeyInput & { readonly phase: 'down' | 'up'; readonly repeat: boolean }): boolean => {
     const onCanvas = mode === 'preview' && boardView === 'canvas'
-    // Only Space is held, so a release is always Space's.
-    if (phase === 'up') {
-      setSpace(false)
+    // Space and the zoom keys are held, so a release is one of theirs.
+    if (key.phase === 'up') {
+      if (shortcut.kind === 'space') setSpace(false)
+      else hold.release(key)
       return false
+    }
+    const direction = zoomDirection(shortcut)
+    if (direction !== undefined) {
+      if (canvas.current === null) return false
+      // Repeats of a held key are marked handled, so Ctrl/⌘ with + or - never zooms the application.
+      hold.press(direction, key)
+      return true
     }
     switch (shortcut.kind) {
       case 'space':
@@ -343,7 +361,7 @@ export function ArtifactView(
    * Board keys move, select, and enter boards, so they act only on presses inside the view: the arrows, Enter, and
    * select-all pressed elsewhere in the application stay its own.
    */
-  const onKey = (event: KeyInput & Pick<KeyboardEvent, 'target' | 'defaultPrevented' | 'preventDefault'>, inside: boolean): void => {
+  const onKey = (event: KeyInput & Pick<KeyboardEvent, 'target' | 'defaultPrevented' | 'preventDefault' | 'repeat'>, inside: boolean): void => {
     if (event.defaultPrevented || sheet || isEditable(event.target) || inMenuOrDialog(event.target)) return
     const shortcut = canvasShortcut(event)
     if (shortcut === undefined) {
@@ -353,7 +371,7 @@ export function ArtifactView(
       return
     }
     if (shortcut.kind === 'space' && activatedBySpace(event.target)) return
-    if (applyShortcut(shortcut, 'down')) event.preventDefault()
+    if (applyShortcut(shortcut, { ...pickKey(event), phase: 'down', repeat: event.repeat })) event.preventDefault()
   }
   const onKeyRef = useRef(onKey)
   onKeyRef.current = onKey
@@ -362,7 +380,7 @@ export function ArtifactView(
     switch (input.kind) {
       case 'key': {
         const shortcut = canvasShortcut(input)
-        if (shortcut !== undefined && !sheet) applyShortcut(shortcut, input.phase)
+        if (shortcut !== undefined && !sheet) applyShortcut(shortcut, input)
         return
       }
       case 'wheel': canvas.current?.wheel(input); return
@@ -375,18 +393,31 @@ export function ArtifactView(
       if (!hovered.current || (event.target instanceof Node && root.current?.contains(event.target) === true)) return
       onKeyRef.current(event, false)
     }
-    const onKeyUp = (event: KeyboardEvent): void => { if (event.key === ' ') setSpace(false) }
+    const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.key === ' ') setSpace(false)
+      hold.release(event)
+    }
     // The window also blurs when focus moves into a board's page, which reports the release of Space itself.
-    const onBlur = (): void => { if (!(document.activeElement instanceof HTMLIFrameElement)) setSpace(false) }
+    const onBlur = (): void => {
+      hold.stop()
+      if (!(document.activeElement instanceof HTMLIFrameElement)) setSpace(false)
+    }
+    // A held zoom key stops when the user presses the pointer anywhere or the window is hidden.
+    const stopHold = (): void => { hold.stop() }
     document.addEventListener('keydown', onDocumentKey)
     document.addEventListener('keyup', onKeyUp)
+    document.addEventListener('pointerdown', stopHold, true)
+    document.addEventListener('visibilitychange', stopHold)
     window.addEventListener('blur', onBlur)
     return () => {
+      hold.stop()
       document.removeEventListener('keydown', onDocumentKey)
       document.removeEventListener('keyup', onKeyUp)
+      document.removeEventListener('pointerdown', stopHold, true)
+      document.removeEventListener('visibilitychange', stopHold)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [hold])
 
   if (loaded.state !== 'ready') return <ViewStatus state={loaded.state} t={t} />
   const { snapshot, files, texts, generation } = loaded
@@ -657,6 +688,15 @@ export function ArtifactView(
       )}
     </div>
   )
+}
+
+/**
+ * The key fields of a keyboard event, without the event itself.
+ * @param event - a native or React keyboard event.
+ * @returns its key, physical key, and modifiers.
+ */
+function pickKey({ key, code, shiftKey, ctrlKey, metaKey, altKey }: KeyInput): KeyInput {
+  return { key, code, shiftKey, ctrlKey, metaKey, altKey }
 }
 
 /**

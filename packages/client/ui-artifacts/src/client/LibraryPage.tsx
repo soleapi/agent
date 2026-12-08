@@ -1,5 +1,5 @@
 /** The Artifacts library page: every artifact on this computer, filterable by kind and workspace, and one open artifact. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ArtifactRecord, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import { Button, Input, Modal, SegmentedControl, StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -51,6 +51,16 @@ export type LibraryPageProps = PropsRuntime<'main'> & PropsLocale<typeof NS> & I
 type KindFilter = 'all' | BoardKind
 
 /**
+ * Follow whether the document is shown.
+ * @param listener - called when the document is hidden or shown again.
+ * @returns the unsubscriber.
+ */
+function onVisibility(listener: () => void): () => void {
+  document.addEventListener('visibilitychange', listener)
+  return () => { document.removeEventListener('visibilitychange', listener) }
+}
+
+/**
  * Order the library: pinned first, then newest change first.
  * @param artifacts - the Host listing.
  * @returns the ordered list.
@@ -64,7 +74,9 @@ export function libraryOrder(artifacts: readonly ArtifactRecord[]): ArtifactReco
  * a card shows the artifact in place under a one-row header with its actions. Cards name their workspace folder only
  * while the library holds more than one workspace, and their relative change times are counted again every minute.
  * Pinning, opening the conversation, and deleting, after a confirmation, are in each card's and the header's action
- * menu. Thumbnail previews and loading slots are shared by every card while the page is mounted. Thumbnails and the
+ * menu. Thumbnail previews and loading slots are shared by every card while the page is mounted. No page miniature
+ * runs while an artifact is open or the document is hidden, as in a background browser tab; they start again when the
+ * library shows. Thumbnails and the
  * open artifact follow the application's light or dark theme.
  * @param props - library mirror, application theme, actions, and copy.
  * @returns the page.
@@ -82,6 +94,8 @@ export function LibraryPage(props: LibraryPageProps) {
   const [kind, setKind] = useState<KindFilter>('all')
   const [workspace, setWorkspace] = useState('')
   const [openId, setOpenId] = useState<string | null>(null)
+  // Page miniatures run only while the library shows, so a hidden browser tab runs none.
+  const visible = useSyncExternalStore(onVisibility, () => document.visibilityState === 'visible')
   const [deleting, setDeleting] = useState<ArtifactRecord | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const locale = t('intlLocale')
@@ -146,7 +160,8 @@ export function LibraryPage(props: LibraryPageProps) {
               <ul className={css.grid}>
                 {shown.map(artifact => (
                   <LibraryCard key={artifact.id} artifact={artifact} now={now} showWorkspace={workspaces.length > 1} dateFormat={dateFormat}
-                    previews={previews} slots={slots} hub={data.hub} theme={theme} t={t} onOpen={() => { setOpenId(artifact.id) }}
+                    previews={previews} slots={slots} live={visible} hub={data.hub} theme={theme} t={t}
+                    onOpen={() => { setOpenId(artifact.id) }}
                     onPin={togglePin(artifact)} onDelete={() => { setDeleting(artifact) }} onOpenConversation={conversationOf(artifact)} />
                 ))}
               </ul>

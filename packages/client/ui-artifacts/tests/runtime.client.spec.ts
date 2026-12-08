@@ -465,8 +465,8 @@ describe('canvas input', () => {
     target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }))
   const point = (target: EventTarget, type: string, init: PointerEventInit): boolean =>
     target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...init }))
-  const keyMessage = (key: string, code: string, modifiers: Partial<Record<'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey', boolean>> = {}, phase = 'down') =>
-    ({ type: 'key', phase, key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...modifiers })
+  const keyMessage = (key: string, code: string, modifiers: Partial<Record<'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat', boolean>> = {}, phase = 'down') =>
+    ({ type: 'key', phase, key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...modifiers })
 
   beforeAll(() => {
     Element.prototype.setPointerCapture = () => {}
@@ -525,6 +525,29 @@ describe('canvas input', () => {
       keyMessage('+', 'NumpadAdd'), keyMessage('-', 'NumpadSubtract'), keyMessage('!', 'Digit1', { shiftKey: true }),
       keyMessage('?', 'Slash', { shiftKey: true }), keyMessage('Escape', 'Escape'), keyMessage('с', 'KeyC'), keyMessage('h', 'KeyH'),
       keyMessage(' ', 'Space'), keyMessage(' ', 'Space', {}, 'up'), keyMessage(' ', 'Space'),
+    ])
+  })
+
+  it('marks repeats and sends the release of each forwarded zoom key once, when released or when the page loses focus', async () => {
+    // The previous presses left four zoom keys down; losing focus releases them with the modifiers of their presses.
+    sent.length = 0
+    window.dispatchEvent(new FocusEvent('blur'))
+    await settle()
+    expect(sent).toEqual([
+      keyMessage('=', 'Equal', { ctrlKey: true }, 'up'), keyMessage('-', 'Minus', { metaKey: true }, 'up'),
+      keyMessage('+', 'NumpadAdd', {}, 'up'), keyMessage('-', 'NumpadSubtract', {}, 'up'),
+    ])
+    sent.length = 0
+    press(document.body, { key: '+', code: 'Equal', shiftKey: true })
+    press(document.body, { key: '+', code: 'Equal', shiftKey: true, repeat: true })
+    // Shift released first: the release still names the pressed key.
+    press(document.body, { key: '=', code: 'Equal' }, 'keyup')
+    press(document.body, { key: '=', code: 'Equal' }, 'keyup')
+    window.dispatchEvent(new FocusEvent('blur'))
+    await settle()
+    expect(sent).toEqual([
+      keyMessage('+', 'Equal', { shiftKey: true }), keyMessage('+', 'Equal', { shiftKey: true, repeat: true }),
+      keyMessage('+', 'Equal', { shiftKey: true }, 'up'),
     ])
   })
 

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   activatedBySpace, boardShortcut, canvasShortcut, clampZoom, gestureInput, gestureZoomFactor, inMenuOrDialog, isApple, isEditable,
-  MAX_ZOOM, MIN_ZOOM, stepZoom, wheelAction, wheelPixels, wheelZoomFactor, type KeyInput, type WheelInput,
+  isMouseWheel, MAX_ZOOM, MIN_ZOOM, stepZoom, wheelAction, wheelPixels, wheelZoomFactor, zoomDirection, type KeyInput, type WheelInput,
 } from '../src/client/canvas-input.ts'
 
 const wheel = (fields: Partial<WheelInput>): WheelInput => ({
@@ -61,6 +61,22 @@ describe('wheel zoom', () => {
     // A notch in and a notch out return to the same zoom.
     expect(wheelZoomFactor(-100) * wheelZoomFactor(100)).toBeCloseTo(1, 12)
   })
+})
+
+it('tells a mouse wheel notch from a trackpad by its mode or a vertical distance of 40 pixels or more', () => {
+  expect(isMouseWheel({ deltaY: -100, deltaMode: 0 })).toBe(true)
+  expect(isMouseWheel({ deltaY: 40, deltaMode: 0 })).toBe(true)
+  expect(isMouseWheel({ deltaY: 3, deltaMode: 1 })).toBe(true)
+  expect(isMouseWheel({ deltaY: 1, deltaMode: 2 })).toBe(true)
+  expect(isMouseWheel({ deltaY: -39.5, deltaMode: 0 })).toBe(false)
+  expect(isMouseWheel({ deltaY: 2, deltaMode: 0 })).toBe(false)
+})
+
+it('gives the zoom keys a direction and every other shortcut none', () => {
+  expect(zoomDirection({ kind: 'command', command: 'in' })).toBe(1)
+  expect(zoomDirection({ kind: 'command', command: 'out' })).toBe(-1)
+  expect(zoomDirection({ kind: 'command', command: 'fit' })).toBeUndefined()
+  expect(zoomDirection({ kind: 'space' })).toBeUndefined()
 })
 
 describe('wheel pan', () => {

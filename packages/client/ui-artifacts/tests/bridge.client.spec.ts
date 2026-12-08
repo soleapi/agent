@@ -339,7 +339,7 @@ it('tells interactive and read-only frames the application theme and the board v
 })
 
 describe('forwarded canvas input', () => {
-  const key = { key: '=', code: 'Equal', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false }
+  const key = { key: '=', code: 'Equal', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false, repeat: false }
   const wheel = { clientX: 10, clientY: 20, deltaX: 0, deltaY: -3, deltaMode: 0, ctrlKey: true, metaKey: false, shiftKey: false }
 
   it('asks only interactive frames to forward input, and passes valid key, wheel, and pan messages to the owner', async () => {
@@ -351,6 +351,9 @@ describe('forwarded canvas input', () => {
     hub.connect('art_1', preview.target, 'p', { mode: 'read-only' })
     a.send({ type: 'key', phase: 'down', ...key })
     a.send({ type: 'key', phase: 'up', ...key, key: ' ', code: 'Space', ctrlKey: false })
+    a.send({ type: 'key', phase: 'down', ...key, repeat: true })
+    a.send({ type: 'key', phase: 'up', ...key })
+    a.send({ type: 'key', phase: 'up', ...key, key: '-', code: 'Minus', ctrlKey: false })
     a.send({ type: 'wheel', ...wheel })
     a.send({ type: 'wheel', ...wheel, deltaMode: 2, deltaY: 10_000, clientX: -1_000_000 })
     a.send({ type: 'pan', phase: 'start', screenX: 1, screenY: 2 })
@@ -362,6 +365,9 @@ describe('forwarded canvas input', () => {
     expect(ha.onInput.mock.calls.map(([input]: unknown[]) => input)).toEqual([
       { kind: 'key', phase: 'down', ...key },
       { kind: 'key', phase: 'up', ...key, key: ' ', code: 'Space', ctrlKey: false },
+      { kind: 'key', phase: 'down', ...key, repeat: true },
+      { kind: 'key', phase: 'up', ...key },
+      { kind: 'key', phase: 'up', ...key, key: '-', code: 'Minus', ctrlKey: false },
       { kind: 'wheel', ...wheel },
       { kind: 'wheel', ...wheel, deltaMode: 2, deltaY: 10_000, clientX: -1_000_000 },
       { kind: 'pan', phase: 'start', screenX: 1, screenY: 2 },
@@ -370,7 +376,7 @@ describe('forwarded canvas input', () => {
     ])
   })
 
-  it('drops malformed and out-of-range input, keys that are no canvas shortcut, and releases of keys other than Space', async () => {
+  it('drops malformed and out-of-range input, keys that are no canvas shortcut, repeated releases, and releases of keys other than Space and zoom keys', async () => {
     const hub = new FrameHub({ writeStorage: async () => {} })
     const a = frame()
     const ha = handlers()
@@ -378,7 +384,11 @@ describe('forwarded canvas input', () => {
     const malformed: unknown[] = [
       { type: 'key', phase: 'down', ...key, key: 'a', code: 'KeyA', ctrlKey: false },
       { type: 'key', phase: 'down', ...key, key: 'w', code: 'KeyW' },
-      { type: 'key', phase: 'up', ...key },
+      { type: 'key', phase: 'up', ...key, key: 'Escape', code: 'Escape', ctrlKey: false },
+      { type: 'key', phase: 'up', ...key, key: 'v', code: 'KeyV', ctrlKey: false },
+      { type: 'key', phase: 'up', ...key, repeat: true },
+      { type: 'key', phase: 'down', ...key, repeat: 'true' },
+      { type: 'key', phase: 'down', ...key, repeat: undefined },
       { type: 'key', phase: 'press', ...key },
       { type: 'key', ...key },
       { type: 'key', phase: 'down', ...key, key: 'x'.repeat(33) },

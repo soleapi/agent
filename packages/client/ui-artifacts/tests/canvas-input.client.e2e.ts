@@ -309,3 +309,70 @@ it('pans with Space + drag over a board, and with middle-button drags over the b
   await expect.poll(async () => (await view(page)).x - now.x).toBe(-80)
   await page.close()
 }, 60_000)
+
+/**
+ * Hold a key as a keyboard does: one press, then the operating system's repeats about every 33ms until `ms` passed,
+ * then the release.
+ */
+async function hold(page: Page, key: string, ms: number): Promise<void> {
+  const until = Date.now() + ms
+  await page.keyboard.down(key)
+  while (Date.now() < until) {
+    await page.waitForTimeout(33)
+    // Playwright marks a press of a key that is already down as a repeat.
+    await page.keyboard.down(key)
+  }
+  await page.keyboard.up(key)
+}
+
+it('zooms about x2 per second while = is held on the canvas and inside a board\'s page, and stops at its release', async () => {
+  const { page } = await open()
+  // The canvas background takes the key; the first press steps to 150%, and the rest of the hold doubles it once.
+  await page.mouse.click(60, 300)
+  expect((await view(page)).zoom).toBe(1)
+  await hold(page, 'Equal', 1300)
+  const canvas = (await view(page)).zoom
+  expect(canvas).toBeGreaterThan(1.5 * 2 * 0.8)
+  expect(canvas).toBeLessThan(1.5 * 2 * 1.25)
+  await page.waitForTimeout(400)
+  expect((await view(page)).zoom).toBe(canvas)
+  expect((await view(page)).label).toBe(`Zoom, ${String(Math.round(canvas * 100))}%`)
+
+  // Inside a board's page, which forwards the key, its repeats, and its release.
+  await page.keyboard.press('Shift+Digit0')
+  await expect.poll(async () => (await view(page)).zoom).toBe(1)
+  await enter(page)
+  const centre = await boardCentre(page)
+  await page.mouse.click(centre.x, centre.y + 150)
+  await hold(page, 'Equal', 1300)
+  const board = (await view(page)).zoom
+  expect(board).toBeGreaterThan(1.5 * 2 * 0.8)
+  expect(board).toBeLessThan(1.5 * 2 * 1.25)
+  await page.waitForTimeout(400)
+  expect((await view(page)).zoom).toBe(board)
+  await page.close()
+}, 60_000)
+
+it('shows the canvas focus ring for keyboard focus only, not after a click', async () => {
+  const { page } = await open()
+  // The application's theme defines the ring's width and color; the fixture page has no theme.
+  await page.addStyleTag({ content: ':root { --dsw-focus-ring-width: 2px; --dsw-alias-state-business-primary: blue }' })
+  const canvas = page.locator('[role="group"]')
+  const ring = async (): Promise<{ readonly focused: boolean; readonly visible: boolean; readonly outline: string }> =>
+    await canvas.evaluate(element => ({
+      focused: document.activeElement === element,
+      visible: element.matches(':focus-visible'),
+      outline: getComputedStyle(element).outlineStyle,
+    }))
+  // A key press just before the click would otherwise make the canvas show the keyboard ring.
+  await page.keyboard.press('v')
+  await page.mouse.click(60, 300)
+  expect(await ring()).toEqual({ focused: true, visible: false, outline: 'none' })
+  await page.mouse.click(60, 400)
+  expect(await ring()).toEqual({ focused: true, visible: false, outline: 'none' })
+  // Moving focus away and back with the keyboard shows the ring.
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  expect(await ring()).toEqual({ focused: true, visible: true, outline: 'solid' })
+  await page.close()
+}, 60_000)

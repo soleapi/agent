@@ -21,6 +21,8 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
   readonly previews: PreviewCache
   /** Slots shared by the library's page miniatures: one per mounted miniature, and one per miniature while it loads. */
   readonly slots: { readonly live: ThumbnailSlots; readonly loads: ThumbnailSlots }
+  /** Whether the library shows; a hidden library runs no live miniature and keeps the placeholder. */
+  readonly live: boolean
   readonly hub: FrameHub
   /** Resolved application theme, which a page miniature follows. */
   readonly theme: FrameTheme
@@ -32,14 +34,15 @@ export interface LibraryThumbnailProps extends PropsLocale<typeof NS> {
  * image contained and centred, a Markdown excerpt styled as a page, or a page as a read-only live miniature that fills
  * the thumbnail from its top edge once it holds a live slot and, while it loads, a loading slot. A page card without a
  * live slot keeps the placeholder. The miniature unmounts when the card leaves the loading margin around the view,
- * which frees its slot for the nearest waiting card, or when a waiting card nearer the view takes its live slot. The
+ * which frees its slot for the nearest waiting card, when a waiting card nearer the view takes its live slot, or while
+ * the library is not shown, after which it starts again. The
  * placeholder returns when a preview cannot be read or shown. A card the list moves, as when the library reorders after
  * a pin or a change, starts its miniature again: moving a frame in the document reloads it, which the frame treats as a
  * navigation and stops. The whole thumbnail is hidden from assistive technology and cannot take focus.
  * @param props - artifact, shared previews and slots, the frame hub, the application theme, and copy.
  * @returns the thumbnail.
  */
-export function LibraryThumbnail({ artifact, previews, slots, hub, theme, t }: LibraryThumbnailProps) {
+export function LibraryThumbnail({ artifact, previews, slots, live, hub, theme, t }: LibraryThumbnailProps) {
   const { id, title, head, kinds } = artifact
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   // The thumbnail's element while it is near the view.
@@ -106,7 +109,7 @@ export function LibraryThumbnail({ artifact, previews, slots, hub, theme, t }: L
           {preview.lines.map((line, index) => <p key={index} className={css.thumbLine}>{line}</p>)}
         </div>
       )}
-      {preview?.kind === 'html' && near !== undefined && (
+      {preview?.kind === 'html' && near !== undefined && live && (
         <Miniature key={`${String(shown?.head)}:${String(moves)}`} artifact={id} preview={preview} slots={slots} box={near} hub={hub} theme={theme} t={t} />
       )}
     </div>

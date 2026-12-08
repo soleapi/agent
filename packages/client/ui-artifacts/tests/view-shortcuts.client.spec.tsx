@@ -37,8 +37,8 @@ async function open() {
   const canvas = screen.getByRole('group', { name: en.canvasLabel })
   const zoom = () => screen.getByRole('button', { name: /^Zoom, \d+%$/u }).textContent
   const forward = (input: FrameInput) => { act(() => { fixture.handlers[0]!.onInput(input) }) }
-  const key = (key: string, code: string, modifiers: Partial<Record<'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey', boolean>> = {}, phase: 'down' | 'up' = 'down'): FrameInput =>
-    ({ kind: 'key', phase, key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...modifiers })
+  const key = (key: string, code: string, modifiers: Partial<Record<'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat', boolean>> = {}, phase: 'down' | 'up' = 'down'): FrameInput =>
+    ({ kind: 'key', phase, key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...modifiers })
   return { ...fixture, frame, canvas, zoom, forward, key }
 }
 
@@ -107,6 +107,8 @@ it('zooms from the zoom menu and opens the shortcut sheet from it', async () => 
   expect(within(sheet).getByText(en.shortcutPan).nextElementSibling!.textContent).toBe('Space')
   expect(within(sheet).getByText('Zoom at the pointer: pinch, or scroll with Ctrl').nextElementSibling!.textContent).toBe('')
   expect(within(sheet).getByText(en.shortcutEscape).nextElementSibling!.textContent).toBe('Esc')
+  expect(within(sheet).getByText('Zoom in; hold to zoom continuously').nextElementSibling!.textContent).toBe('Ctrl+')
+  expect(within(sheet).getByText('Zoom out; hold to zoom continuously').nextElementSibling!.textContent).toBe('Ctrl-')
   // Keys pressed while the sheet is open stay the sheet's.
   expect(fireEvent.keyDown(sheet, { key: 'h', code: 'KeyH' })).toBe(true)
   fireEvent.click(within(sheet).getByRole('button', { name: en.close }))
@@ -148,6 +150,76 @@ it('runs shortcuts with focus on the canvas or the toolbar, and marks them handl
   fireEvent.click(screen.getByRole('button', { name: /^Zoom, \d+%$/u }))
   expect(press(screen.getByRole('menuitem', { name: en.zoomIn }), 'h', 'KeyH')).toBe(true)
   expect(pressed(en.toolMove)).toBe('true')
+})
+
+it('steps once for a zoom key tap and zooms at x2 per second while it is held, from the canvas and from a board\'s page', async () => {
+  const { canvas, zoom, forward, key } = await open()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+  try {
+    const percent = (): number => Number(zoom().replace('%', ''))
+    // A tap steps to the next level and nothing more.
+    expect(fireEvent.keyDown(canvas, { key: '=', code: 'Equal' })).toBe(false)
+    fireEvent.keyUp(canvas, { key: '=', code: 'Equal' })
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(zoom()).toBe('67%')
+    // Held: one step, then x2 in the second after the delay; repeats are handled without stepping, and the release stops it.
+    fireEvent.keyDown(canvas, { key: '=', code: 'Equal' })
+    expect(zoom()).toBe('100%')
+    act(() => { vi.advanceTimersByTime(300) })
+    for (let repeat = 0; repeat < 30; repeat += 1) {
+      expect(fireEvent.keyDown(canvas, { key: '=', code: 'Equal', ctrlKey: true, repeat: true })).toBe(false)
+      act(() => { vi.advanceTimersByTime(1000 / 30) })
+    }
+    expect(percent()).toBeGreaterThanOrEqual(195)
+    expect(percent()).toBeLessThanOrEqual(205)
+    fireEvent.keyUp(document.body, { key: '=', code: 'Equal' })
+    const released = zoom()
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(zoom()).toBe(released)
+
+    // A pointer press, the window's blur, a hidden page, and a tool change each end a hold.
+    const stoppers: readonly (() => void)[] = [
+      () => { fireEvent.pointerDown(document.body) },
+      () => { fireEvent.blur(window) },
+      () => { fireEvent(document, new Event('visibilitychange')) },
+      () => { fireEvent.click(screen.getByRole('button', { name: en.toolHand })) },
+    ]
+    for (const stop of stoppers) {
+      fireEvent.keyDown(canvas, { key: '-', code: 'Minus' })
+      act(() => { vi.advanceTimersByTime(500) })
+      stop()
+      const stopped = zoom()
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(zoom()).toBe(stopped)
+      fireEvent.keyUp(document.body, { key: '-', code: 'Minus' })
+    }
+
+    // From a board's page: its forwarded release ends the hold, and a forwarded repeat never steps.
+    forward(key(')', 'Digit0', { shiftKey: true }))
+    forward(key('=', 'Equal'))
+    expect(zoom()).toBe('150%')
+    forward(key('=', 'Equal', { repeat: true }))
+    expect(zoom()).toBe('150%')
+    act(() => { vi.advanceTimersByTime(1300) })
+    expect(percent()).toBeGreaterThanOrEqual(290)
+    expect(percent()).toBeLessThanOrEqual(310)
+    forward(key('=', 'Equal', {}, 'up'))
+    const fromPage = zoom()
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(zoom()).toBe(fromPage)
+
+    // Leaving the canvas for the code ends a hold; the canvas fits the boards again on return.
+    fireEvent.keyDown(canvas, { key: '=', code: 'Equal' })
+    act(() => { vi.advanceTimersByTime(400) })
+    fireEvent.click(screen.getByRole('tab', { name: en.code }))
+    act(() => { vi.advanceTimersByTime(500) })
+    fireEvent.click(screen.getByRole('tab', { name: en.preview }))
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(zoom()).toBe('52%')
+    fireEvent.keyUp(document.body, { key: '=', code: 'Equal' })
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('holds Space to pan with grab cursors, except on a control Space activates, and releases it on keyup or blur', async () => {

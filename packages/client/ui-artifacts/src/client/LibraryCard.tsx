@@ -101,6 +101,8 @@ export interface LibraryCardProps extends PropsLocale<typeof NS> {
   readonly dateFormat: Intl.DateTimeFormat
   readonly previews: PreviewCache
   readonly slots: { readonly live: ThumbnailSlots; readonly loads: ThumbnailSlots }
+  /** Whether the library shows, so a page thumbnail may run its live miniature. */
+  readonly live: boolean
   readonly hub: FrameHub
   readonly theme: FrameTheme
   readonly onOpen: () => void
@@ -119,11 +121,13 @@ export interface LibraryCardProps extends PropsLocale<typeof NS> {
  * @returns the card's list item.
  */
 export function LibraryCard(props: LibraryCardProps) {
-  const { artifact, now, showWorkspace, dateFormat, previews, slots, hub, theme, onOpen, onPin, onDelete, onOpenConversation, t } = props
+  const {
+    artifact, now, showWorkspace, dateFormat, previews, slots, live, hub, theme, onOpen, onPin, onDelete, onOpenConversation, t,
+  } = props
   const locale = t('intlLocale')
   return (
     <li className={css.card}>
-      <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} hub={hub} theme={theme} t={t} />
+      <LibraryThumbnail artifact={artifact} previews={previews} slots={slots} live={live} hub={hub} theme={theme} t={t} />
       <div className={css.cardInfo}>
         <button type="button" className={css.cardMain} onClick={onOpen}>
           <span className={css.title}>

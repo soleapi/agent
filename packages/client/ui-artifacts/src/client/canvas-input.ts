@@ -25,6 +25,12 @@ export const ZOOM_WHEEL_CLAMP = 24
  */
 export const ZOOM_WHEEL_HALVING = 100
 
+/**
+ * Smallest vertical distance, in pixels, of a pixel-mode wheel event that counts as a mouse wheel notch. A browser
+ * reports a notch as 40 pixels or more, and a trackpad pinch or scroll as many smaller events.
+ */
+export const MOUSE_NOTCH_PX = 40
+
 /** Zoom levels the zoom in and zoom out commands step through, as scales. */
 export const ZOOM_STEPS: readonly number[] = [0.02, 0.03, 0.05, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 1, 1.5, 2, 3, 4, 6, 8]
 
@@ -76,6 +82,16 @@ export function wheelPixels(input: Pick<WheelInput, 'deltaX' | 'deltaY' | 'delta
 export function wheelZoomFactor(deltaY: number): number {
   const clamped = Math.min(ZOOM_WHEEL_CLAMP, Math.max(-ZOOM_WHEEL_CLAMP, deltaY))
   return 2 ** (-clamped / ZOOM_WHEEL_HALVING)
+}
+
+/**
+ * Whether a wheel event comes from a mouse wheel notch rather than a trackpad: it counts lines or pages, or at least
+ * {@link MOUSE_NOTCH_PX} pixels vertically.
+ * @param input - the wheel event.
+ * @returns true for a mouse wheel notch.
+ */
+export function isMouseWheel(input: Pick<WheelInput, 'deltaY' | 'deltaMode'>): boolean {
+  return input.deltaMode !== 0 || Math.abs(input.deltaY) >= MOUSE_NOTCH_PX
 }
 
 /**
@@ -200,6 +216,16 @@ export function canvasShortcut(event: KeyInput): CanvasShortcut | undefined {
   const letter = typed ?? placed
   const tool = letter === undefined ? undefined : TOOL_KEYS[letter]
   return tool === undefined ? undefined : { kind: 'tool', tool }
+}
+
+/**
+ * Direction of a zoom key's shortcut, the one shortcut that zooms continuously while its key is held.
+ * @param shortcut - a canvas shortcut.
+ * @returns 1 for zoom in, -1 for zoom out, and undefined for every other shortcut.
+ */
+export function zoomDirection(shortcut: CanvasShortcut): 1 | -1 | undefined {
+  if (shortcut.kind !== 'command') return undefined
+  return shortcut.command === 'in' ? 1 : shortcut.command === 'out' ? -1 : undefined
 }
 
 /**

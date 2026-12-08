@@ -9,7 +9,7 @@
  * owner, and is never asked to forward input.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
-import { canvasShortcut, type KeyInput, type WheelInput } from '../canvas-input.ts'
+import { canvasShortcut, zoomDirection, type KeyInput, type WheelInput } from '../canvas-input.ts'
 import type { PageSize } from '../page-height.ts'
 import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
 import type { FrameViewport } from './viewport.ts'
@@ -35,13 +35,14 @@ const MAX_KEY_NAME = 32
 /**
  * Input a page forwarded because it did not use it:
  *
- * - `key`: a canvas shortcut pressed while the page had focus outside an editable element; `up` arrives only for Space.
+ * - `key`: a canvas shortcut pressed while the page had focus outside an editable element, with `repeat` set for the
+ *   operating system's repeats of a held key; `up` arrives only for Space and the zoom keys.
  * - `wheel`: a Ctrl/⌘ wheel or pinch, or a scroll the page could not use; `clientX` and `clientY` are in the frame's CSS
  *   pixels, and the deltas are as the page received them.
  * - `pan`: a middle-button drag over the page, in screen coordinates.
  */
 export type FrameInput =
-  | ({ readonly kind: 'key'; readonly phase: 'down' | 'up' } & KeyInput)
+  | ({ readonly kind: 'key'; readonly phase: 'down' | 'up'; readonly repeat: boolean } & KeyInput)
   | ({ readonly kind: 'wheel' } & WheelInput)
   | { readonly kind: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
 
@@ -419,13 +420,16 @@ export function parseInput(data: object & { readonly type: unknown }): FrameInpu
       const ctrlKey = flag(field('ctrlKey'))
       const metaKey = flag(field('metaKey'))
       const altKey = flag(field('altKey'))
+      const repeat = flag(field('repeat'))
       if ((phase !== 'down' && phase !== 'up') || key === undefined || code === undefined || shiftKey === undefined
-        || ctrlKey === undefined || metaKey === undefined || altKey === undefined) return undefined
+        || ctrlKey === undefined || metaKey === undefined || altKey === undefined || repeat === undefined) return undefined
       const valid = { key, code, shiftKey, ctrlKey, metaKey, altKey }
       const shortcut = canvasShortcut(valid)
-      // Only Space is held, so only its release matters.
-      if (shortcut === undefined || (phase === 'up' && shortcut.kind !== 'space')) return undefined
-      return { kind: 'key', phase, ...valid }
+      // Only Space and the zoom keys are held, so only their releases matter; a release is never a repeat.
+      if (shortcut === undefined) return undefined
+      const held = shortcut.kind === 'space' || zoomDirection(shortcut) !== undefined
+      if (phase === 'up' && (repeat || !held)) return undefined
+      return { kind: 'key', phase, repeat, ...valid }
     }
     case 'wheel': {
       const clientX = coordinate(field('clientX'))

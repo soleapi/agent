@@ -338,10 +338,32 @@ it('starts the miniature of a card the library moves again in a new frame, and l
   expect(frame('p1')!.parentElement!.hasAttribute('data-loaded')).toBe(true)
 })
 
+it('runs no page miniature while an artifact is open or the document is hidden, and starts them again when the library shows', async () => {
+  const lib = show([record('art_page', 'html'), record('art_two', 'html')], (_id, version) => PAGE(version))
+  const iframes = (): HTMLIFrameElement[] => [...document.querySelectorAll('iframe')]
+  Observer.show([lib.thumb('art_page'), lib.thumb('art_two')])
+  await vi.waitFor(() => { expect(iframes()).toHaveLength(2) })
+  // The open artifact shows its own board; no read-only miniature stays behind it.
+  fireEvent.click(lib.card('art_page').querySelector('button')!)
+  await vi.waitFor(() => { expect(iframes().map(frame => frame.dataset.readOnly ?? 'board')).toEqual(['board']) })
+  fireEvent.click(screen.getByRole('button', { name: t('back') }))
+  Observer.show([lib.thumb('art_page'), lib.thumb('art_two')])
+  await vi.waitFor(() => { expect(iframes().filter(frame => frame.dataset.readOnly === 'true')).toHaveLength(2) })
+  // A hidden browser tab runs none, and showing it again starts them in new frames.
+  let state: DocumentVisibilityState = 'hidden'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state)
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(iframes()).toHaveLength(0)
+  expect(lib.thumb('art_page').textContent).toBe(TILE)
+  state = 'visible'
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await vi.waitFor(() => { expect(iframes()).toHaveLength(2) })
+})
+
 it('shows a thumbnail outside a library list', () => {
   const { data } = fakeData({})
   const { container } = render(<LibraryThumbnail artifact={record('art_page', 'html')} previews={new PreviewCache(data.snapshot)}
-    slots={{ live: new ThumbnailSlots(1), loads: new ThumbnailSlots(1) }} hub={data.hub} theme="light" t={t} />)
+    slots={{ live: new ThumbnailSlots(1), loads: new ThumbnailSlots(1) }} live hub={data.hub} theme="light" t={t} />)
   expect(container.textContent).toBe(TILE)
 })
 
