@@ -310,8 +310,14 @@ export function BoardCanvas(props: BoardCanvasProps) {
   latest.current = { boards, heights, selected, layout, onArrange, nudge, interacting }
   const followed = useRef(follow)
   followed.current = follow
-  /** The user takes the view or the boards over, which ends following. */
-  const takeOver = (): void => { followed.current?.release() }
+  /**
+   * The user takes the view or the boards over, which ends following at once: a follow frame that runs before the
+   * owner's next render no longer moves the view.
+   */
+  const takeOver = (): void => {
+    followed.current?.release()
+    followed.current = undefined
+  }
 
   const boxOf = (board: ArtifactBoard): Box =>
     ({ x: board.x, y: board.y, width: board.width, height: latest.current.heights.get(board.id) ?? board.height })
