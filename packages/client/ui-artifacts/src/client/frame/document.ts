@@ -192,9 +192,13 @@ function assemble(input: StandaloneDocumentInput): { doc: Document; missing: str
   const text = input.files.get(input.entry)
   if (text === undefined) throw new Error(`artifacts: the version has no entry file ${input.entry}`)
   const parser = new DOMParser()
-  const doc = input.kind === 'svg'
+  const parsed = input.kind === 'svg'
     ? parser.parseFromString('<!doctype html><html><head></head><body></body></html>', 'text/html')
     : parser.parseFromString(text, 'text/html')
+  // Chromium returns a document without a root element for a text that ends partway through `<!DOCTYPE`, as a
+  // streamed entry does; such a text has no content to show. A document's first element child is its root element,
+  // which the DOM typings of `documentElement` declare always present.
+  const doc = parsed.firstElementChild === null ? parser.parseFromString('', 'text/html') : parsed
   const missing: string[] = []
   if (input.kind === 'svg') {
     doc.body.setAttribute('style', 'margin:0;min-height:100vh;display:grid;place-items:center;background:transparent')

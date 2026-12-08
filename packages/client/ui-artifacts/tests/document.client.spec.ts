@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Frame documents inline their relative scripts, styles, and SVG images behind the policy and the runtime. */
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { buildDraftDocument, buildFrameDocument, buildPreviewDocument, buildStandaloneDocument, draftFrameCsp, FRAME_CSP } from '../src/client/frame/document.ts'
 
 const base = { storage: JSON.parse('{"k":"</script><b>","__proto__":"p"}') as Record<string, string>, nonce: 'nonce-1', theme: 'light' as const, viewport: { width: 1280, height: 800 } }
@@ -222,6 +222,21 @@ it('builds a preview without scripts, links, refreshes, or a base URL, behind th
   expect(page.querySelectorAll('script, link, base')).toHaveLength(0)
   expect(page.querySelector('style')?.textContent).toBe('h1{color:red}')
   expect(page.querySelector('h1')?.textContent).toBe('Hi')
+})
+
+it('previews an entry cut partway through its doctype, which Chromium parses to no root element, as an empty page', () => {
+  // jsdom parses such a text to a root element, so the next parse returns what Chromium's does.
+  const rootless = document.implementation.createHTMLDocument('')
+  rootless.documentElement.remove()
+  const spy = vi.spyOn(DOMParser.prototype, 'parseFromString')
+  try {
+    spy.mockReturnValueOnce(rootless)
+    const page = parse(buildPreviewDocument({ entry: 'index.html', files: new Map([['index.html', '<!docty']]), theme: 'dark' }))
+    expect(page.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(page.body.childNodes).toHaveLength(0)
+  } finally {
+    spy.mockRestore()
+  }
 })
 
 it('treats references and paths that are not valid URLs as unresolvable, and text cut inside a character as valid', () => {
