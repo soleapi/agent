@@ -46,7 +46,8 @@ async function compileFixture(): Promise<{ script: string; css: string }> {
     }
     const data = {
       snapshot: async () => snapshot, versions: async () => [{ version: 1, author: { kind: 'user' }, createdAt: 1 }], storage: async () => ({}),
-      comments: async () => [], addComment: async () => { throw new Error('unused') }, resolveComments: async () => [], reportProblems: () => {},
+      comments: async () => [{ id: 'c_00000001', version: 1, board: 'main', text: 'Check this', anchor: { x: 560, y: 460 }, resolved: false, createdAt: 1 }],
+      addComment: async () => { throw new Error('unused') }, resolveComments: async () => [], reportProblems: () => {},
       layout: async () => [], arrangeBoards: async (_id, entries) => entries.filter(entry => Object.keys(entry).length > 1), publish: async () => { throw new Error('unused') }, restore: async () => { throw new Error('unused') },
       ask: async () => '', download: () => {}, hub: new FrameHub({ writeStorage: async () => {} }), openLink: () => {},
       boardViews: createBoardViews(createSnapshotStore({})),
@@ -154,6 +155,14 @@ it('keeps a board\'s page from the pointer in the Move tool until a double-click
   await expect.poll(presses).toBe('2')
   await page.mouse.click(60, 300)
   await expect.poll(async () => await inside(page)).toBe(false)
+  await page.close()
+}, 60_000)
+
+it('opens a comment from its pin in the Move tool instead of selecting the board', async () => {
+  const { page } = await open()
+  await page.getByRole('button', { name: 'Comment 1: Check this' }).click()
+  await expect.poll(async () => await page.locator('[data-focused="true"]').count()).toBe(1)
+  expect(await page.locator('[data-board="main"]').getAttribute('data-selected')).toBeNull()
   await page.close()
 }, 60_000)
 

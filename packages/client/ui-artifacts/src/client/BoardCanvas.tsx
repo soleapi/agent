@@ -15,7 +15,7 @@ import {
 import { CanvasMenu, type CanvasMenuTarget } from './CanvasMenu.tsx'
 import { boardPoint } from './Comments.tsx'
 import type { CanvasKeys } from './CanvasToolbar.tsx'
-import { clampZoom, stepZoom, wheelAction, type BoardShortcut, type CanvasCommand, type CanvasTool, type WheelInput } from './canvas-input.ts'
+import { clampZoom, gestureInput, gestureZoomFactor, stepZoom, wheelAction, type BoardShortcut, type CanvasCommand, type CanvasTool, type WheelInput } from './canvas-input.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
 
@@ -209,12 +209,14 @@ export interface BoardCanvasProps extends PropsLocale<typeof NS> {
  * Lay out the boards, fit their width on first display with their top near the top, and work like Figma's canvas.
  *
  * - View: a trackpad scroll or the wheel pans, a pinch or Ctrl/⌘ + wheel zooms about the pointer (see
- *   {@link wheelAction}), and a middle-button drag, a drag while Space is held, or any drag with the Hand tool pans.
+ *   {@link wheelAction}; Safari's pinch gesture events zoom by at most as much per event), over the boards and the
+ *   tools bar alike, and a middle-button drag, a drag while Space is held, or any drag with the Hand tool pans.
  *   Commands from the toolbar, the menus, and the owner animate over {@link VIEW_ANIMATION_MS}, unless the user prefers
  *   reduced motion; wheel, pinch, and drags apply at once. The view refits when `fitKey` changes; when the viewport
  *   resizes, it refits if the user has not zoomed or panned since the last fit, and otherwise keeps the canvas point at
  *   the viewport's centre.
- * - Selection, with the Move tool: boards are inert, and a layer over each takes the pointer. Hovering outlines a board,
+ * - Selection, with the Move tool: boards are inert, and a layer over each takes the pointer; comment pins stay
+ *   buttons of their own. Hovering outlines a board,
  *   a click selects it, Shift+click adds or removes it, and a drag on the background draws a marquee that selects every
  *   board it touches. A click on the background, Escape, and Ctrl/⌘+A clear or fill the selection.
  * - Moving: dragging a selected board or its name moves every selected board; Shift keeps the move on one axis. The
@@ -237,6 +239,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
   const { boards, fitKey, heights, renderBoard, layout, onArrange, onComment, onFill, onShortcuts, tool, space, keys, toolbar, ref } = props
   const { t } = props
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
+  const [wrap, setWrap] = useState<HTMLDivElement | null>(null)
   // The layout effect fits the boards once the viewport mounts, before the first paint.
   const [view, setView] = useState<CanvasView>({ x: 0, y: 0, zoom: 1 })
   const [selected, setSelected] = useState<readonly string[]>([])
@@ -421,17 +424,38 @@ export function BoardCanvas(props: BoardCanvasProps) {
       else jump(keepCenter(target.current, before, after), false)
     })
     observer.observe(viewport)
+    return () => { observer.disconnect() }
+  }, [viewport])
+  // The wheel and pinches over the whole canvas, its tools bar included, move the canvas and never zoom the page.
+  useEffect(() => {
+    if (wrap === null) return
+    // Safari reports a trackpad pinch as gesture events carrying the scale since the pinch began, not as Ctrl + wheel.
+    let pinch: number | undefined
+    const onGesture = (event: Event): void => {
+      event.preventDefault()
+      const input = gestureInput(event)
+      if (event.type === 'gesturestart') { pinch = input?.scale; return }
+      const last = pinch
+      if (event.type === 'gestureend' || input === undefined || last === undefined) { pinch = undefined; return }
+      pinch = input.scale
+      const rect = wrap.getBoundingClientRect()
+      move(current => zoomAt(current, gestureZoomFactor(last, input.scale), { x: input.clientX - rect.left, y: input.clientY - rect.top }))
+    }
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault()
+      // A browser that reports a pinch as gesture events zooms with those alone.
+      if (pinch !== undefined && (event.ctrlKey || event.metaKey)) return
       wheel(event)
     }
+    const gestures = ['gesturestart', 'gesturechange', 'gestureend']
     // React registers wheel listeners as passive, which cannot prevent the page from scrolling or zooming.
-    viewport.addEventListener('wheel', onWheel, { passive: false })
+    wrap.addEventListener('wheel', onWheel, { passive: false })
+    for (const type of gestures) wrap.addEventListener(type, onGesture)
     return () => {
-      observer.disconnect()
-      viewport.removeEventListener('wheel', onWheel)
+      wrap.removeEventListener('wheel', onWheel)
+      for (const type of gestures) wrap.removeEventListener(type, onGesture)
     }
-  }, [viewport])
+  }, [wrap])
 
   const grabbing = tool === 'hand' || space
   /** Canvas point under a pointer event on the viewport. */
@@ -462,6 +486,8 @@ export function BoardCanvas(props: BoardCanvasProps) {
     if (element.closest('button') === null) event.currentTarget.focus({ preventScroll: true })
     pressed.current = undefined
     if (grabbing) { startPan(event); return }
+    // A comment pin is a button of its own; capturing its press would send its click to the canvas.
+    if (element.closest('[data-pin]') !== null) return
     const handle = element.closest<HTMLElement>('[data-handle]')?.dataset.handle as Handle | undefined
     if (board !== undefined) pressed.current = { board, part: handle ?? (element.closest('[data-label]') === null ? 'body' : 'label') }
     if (board !== undefined && handle !== undefined) {
@@ -607,7 +633,7 @@ export function BoardCanvas(props: BoardCanvasProps) {
   const [single] = selected.length === 1 ? selected : []
 
   return (
-    <div className={css.canvasWrap}>
+    <div ref={setWrap} className={css.canvasWrap}>
       <div
         ref={setViewport}
         className={css.canvas}

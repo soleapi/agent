@@ -2,8 +2,8 @@
 /** Wheel and gesture math, zoom steps, and the Figma-compatible key bindings of the board canvas. */
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  activatedBySpace, boardShortcut, canvasShortcut, clampZoom, inMenuOrDialog, isApple, isEditable, MAX_ZOOM, MIN_ZOOM, stepZoom,
-  wheelAction, wheelPixels, wheelZoomFactor, type KeyInput, type WheelInput,
+  activatedBySpace, boardShortcut, canvasShortcut, clampZoom, gestureInput, gestureZoomFactor, inMenuOrDialog, isApple, isEditable,
+  MAX_ZOOM, MIN_ZOOM, stepZoom, wheelAction, wheelPixels, wheelZoomFactor, type KeyInput, type WheelInput,
 } from '../src/client/canvas-input.ts'
 
 const wheel = (fields: Partial<WheelInput>): WheelInput => ({
@@ -74,6 +74,19 @@ describe('wheel pan', () => {
     expect(wheelAction(wheel({ deltaY: 100, shiftKey: true }), 800)).toEqual({ kind: 'pan', dx: -100, dy: 0 })
     expect(wheelAction(wheel({ deltaX: 100, shiftKey: true }), 800)).toEqual({ kind: 'pan', dx: -100, dy: -0 })
   })
+})
+
+it('reads Safari pinch gestures and limits each step as a wheel zoom event', () => {
+  const event = (fields: Record<string, unknown>): Event => Object.assign(new Event('gesturechange'), fields)
+  expect(gestureInput(event({ scale: 1.2, clientX: 3, clientY: 4 }))).toEqual({ scale: 1.2, clientX: 3, clientY: 4 })
+  for (const fields of [
+    {}, { scale: '1', clientX: 0, clientY: 0 }, { scale: Infinity, clientX: 0, clientY: 0 }, { scale: 0, clientX: 0, clientY: 0 },
+    { scale: 1 }, { scale: 1, clientX: 0 }, { scale: 1, clientX: '0', clientY: 0 }, { scale: 1, clientX: 0, clientY: null },
+  ]) expect(gestureInput(event(fields)), JSON.stringify(fields)).toBeUndefined()
+  expect(gestureZoomFactor(1, 1.03)).toBeCloseTo(1.03, 9)
+  expect(gestureZoomFactor(1.03, 1)).toBeCloseTo(1 / 1.03, 9)
+  expect(gestureZoomFactor(1, 10)).toBeCloseTo(2 ** 0.24, 9)
+  expect(gestureZoomFactor(1, 0.01)).toBeCloseTo(2 ** -0.24, 9)
 })
 
 it('keeps the zoom between 2% and 800% and steps through round levels', () => {

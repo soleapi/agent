@@ -91,8 +91,8 @@ interface PendingAsk {
  * overflow menu. A floating tools bar picks the Move, Hand, or Comment tool, switches the board view, and zooms the
  * canvas. Canvas shortcuts (see {@link canvasShortcut}) work while focus is anywhere in the view, including a board's
  * page, which forwards them, and while the pointer is over the boards with focus outside any editable element; never
- * while typing in an input, a textarea, a select, or editable content. Board keys (see {@link boardShortcut}) work the
- * same way except from a page. Escape leaves the Comment tool and the comment list, and otherwise steps back on the
+ * while typing in an input, a textarea, a select, or editable content. Board keys (see {@link boardShortcut}) work only
+ * while focus is in the view outside a page. Escape leaves the Comment tool and the comment list, and otherwise steps back on the
  * canvas: out of a board's page, then out of the selection. Picking a tool leaves a board's page. On the newest
  * version, moving or resizing boards keeps their layout for the artifact without publishing a version (see
  * {@link BoardCanvas}); a board resized to a height keeps that height instead of growing with its page, and a board
@@ -338,12 +338,16 @@ export function ArtifactView(
         return true
     }
   }
-  /** Handle a key press in this window, from inside the view or, with the pointer over the boards, from outside it. */
-  const onKey = (event: KeyInput & Pick<KeyboardEvent, 'target' | 'defaultPrevented' | 'preventDefault'>): void => {
+  /**
+   * Handle a key press in this window, from inside the view or, with the pointer over the boards, from outside it.
+   * Board keys move, select, and enter boards, so they act only on presses inside the view: the arrows, Enter, and
+   * select-all pressed elsewhere in the application stay its own.
+   */
+  const onKey = (event: KeyInput & Pick<KeyboardEvent, 'target' | 'defaultPrevented' | 'preventDefault'>, inside: boolean): void => {
     if (event.defaultPrevented || sheet || isEditable(event.target) || inMenuOrDialog(event.target)) return
     const shortcut = canvasShortcut(event)
     if (shortcut === undefined) {
-      const key = boardShortcut(event)
+      const key = inside ? boardShortcut(event) : undefined
       // Board keys act on the canvas only, so a focused control keeps Enter and the arrows elsewhere.
       if (key !== undefined && mode === 'preview' && boardView === 'canvas' && !activatedBySpace(event.target) && canvas.current?.key(key) === true) event.preventDefault()
       return
@@ -369,7 +373,7 @@ export function ArtifactView(
     const onDocumentKey = (event: KeyboardEvent): void => {
       // Presses inside the view reach its own listener.
       if (!hovered.current || (event.target instanceof Node && root.current?.contains(event.target) === true)) return
-      onKeyRef.current(event)
+      onKeyRef.current(event, false)
     }
     const onKeyUp = (event: KeyboardEvent): void => { if (event.key === ' ') setSpace(false) }
     // The window also blurs when focus moves into a board's page, which reports the release of Space itself.
@@ -524,7 +528,7 @@ export function ArtifactView(
   return (
     // An open menu handles its own keys first and marks them handled; a handled shortcut is marked too, so the
     // application's shortcuts ignore it.
-    <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event) }}>
+    <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event, true) }}>
       <header className={css.toolbar}>
         <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setTool(current => current === 'comment' ? 'move' : current) }} className={css.modes} items={[
           { value: 'preview', label: <span className={css.tabLabel}>{t('preview')}</span>, id: `${id}-preview`, panelId: `${id}-body` },

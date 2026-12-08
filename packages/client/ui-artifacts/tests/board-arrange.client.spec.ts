@@ -67,10 +67,11 @@ it('measures the gap to the nearest board on each side that overlaps the selecti
   const left = box(0, 0, 100, 100)
   const nearLeft = box(150, 20, 100, 40)
   const right = box(500, 50, 100, 100)
+  const farRight = box(700, 0, 100, 100)
   const above = box(300, -300, 50, 100)
   const below = box(300, 400, 50, 50)
   const elsewhere = box(1000, 1000, 10, 10)
-  const snapped = snapMove(box(300, 0, 100, 100), 0, 0, [left, nearLeft, right, above, below, elsewhere], 0)
+  const snapped = snapMove(box(300, 0, 100, 100), 0, 0, [left, nearLeft, right, farRight, above, below, elsewhere], 0)
   expect(snapped.gaps).toEqual([
     { axis: 'x', from: 250, to: 300, at: 40 },
     { axis: 'x', from: 400, to: 500, at: 75 },
@@ -93,6 +94,9 @@ it('resizes from each handle, keeping the opposite edges, within the size limits
   // A board never goes below 120 or above 4096 pixels; a left handle keeps the right edge.
   expect(resizeBox(start, 'w', 1000, 0, false)).toMatchObject({ x: 380, width: 120 })
   expect(resizeBox(start, 'se', 9000, 9000, false)).toMatchObject({ width: 4096, height: 4096 })
+  // A page board grown taller than 4096 pixels keeps its displayed height while a side handle changes its width.
+  expect(resizeBox(box(0, 0, 1280, 9000.5), 'e', -256, 0, false)).toEqual({ x: 0, y: 0, width: 1024, height: 9000.5, widthChanged: true, heightChanged: false })
+  expect(resizeBox(box(0, 0, 1280, 9000), 's', 0, -100, false)).toMatchObject({ width: 1280, height: 4096 })
 })
 
 it('keeps the aspect ratio with Shift: a corner follows the axis that changed more, an edge scales the other size', () => {

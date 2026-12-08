@@ -96,7 +96,7 @@ function doubleClick(target: Element): void {
 
 const wheel = (target: Element, init: WheelEventInit): boolean => {
   let delivered = true
-  act(() => { delivered = target.dispatchEvent(new WheelEvent('wheel', { cancelable: true, ...init })) })
+  act(() => { delivered = target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })) })
   return delivered
 }
 
@@ -195,6 +195,43 @@ it('pans by a trackpad scroll, the wheel, and Shift + wheel, and zooms about the
   expect((300 - after.y) / after.zoom).toBeCloseTo((300 - before.y) / before.zoom, 6)
   wheel(canvas, { deltaY: 2, metaKey: true, clientX: 600, clientY: 350 })
   expect(transform().zoom / after.zoom).toBeCloseTo(2 ** -0.02, 6)
+})
+
+it('zooms about the pointer by Safari pinch gestures, at most a notch per event, and takes the wheel over the tools bar', () => {
+  const { transform, canvas } = setup()
+  canvas.parentElement!.getBoundingClientRect = () => ({ left: 100, top: 50, width: 1000, height: 600 }) as DOMRect
+  const gesture = (type: string, fields: Record<string, number>): boolean => {
+    let delivered = true
+    act(() => { delivered = canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), fields)) })
+    return delivered
+  }
+  const at = { clientX: 600, clientY: 350 }
+  const start = transform()
+  expect(gesture('gesturestart', { scale: 1, ...at })).toBe(false)
+  expect(gesture('gesturechange', { scale: 1.1, ...at })).toBe(false)
+  const first = transform()
+  expect(first.zoom / start.zoom).toBeCloseTo(1.1, 6)
+  // The canvas point under the pointer, at (500, 300) in the viewport, stays under it.
+  expect((500 - first.x) / first.zoom).toBeCloseTo((500 - start.x) / start.zoom, 6)
+  // A Ctrl + wheel during the pinch is cancelled without zooming twice.
+  expect(wheel(canvas, { deltaY: -100, ctrlKey: true, ...at })).toBe(false)
+  expect(wheel(canvas, { deltaY: -100, metaKey: true, ...at })).toBe(false)
+  expect(transform()).toEqual(first)
+  // One event never zooms more than one mouse notch.
+  gesture('gesturechange', { scale: 3, ...at })
+  const second = transform()
+  expect(second.zoom / first.zoom).toBeCloseTo(2 ** 0.24, 6)
+  // A malformed event ends the pinch, as gestureend does; changes after either do nothing.
+  gesture('gesturechange', { scale: 0, ...at })
+  gesture('gesturechange', { scale: 2, ...at })
+  expect(transform()).toEqual(second)
+  gesture('gesturestart', { scale: 1, ...at })
+  expect(gesture('gestureend', { scale: 1.2, ...at })).toBe(false)
+  gesture('gesturechange', { scale: 1.5, ...at })
+  expect(transform()).toEqual(second)
+  // After the pinch, Ctrl + wheel zooms again, over the tools bar too, so the browser never zooms the application there.
+  expect(wheel(screen.getByRole('toolbar'), { deltaY: -100, ctrlKey: true, ...at })).toBe(false)
+  expect(transform().zoom / second.zoom).toBeCloseTo(2 ** 0.24, 6)
 })
 
 it('pans with the middle button anywhere, and the left button on the background only with the Comment tool', () => {
@@ -579,6 +616,22 @@ it('picks comment points with the Comment tool on the layer over a board', () =>
   layer.getBoundingClientRect = () => ({ left: 100, top: 50, width: 200, height: 150 }) as DOMRect
   fireEvent.click(layer, { clientX: 110, clientY: 60 })
   expect(comments).toEqual([['b', 3, 4], ['b', 20, 20]])
+})
+
+it('leaves a press on a comment pin to the pin, in every tool that does not pan', () => {
+  const opened: string[] = []
+  const renderBoard = (board: ArtifactBoard) => (
+    <button type="button" data-pin="" onClick={() => { opened.push(board.id) }}>{board.id}</button>
+  )
+  const { selection, drag, rerender } = arranged({ renderBoard })
+  const pin = () => screen.getByRole('button', { name: 'a' })
+  drag(pin(), [[10, 10], [200, 10]])
+  rerender({ tool: 'comment' })
+  drag(pin(), [[10, 10]])
+  fireEvent.click(pin())
+  expect(selection()).toEqual([])
+  expect(opened).toEqual(['a'])
+  expect(document.querySelector('[data-board="a"]')!.getAttribute('style')).toContain('left: 0px')
 })
 
 it('opens a board menu and a background menu on right-click', () => {

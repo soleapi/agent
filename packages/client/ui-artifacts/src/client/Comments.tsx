@@ -42,7 +42,7 @@ export function BoardSurface({ board, pins, commenting, onPick, onPin, children,
     <div className={css.surface}>
       {children}
       {pins.map(({ comment, number }) => (
-        <button key={comment.id} type="button" className={css.pin} style={{ left: comment.anchor.x, top: comment.anchor.y }}
+        <button key={comment.id} type="button" className={css.pin} data-pin="" style={{ left: comment.anchor.x, top: comment.anchor.y }}
           aria-label={t('pinLabel', { number, text: comment.text })} onClick={() => { onPin(comment) }}>{number}</button>
       ))}
       {commenting && (

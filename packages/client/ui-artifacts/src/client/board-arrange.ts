@@ -12,8 +12,9 @@ export interface Box { readonly x: number; readonly y: number; readonly width: n
 /** Distance from a board's edge or centre to another's, in screen pixels, within which a move snaps. */
 export const SNAP_SCREEN_PX = 6
 
-/** Smallest and largest board width or height, as the Host accepts them. */
+/** Smallest board width or height, as the Host accepts it. */
 export const MIN_BOARD_SIZE = 120
+/** Largest board width or height, as the Host accepts it. */
 export const MAX_BOARD_SIZE = 4096
 
 /**
@@ -213,15 +214,18 @@ export function resizeBox(start: Box, handle: Handle, dx: number, dy: number, ke
     if (byWidth) height = width / ratio
     else width = height * ratio
   }
-  width = clampSize(width)
-  height = clampSize(height)
+  const widthChanged = keepRatio || horizontal !== 0
+  const heightChanged = keepRatio || vertical !== 0
+  // A size the handle leaves alone stays as displayed, such as a page board grown taller than the largest size.
+  width = widthChanged ? clampSize(width) : start.width
+  height = heightChanged ? clampSize(height) : start.height
   return {
     x: horizontal === -1 ? start.x + start.width - width : start.x,
     y: vertical === -1 ? start.y + start.height - height : start.y,
     width,
     height,
-    widthChanged: keepRatio || horizontal !== 0,
-    heightChanged: keepRatio || vertical !== 0,
+    widthChanged,
+    heightChanged,
   }
 }
 

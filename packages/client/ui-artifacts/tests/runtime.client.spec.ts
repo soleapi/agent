@@ -303,7 +303,7 @@ describe('canvas input', () => {
     sent.length = 0
     document.body.innerHTML = `
       <input id="text"><input id="box" type="checkbox"><textarea id="area"></textarea><select id="pick"></select>
-      <div id="rich" contenteditable="true"></div><button id="handled"></button>`
+      <div id="rich" contenteditable="true"></div><button id="handled"></button><a id="link" href="#x">Link</a>`
     const byId = (id: string) => document.getElementById(id)!
     // jsdom does not compute isContentEditable.
     Object.defineProperty(byId('rich'), 'isContentEditable', { value: true })
@@ -321,6 +321,7 @@ describe('canvas input', () => {
     press(byId('box'), { key: 'h', code: 'KeyH' })
     press(document.body, { key: ' ', code: 'Space' })
     press(document.body, { key: ' ', code: 'Space' }, 'keyup')
+    press(window, { key: ' ', code: 'Space' })
     // Not forwarded: other keys, Alt, other Ctrl/⌘ presses, other Shift presses, releases of other keys, typing, IME
     // composition, and presses the page handled.
     press(document.body, { key: 'a', code: 'KeyA' })
@@ -331,12 +332,14 @@ describe('canvas input', () => {
     for (const id of ['text', 'area', 'pick', 'rich']) press(byId(id), { key: 'v', code: 'KeyV' })
     press(document.body, { key: 'v', code: 'KeyV', isComposing: true })
     press(byId('handled'), { key: 'v', code: 'KeyV' })
+    // Space on a focused control activates the control instead of starting a pan.
+    press(byId('link'), { key: ' ', code: 'Space' })
     await settle()
     expect(sent).toEqual([
       keyMessage('v', 'KeyV'), keyMessage('=', 'Equal', { ctrlKey: true }), keyMessage('-', 'Minus', { metaKey: true }),
       keyMessage('+', 'NumpadAdd'), keyMessage('-', 'NumpadSubtract'), keyMessage('!', 'Digit1', { shiftKey: true }),
       keyMessage('?', 'Slash', { shiftKey: true }), keyMessage('Escape', 'Escape'), keyMessage('с', 'KeyC'), keyMessage('h', 'KeyH'),
-      keyMessage(' ', 'Space'), keyMessage(' ', 'Space', {}, 'up'),
+      keyMessage(' ', 'Space'), keyMessage(' ', 'Space', {}, 'up'), keyMessage(' ', 'Space'),
     ])
   })
 
@@ -391,6 +394,12 @@ describe('canvas input', () => {
       wheel({ deltaY: -3, ctrlKey: true, clientX: 5, clientY: 6 }), wheel({ deltaY: 2, metaKey: true }), wheel({ deltaY: -40 }),
       wheel({ deltaY: 40 }), wheel({ deltaY: 30 }), wheel({ deltaY: 30 }), wheel({ deltaY: 30, deltaMode: 1 }), wheel({ deltaY: 5 }),
     ])
+  })
+
+  it('cancels Safari pinch gestures so they never zoom the application', () => {
+    for (const type of ['gesturestart', 'gesturechange']) {
+      expect(document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })), type).toBe(false)
+    }
   })
 
   it('forwards middle-button drags, cancelling the press so the browser does not autoscroll', async () => {

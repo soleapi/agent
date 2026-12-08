@@ -12,8 +12,9 @@
  * page leaves to the canvas: key presses that may be canvas shortcuts, outside editable elements and not handled by
  * the page; Ctrl/⌘ wheel events and pinches, which it cancels so the browser never zooms the application; wheel
  * events that no scroll container under the pointer can use in their main direction, which it cancels so the scroll
- * does not chain to the application; and middle-button drags. Messages travel only over the `MessagePort` the parent
- * transfers with the matching nonce; until it arrives, outgoing messages queue.
+ * does not chain to the application; and middle-button drags. It also cancels Safari's pinch gesture events, so a
+ * pinch never zooms the application. Space on a focused control is left to the control. Messages travel only over
+ * the `MessagePort` the parent transfers with the matching nonce; until it arrives, outgoing messages queue.
  */
 
 /** Light or dark application theme a frame follows. */
@@ -329,7 +330,12 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       if (/^[+=_-]$/u.test(event.key) || event.code === 'NumpadAdd' || event.code === 'NumpadSubtract') return true
       if (event.ctrlKey || event.metaKey) return false
       if (event.shiftKey) return /^Digit[012]$/u.test(event.code) || event.key === '?'
-      return event.key === 'Escape' || event.key === ' ' || /^[vhc]$/iu.test(event.key) || /^Key[VHC]$/u.test(event.code)
+      // Space activates a focused control, so it pans only from elsewhere in the page.
+      if (event.key === ' ') {
+        return !(event.target instanceof win.Element
+          && event.target.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"]') !== null)
+      }
+      return event.key === 'Escape' || /^[vhc]$/iu.test(event.key) || /^Key[VHC]$/u.test(event.code)
     }
     const keyMessage = (event: KeyboardEvent, phase: 'down' | 'up') => ({
       type: 'key', phase, key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
@@ -369,6 +375,8 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey,
       })
     }, { passive: false })
+    // Safari reports a trackpad pinch as gesture events instead of Ctrl + wheel; cancelled, it never zooms the application.
+    for (const type of ['gesturestart', 'gesturechange']) win.addEventListener(type, (event) => { event.preventDefault() })
     let panPointer: number | undefined
     const panMessage = (event: PointerEvent, phase: 'start' | 'move' | 'end') => ({ type: 'pan', phase, screenX: event.screenX, screenY: event.screenY })
     win.addEventListener('pointerdown', (event) => {

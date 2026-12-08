@@ -308,6 +308,22 @@ it('keeps moved board positions without publishing, reports a refused move, and 
   await waitFor(() => { expect(screen.getByRole('button', { name: /^DOC/u }).hasAttribute('data-movable')).toBe(false) })
 })
 
+it('keeps a layout change that saves while the version loads again over the loaded snapshot\'s layout', async () => {
+  const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
+  const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} layoutRevision={1} data={data} t={t} />)
+  const label = await screen.findByRole('button', { name: /^DOC/u })
+  const left = (): string => (screen.getByRole('button', { name: /^DOC/u }).closest('section') as HTMLElement).style.left
+  const saving = Promise.withResolvers<readonly ArtifactBoardLayout[]>()
+  vi.mocked(data.arrangeBoards).mockReturnValueOnce(saving.promise)
+  dragBy400(label)
+  const dropped = left()
+  chooseMore(en.reload)
+  await waitFor(() => { expect(data.snapshot).toHaveBeenCalledTimes(2) })
+  await act(async () => { await Promise.resolve() })
+  expect(left()).toBe(dropped)
+})
+
 it('shows only the newest move\'s result and returns a refused board to its saved position', async () => {
   const boards = [board('main', 'html', 'index.html'), board('doc', 'markdown', 'a.md', 500)]
   const { data } = fakeData({ 1: snapshot(1, boards, { ...page, 'a.md': 'doc' }) })

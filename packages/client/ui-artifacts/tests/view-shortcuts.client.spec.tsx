@@ -241,6 +241,30 @@ it('takes shortcuts from the document while the pointer is over the boards, but 
   }
 })
 
+it('takes board keys only from inside the view, so arrows, Enter, and select-all elsewhere stay the application\'s', async () => {
+  const { canvas } = await open()
+  const button = document.createElement('button')
+  document.body.append(button)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'SIDE · 400' }))
+    fireEvent.pointerEnter(document.getElementById(`${ID}-boards-canvas-panel`)!)
+    for (const init of [{ key: 'ArrowRight', code: 'ArrowRight' }, { key: 'Enter', code: 'Enter' }, { key: 'a', code: 'KeyA', ctrlKey: true }]) {
+      expect(fireEvent.keyDown(button, init), init.key).toBe(true)
+    }
+    expect(canvas.querySelector('[data-interacting]')).toBeNull()
+    expect(canvas.querySelectorAll('[data-selected]')).toHaveLength(1)
+    // Inside the view they nudge, select every board, and enter the one selected board.
+    expect(fireEvent.keyDown(canvas, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false)
+    expect(fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA', metaKey: true })).toBe(false)
+    expect(canvas.querySelectorAll('[data-selected]')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'SIDE · 400' }))
+    expect(fireEvent.keyDown(canvas, { key: 'Enter', code: 'Enter' })).toBe(false)
+    expect(canvas.querySelector('[data-interacting]')).not.toBeNull()
+  } finally {
+    button.remove()
+  }
+})
+
 it('offers Move and Comment while one board fills the panel, and leaves zoom and Hand keys alone there', async () => {
   const { data } = fakeData({ 1: snapshot(1, [board('main', 'html', 'index.html'), board('side', 'markdown', 's.md', 500)], { ...page, 's.md': 'Side' }) })
   data.boardViews.write(ID, 'fill')

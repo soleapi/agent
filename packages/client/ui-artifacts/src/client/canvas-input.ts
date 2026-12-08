@@ -92,6 +92,38 @@ export function wheelAction(input: WheelInput, page: number): WheelAction {
   return { kind: 'pan', dx: -x, dy: -y }
 }
 
+/** Scale and pointer of a Safari trackpad pinch, which Safari reports as `gesturestart` and `gesturechange` events. */
+export interface GestureInput {
+  /** Scale since the pinch began, 1 at its start. */
+  readonly scale: number
+  readonly clientX: number
+  readonly clientY: number
+}
+
+/**
+ * Read a Safari gesture event, whose fields the DOM typings lack.
+ * @param event - a `gesturestart` or `gesturechange` event.
+ * @returns its scale and pointer, or undefined when a field is missing or the scale is not a positive finite number.
+ */
+export function gestureInput(event: Event): GestureInput | undefined {
+  const scale = 'scale' in event ? event.scale : undefined
+  const clientX = 'clientX' in event ? event.clientX : undefined
+  const clientY = 'clientY' in event ? event.clientY : undefined
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0 || typeof clientX !== 'number' || typeof clientY !== 'number') return undefined
+  return { scale, clientX, clientY }
+}
+
+/**
+ * Zoom factor of one step of a Safari pinch, limited as a wheel zoom event is (see {@link wheelZoomFactor}).
+ * @param previous - the pinch's scale at the previous event.
+ * @param next - its scale now.
+ * @returns the change of scale, between 0.85 and 1.19.
+ */
+export function gestureZoomFactor(previous: number, next: number): number {
+  const limit = 2 ** (ZOOM_WHEEL_CLAMP / ZOOM_WHEEL_HALVING)
+  return Math.min(limit, Math.max(1 / limit, next / previous))
+}
+
 /**
  * Scale within the canvas limits.
  * @param zoom - a scale.
