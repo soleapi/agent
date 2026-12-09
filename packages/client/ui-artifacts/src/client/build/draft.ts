@@ -82,23 +82,26 @@ function kindOf(entry: string): BoardKind | undefined {
 }
 
 /**
- * Lay boards out as the Host does: omitted sizes take the defaults, and omitted positions run left to right after the
- * boards before, with the gap between them.
+ * Lay boards out where the canvas shows them once the call publishes, as the Host's `layOutBoards` does: a board in
+ * `shown` keeps the value shown there for each of `width`, `height`, `x`, and `y` the call omits; a new board takes the
+ * default width and height for omitted ones and `y` 0 for an omitted `y`, and without `x` starts one gap to the right
+ * of the rightmost right edge of the boards in `shown` and of the boards named before it, or at 0 when that is further
+ * left.
  */
-function layOut(boards: readonly PartialBoard[], defaults: BoardDefaults): ArtifactBoard[] {
-  let nextX = 0
+function layOut(boards: readonly PartialBoard[], defaults: BoardDefaults, shown: readonly ArtifactBoard[]): ArtifactBoard[] {
+  const before = new Map(shown.map(board => [board.id, board]))
   const out: ArtifactBoard[] = []
+  const rightEdge = (): number => [...shown, ...out].reduce((edge, board) => Math.max(edge, board.x + board.width + defaults.gap), 0)
   for (const board of boards) {
     if (board.id === undefined || board.entry === undefined) continue
     const kind = KINDS.find(known => known === board.kind) ?? kindOf(board.entry)
     if (kind === undefined) continue
-    const width = board.width ?? defaults.width
-    const x = board.x ?? nextX
+    const was = before.get(board.id)
     out.push({
       id: board.id, name: board.name ?? board.id, kind, entry: board.entry,
-      width, height: board.height ?? defaults.height, x, y: board.y ?? 0,
+      width: board.width ?? was?.width ?? defaults.width, height: board.height ?? was?.height ?? defaults.height,
+      x: board.x ?? was?.x ?? rightEdge(), y: board.y ?? was?.y ?? 0,
     })
-    nextX = Math.max(nextX, x + width + defaults.gap)
   }
   return out
 }
@@ -253,7 +256,8 @@ export function sameCall(a: CallText, b: CallText): boolean {
  * The draft boards of what a call has written.
  * @param call - the call's text so far.
  * @param defaults - the Host's board defaults.
- * @param base - for an edit, the boards and files of the version it edits; ignored for a creation.
+ * @param base - for an edit, the boards of the version it edits where the canvas shows them, with the user's layout over
+ *   them, and its files; ignored for a creation.
  * @returns the html boards being written, the files written so far over the base files, and the path being written.
  */
 export function draftOf(
@@ -265,8 +269,9 @@ export function draftOf(
   const { written, writing } = call
   const files = new Map([...editing ? base?.files ?? [] : [], ...written])
   let boards: readonly ArtifactBoard[]
-  if (call.boards.some(board => board.id !== undefined && board.entry !== undefined)) boards = layOut(call.boards, defaults)
-  else if (editing) boards = base?.boards ?? []
+  const shown = editing ? base?.boards ?? [] : []
+  if (call.boards.some(board => board.id !== undefined && board.entry !== undefined)) boards = layOut(call.boards, defaults, shown)
+  else if (editing) boards = shown
   else {
     const fallback = defaultBoard(call.title ?? '', [...written.keys()], defaults)
     boards = fallback === undefined ? [] : [fallback]
@@ -288,7 +293,8 @@ export function draftOf(
  * @param toolName - `artifact_create` or `artifact_edit`.
  * @param args - the call's arguments at their current length.
  * @param defaults - the Host's board defaults.
- * @param base - for an edit, the boards and files of the version it edits; ignored for a creation.
+ * @param base - for an edit, the boards of the version it edits where the canvas shows them, with the user's layout over
+ *   them, and its files; ignored for a creation.
  * @returns the html boards being written, the files written so far over the base files, and the path being written.
  */
 export function callDraft(

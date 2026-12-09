@@ -90,6 +90,8 @@ export interface VersionBase {
   readonly artifact: ArtifactRecord
   readonly version: ArtifactVersion
   readonly files: ReadonlyMap<string, string>
+  /** The board layout the user set, by board id; it may name boards the version lacks. */
+  readonly layout: ReadonlyMap<string, ArtifactBoardLayout>
 }
 
 const boardSchema = z.object({
@@ -231,18 +233,6 @@ function dropReplaced(layout: Map<string, ArtifactBoardLayout>, replaced: readon
 }
 
 /**
- * A board at its effective position and size.
- * @param board - a version's board.
- * @param entry - the user's layout entry of that board, if any.
- * @returns the board with the user's values over its own.
- */
-export function placeBoard(board: ArtifactBoard, entry: ArtifactBoardLayout | undefined): ArtifactBoard {
-  if (entry === undefined) return board
-  const { board: _id, ...values } = entry
-  return { ...board, ...values }
-}
-
-/**
  * Validate stored page storage. Built with `Object.fromEntries` rather than a zod record, which assigns keys and so
  * drops a page key named `__proto__`.
  * @param value - parsed `storage.json`, or undefined when absent or malformed.
@@ -318,7 +308,7 @@ export class ArtifactStore {
       const version = await this.writeVersion(artifactId, base.artifact.head + 1, input, createdAt)
       let layoutRevision = base.artifact.layoutRevision
       if (input.replaces !== undefined && input.replaces.length > 0) {
-        const layout = await this.readLayout(artifactId)
+        const layout = new Map(base.layout)
         if (dropReplaced(layout, input.replaces)) {
           await this.writeLayout(artifactId, layout)
           layoutRevision += 1
@@ -401,7 +391,7 @@ export class ArtifactStore {
    * Read one version with every file's text and the user's board layout.
    * @param id - artifact id.
    * @param version - version number; the newest when omitted.
-   * @returns the record, the version as stored, its files in version order, and the layout (see {@link placeBoard}).
+   * @returns the record, the version as stored, its files in version order, and the layout (see `placeBoard` in `boards.ts`).
    */
   async snapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
     const snapshot = await this.storedSnapshot(id, version)
@@ -587,7 +577,10 @@ export class ArtifactStore {
 
   private async base(id: ArtifactId): Promise<VersionBase> {
     const snapshot = await this.storedSnapshot(id)
-    return { artifact: snapshot.artifact, version: snapshot.version, files: new Map(snapshot.files.map(file => [file.path, file.text])) }
+    return {
+      artifact: snapshot.artifact, version: snapshot.version, files: new Map(snapshot.files.map(file => [file.path, file.text])),
+      layout: await this.readLayout(id),
+    }
   }
 
   /** One version with every file's text, without the user's layout. */

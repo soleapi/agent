@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { applyEdits, checkPath } from '../src/edit.ts'
-import { ArtifactStore, placeBoard, type LayoutReplacement, type StoreLimits, type VersionInput } from '../src/store.ts'
+import { editBoards, layOutBoards, placeBoard, type BoardRequest } from '../src/boards.ts'
+import { ArtifactStore, type LayoutReplacement, type StoreLimits, type VersionInput } from '../src/store.ts'
 import type { ArtifactBoard, ArtifactBoardLayout } from '../src/types.ts'
 
 const LIMITS: StoreLimits = { maxFiles: 4, maxFileBytes: 64, maxVersionBytes: 128, maxBoards: 2, storageQuotaBytes: 64 }
@@ -220,6 +221,29 @@ describe('artifact board layout', () => {
     expect((await s.get(artifact.id))?.layoutRevision).toBe(3)
     expect(await s.layout(artifact.id)).toEqual([{ board: 'main', x: 3, y: 3 }])
     expect(await positions(s, artifact.id)).toEqual([['main', 3, 3], ['side', 500, 0]])
+  })
+
+  it('shows the boards of an Agent\'s edit where they are laid out, with the user\'s values the edit keeps over them', async () => {
+    const { store: s } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await s.arrange(artifact.id, [{ board: 'main', x: 40, y: -900, width: 600 }, { board: 'side', height: 300 }])
+    const page = { kind: 'html', entry: 'index.html' } as const
+    const calls: BoardRequest[][] = [
+      [{ id: 'main', name: 'Main', ...page, y: 5 }, { id: 'side', name: 'Side', ...page, width: 1000 }],
+      [{ id: 'main', name: 'Main', ...page }, { id: 'next', name: 'Next', ...page }],
+    ]
+    const defaults = { width: 1280, height: 800, gap: 80 }
+    for (const [index, boards] of calls.entries()) {
+      const before = await s.snapshot(artifact.id)
+      const shown = layOutBoards(boards, defaults, placed(before.version.boards, before.layout))
+      await s.publish(artifact.id, index + 1, base => ({
+        ...input(), ...editBoards(boards, defaults, { boards: base.version.boards, layout: base.layout }),
+      }))
+      const after = await s.snapshot(artifact.id)
+      expect(placed(after.version.boards, after.layout)).toEqual(shown)
+    }
+    expect(await sizes(s, artifact.id)).toEqual([['main', 600, 844], ['next', 1280, 800]])
+    expect(await positions(s, artifact.id)).toEqual([['main', 40, 5], ['next', 1580, 0]])
   })
 
   it('reads an artifact stored before board positions existed, then moves its boards', async () => {

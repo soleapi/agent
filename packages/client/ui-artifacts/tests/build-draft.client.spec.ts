@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /** A running artifact call's draft boards: which html boards it writes, where they sit, and whether scripts build them. */
+import { layOutBoards, type BoardRequest } from '@deepseek-ai/dsh-artifacts/src/boards.ts'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { describe, expect, it } from 'vitest'
@@ -74,17 +75,13 @@ describe('creations', () => {
 })
 
 describe('edits', () => {
-  const base = {
-    boards: [
-      { id: 'home', name: 'Home', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0 },
-      { id: 'about', name: 'About', kind: 'html', entry: 'about.html', width: 1280, height: 800, x: 1440, y: 0 },
-    ] satisfies ArtifactBoard[],
-    files: new Map([['index.html', '<h1>Old</h1>'], ['app.css', 'h1{}']]),
-  }
+  const home: ArtifactBoard = { id: 'home', name: 'Home', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0 }
+  const about: ArtifactBoard = { id: 'about', name: 'About', kind: 'html', entry: 'about.html', width: 1280, height: 800, x: 1440, y: 0 }
+  const base = { boards: [home, about], files: new Map([['index.html', '<h1>Old</h1>'], ['app.css', 'h1{}']]) }
 
   it('drafts the boards whose entries the edit writes whole, over the edited version\'s files', () => {
     const draft = callDraft('artifact_edit', streaming('{"write":[{"path":"about.html","content":"<h2>New'), DEFAULTS, base)
-    expect(draft.boards).toEqual([{ ...base.boards[1], text: '<h2>New', scriptBuilt: false }])
+    expect(draft.boards).toEqual([{ ...about, text: '<h2>New', scriptBuilt: false }])
     expect(draft.files).toEqual(new Map([['index.html', '<h1>Old</h1>'], ['app.css', 'h1{}'], ['about.html', '<h2>New']]))
     expect(draft.writing).toBe('about.html')
   })
@@ -98,6 +95,51 @@ describe('edits', () => {
   it('lays out boards the edit names itself', () => {
     const args = streaming('{"boards":[{"id":"home","entry":"index.html"}],"write":[{"path":"index.html","content":"x"}]}')
     expect(callDraft('artifact_edit', args, DEFAULTS, base).boards.map(board => [board.id, board.name])).toEqual([['home', 'home']])
+    // Before the edited version loads, every board the edit names is laid out as a new one.
+    expect(callDraft('artifact_edit', args, DEFAULTS).boards.map(board => [board.id, board.width, board.x])).toEqual([['home', 1280, 0]])
+  })
+
+  /** The draft boards of an edit that names `boards` and writes every board's entry, as [id, width, height, x, y]. */
+  type Named = Partial<BoardRequest> & { readonly entry: string }
+  const geometry = (boards: readonly Named[], shown: readonly ArtifactBoard[] = base.boards) => {
+    const write = [...new Set(boards.map(board => board.entry))].map(path => ({ path, content: '<p>' }))
+    return callDraft('artifact_edit', streaming(JSON.stringify({ boards, write })), DEFAULTS, { boards: shown, files: base.files })
+      .boards.map(board => [board.id, board.width, board.height, board.x, board.y])
+  }
+
+  it('keeps the size and position the canvas shows for each board the edit restates without them', () => {
+    const resized = [home, { ...about, width: 390, height: 844, x: 3000, y: 900 }]
+    expect(geometry([{ id: 'home', name: 'Landing', entry: 'index.html' }, { id: 'about', name: 'About us', entry: 'about.html' }], resized))
+      .toEqual([['home', 1280, 800, 0, 0], ['about', 390, 844, 3000, 900]])
+    // A value the edit gives replaces the one shown, and the others stay.
+    expect(geometry([{ id: 'about', entry: 'about.html', width: 430 }, { id: 'home', entry: 'index.html', y: 40 }], resized))
+      .toEqual([['about', 430, 844, 3000, 900], ['home', 1280, 800, 0, 40]])
+  })
+
+  it('places new boards without x one after another, right of every board shown and every board named before them', () => {
+    const moved = [home, { ...about, x: 5000, y: 2000 }]
+    expect(geometry([
+      { id: 'home', entry: 'index.html' }, { id: 'shop', entry: 'shop.html' }, { id: 'shop-phone', entry: 'shop.html', width: 390, height: 844, y: 120 },
+    ], moved)).toEqual([['home', 1280, 800, 0, 0], ['shop', 1280, 800, 6440, 0], ['shop-phone', 390, 844, 7880, 120]])
+    expect(geometry([{ id: 'shop', entry: 'shop.html', x: 10 }])).toEqual([['shop', 1280, 800, 10, 0]])
+  })
+
+  it('lays out every board as the Host shows it once the call publishes', () => {
+    const shown = [home, { ...about, width: 1024, height: 768, x: -50, y: 10 }]
+    const page = { kind: 'html', entry: 'index.html' } as const
+    const cases: { boards: BoardRequest[]; shown: readonly ArtifactBoard[] }[] = [
+      { boards: [{ id: 'home', name: 'Home', ...page }, { id: 'about', name: 'About', ...page }], shown },
+      { boards: [{ id: 'about', name: 'About', ...page, x: 2000, width: 1280 }, { id: 'home', name: 'Home', ...page, height: 900 }], shown },
+      { boards: [{ id: 'new', name: 'New', ...page }, { id: 'home', name: 'Home', ...page, x: 9000, y: 0 }, { id: 'next', name: 'Next', ...page, y: -300 }], shown },
+      { boards: [{ id: 'gone', name: 'Gone', ...page, x: -5000, y: 0 }, { id: 'last', name: 'Last', ...page, width: 390, height: 844 }], shown: [] },
+    ]
+    for (const { boards, shown: before } of cases) {
+      const host = layOutBoards(boards, DEFAULTS, before).map(board => [board.id, board.width, board.height, board.x, board.y])
+      expect(geometry(boards, before)).toEqual(host)
+      const created = callDraft('artifact_create', streaming(JSON.stringify({ title: 'T', boards, files: [{ path: 'index.html', content: '<p>' }] })), DEFAULTS)
+      expect(created.boards.map(board => [board.id, board.width, board.height, board.x, board.y]))
+        .toEqual(layOutBoards(boards, DEFAULTS, []).map(board => [board.id, board.width, board.height, board.x, board.y]))
+    }
   })
 })
 

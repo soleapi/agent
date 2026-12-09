@@ -21,10 +21,11 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { applyEdits, checkPath } from './edit.ts'
 import { PageAsk } from './ask.ts'
+import { editBoards, layOutBoards, placeBoard, type BoardRequest } from './boards.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
-import { ArtifactStore, BOARD_EXTENSIONS, placeBoard, type VersionInput } from './store.ts'
+import { ArtifactStore, BOARD_EXTENSIONS, type VersionInput } from './store.ts'
 import type {
-  ArtifactAuthor, ArtifactBoard, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId,
+  ArtifactAuthor, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId,
   ArtifactProblem, ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary,
   BoardKind,
 } from './types.ts'
@@ -113,10 +114,10 @@ const BOARD_ITEM = {
     name: { type: 'string', required: true, description: 'Label shown above the board.' },
     kind: { type: 'string', enum: BOARD_KINDS, required: true },
     entry: { type: 'string', required: true, description: 'File this board renders: .html for html, .svg for svg, .md for markdown.' },
-    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop. A board the user resized keeps their width unless you give width.' },
-    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it. A board the user resized keeps their height unless you give height.' },
-    x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
-    y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right. A board the user moved stays where they put it unless you give x or y.' },
+    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop. Omit to keep an existing board\'s width, including a width the user set.' },
+    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it. Omit to keep an existing board\'s height, including a height the user set.' },
+    x: { type: 'integer', description: 'Left edge on the canvas. Omit to keep an existing board\'s x, including where the user moved it; a new board without x goes to the right of the other boards.' },
+    y: { type: 'integer', description: 'Top edge on the canvas. Omit to keep an existing board\'s y, including where the user moved it; a new board without y goes at 0.' },
   },
 } as const
 
@@ -144,18 +145,6 @@ const RESULT_OUTPUT = {
   },
 } as const
 
-/** A board as the model writes it: size and position may be omitted. */
-interface BoardArgs {
-  id: string
-  name: string
-  kind: BoardKind
-  entry: string
-  width?: number
-  height?: number
-  x?: number
-  y?: number
-}
-
 interface FileArgs {
   path: string
   content: string
@@ -164,7 +153,7 @@ interface FileArgs {
 interface CreateArgs {
   title: string
   files: FileArgs[]
-  boards?: BoardArgs[]
+  boards?: BoardRequest[]
   note?: string
 }
 
@@ -174,7 +163,7 @@ interface EditArgs {
   edits?: { path?: string; old_text: string; new_text: string }[]
   write?: FileArgs[]
   remove?: string[]
-  boards?: BoardArgs[]
+  boards?: BoardRequest[]
   title?: string
   note?: string
 }
@@ -249,11 +238,14 @@ export default class Artifacts extends TypertRemoteService {
   private readonly asks: PageAsk | undefined
   /** Problems each board reported in the user's view, for the newest version reported; kept in memory only. */
   private readonly problems = new Map<ArtifactId, { version: number; boards: Map<string, ArtifactProblem[]> }>()
+  /** The size of a board whose call omits it, and the gap beside a board placed without `x`. */
+  private readonly boardSpacing: ArtifactBoardDefaults
 
   constructor(ctx: Context, private readonly config: ResolvedConfig) {
     super(ctx, 'artifacts', { namespace: 'artifacts' })
     if (!isAbsolute(config.root)) throw new Error('artifacts: root must be an absolute path')
     if (config.maxFileBytes > config.maxVersionBytes) throw new Error('artifacts: maxFileBytes must not exceed maxVersionBytes')
+    this.boardSpacing = { width: config.defaultBoardWidth, height: config.defaultBoardHeight, gap: config.boardGap }
     this.store = new ArtifactStore(config.root, {
       maxFiles: config.maxFiles, maxFileBytes: config.maxFileBytes, maxVersionBytes: config.maxVersionBytes,
       maxBoards: config.maxBoards, storageQuotaBytes: config.storageQuotaBytes,
@@ -365,14 +357,13 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
-   * Read the size and spacing boards take when a call omits them, so the Client lays out a call's boards while the call
-   * is still being written as the published version will lay them out.
-   * @returns the default board width and height and the gap between boards placed left to right, in CSS pixels.
+   * Read the size and spacing new boards take when a call omits them, so the Client lays out a call's boards while the
+   * call is still being written as the published version will lay them out.
+   * @returns the default board width and height and the gap beside a board placed without `x`, in CSS pixels.
    */
   @Remote
   boardDefaults(): Promise<ArtifactBoardDefaults> {
-    const { defaultBoardWidth: width, defaultBoardHeight: height, boardGap: gap } = this.config
-    return Promise.resolve({ width, height, gap })
+    return Promise.resolve(this.boardSpacing)
   }
 
   /**
@@ -660,7 +651,7 @@ export default class Artifacts extends TypertRemoteService {
     const { agent, signal } = exec
     if (agent === undefined) throw new ToolContextUnavailableError('artifact_create runs only in an Agent step')
     const files = filesOf(args.files)
-    const boards = this.boardsOf(args.boards ?? [this.defaultBoard(args.title, files)])
+    const boards = layOutBoards(args.boards ?? [this.defaultBoard(args.title, files)], this.boardSpacing, [])
     const workspace = await ctx.workingDirectory.ensure(agent, signal)
     const author = agentAuthor(ctx, agent, exec)
     const { version } = await this.store.create({
@@ -692,18 +683,12 @@ export default class Artifacts extends TypertRemoteService {
       changedFiles = [...new Set([...base.files.keys(), ...files.keys()])].filter(path => base.files.get(path) !== files.get(path)).length
       const before = new Set(base.version.boards.map(board => board.id))
       addedBoards = (args.boards ?? []).flatMap(board => before.has(board.id) ? [] : [board.id])
+      const boards = args.boards === undefined
+        ? { boards: base.version.boards, replaces: [] }
+        : editBoards(args.boards, this.boardSpacing, { boards: base.version.boards, layout: base.layout })
       return {
-        title: args.title ?? base.version.title,
-        boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
-        files, author,
+        title: args.title ?? base.version.title, ...boards, files, author,
         ...args.note === undefined ? {} : { note: args.note },
-        // A position or size the model writes replaces the one the user gave the board on the canvas.
-        replaces: (args.boards ?? []).map(board => ({
-          board: board.id,
-          position: board.x !== undefined || board.y !== undefined,
-          width: board.width !== undefined,
-          height: board.height !== undefined,
-        })),
       }
     })
     return { ...resultOf(version, author.turn), changedFiles, ...addedBoards.length === 0 ? {} : { addedBoards } }
@@ -789,28 +774,13 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /** One board for an artifact created without boards: the first renderable file, html before svg before markdown. */
-  private defaultBoard(title: string, files: ReadonlyMap<string, string>): BoardArgs {
+  private defaultBoard(title: string, files: ReadonlyMap<string, string>): BoardRequest {
     for (const kind of BOARD_KINDS) {
       const paths = [...files.keys()].filter(path => BOARD_EXTENSIONS[kind].some(extension => path.toLowerCase().endsWith(extension)))
       const entry = paths.find(path => /^index\.html?$/iu.test(path)) ?? paths[0]
       if (entry !== undefined) return { id: 'main', name: title, kind, entry }
     }
     throw new ArtifactError('No file can be shown: include an .html, .svg, or .md file, or give boards.', 'ARTIFACT_INVALID_REQUEST')
-  }
-
-  /** Fill omitted sizes with the configured defaults and omitted positions left to right after the boards before. */
-  private boardsOf(boards: readonly BoardArgs[]): ArtifactBoard[] {
-    let nextX = 0
-    return boards.map((board) => {
-      const width = board.width ?? this.config.defaultBoardWidth
-      const x = board.x ?? nextX
-      const resolved: ArtifactBoard = {
-        id: board.id, name: board.name, kind: board.kind, entry: board.entry,
-        width, height: board.height ?? this.config.defaultBoardHeight, x, y: board.y ?? 0,
-      }
-      nextX = Math.max(nextX, x + width + this.config.boardGap)
-      return resolved
-    })
   }
 }
 

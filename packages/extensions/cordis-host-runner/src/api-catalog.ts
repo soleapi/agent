@@ -481,9 +481,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote boardDefaults(): Promise<ArtifactBoardDefaults>',
-        description: 'Read the size and spacing boards take when a call omits them, so the Client lays out a call\'s boards while the call is still being written as the published version will lay them out.',
+        description: 'Read the size and spacing new boards take when a call omits them, so the Client lays out a call\'s boards while the call is still being written as the published version will lay them out.',
         parameters: [],
-        returns: 'the default board width and height and the gap between boards placed left to right, in CSS pixels.',
+        returns: 'the default board width and height and the gap beside a board placed without `x`, in CSS pixels.',
       },
       {
         signature: '@Remote async layout(id: string): Promise<ArtifactBoardLayout[]>',
@@ -6906,7 +6906,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArtifactAuthor',
-    declaration: 'export type ArtifactAuthor = {\n    readonly kind: \'agent\';\n    readonly sessionId: string;\n    readonly callId: string;\n} | {\n    readonly kind: \'user\';\n} | {\n    readonly kind: \'restore\';\n    readonly from: number;\n};',
+    declaration: 'export type ArtifactAuthor = {\n    readonly kind: \'agent\';\n    readonly sessionId: string;\n    readonly callId: string;\n    readonly turn?: number;\n} | {\n    readonly kind: \'user\';\n} | {\n    readonly kind: \'restore\';\n    readonly from: number;\n};',
   },
   {
     name: 'ArtifactBoard',
@@ -12350,7 +12350,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'VersionBase',
-    declaration: 'export interface VersionBase {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: ReadonlyMap<string, string>;\n}',
+    declaration: 'export interface VersionBase {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: ReadonlyMap<string, string>;\n    readonly layout: ReadonlyMap<string, ArtifactBoardLayout>;\n}',
   },
   {
     name: 'VersionInput',
