@@ -387,7 +387,8 @@
   left: 0;
   display: flex;
   gap: 6px;
-  max-width: 480px;
+  /* No wider on screen than its board, so it never runs into the label of the board beside it. */
+  max-width: min(480px, calc(100% * var(--artifact-zoom, 1)));
   padding: 0 0 6px;
   border: 0;
   background: transparent;
