@@ -1,14 +1,20 @@
 /**
- * Camera of the build animation: where the canvas looks while cursors draw, and how it moves there. When a board's
- * team starts, which is when its Layout cursor draws the board's frame, and once every cursor finished, the camera
- * shows every board of the build; in between it follows the region being drawn, with the boards that hold it filling
- * three quarters of the viewport's width, at most at 100%, and the region's top a quarter down the viewport. It moves
- * by easing its zoom in log space and its centre linearly toward that goal, as the approved prototype does, so it never
- * jumps.
+ * Camera of the build animation: where the canvas looks while cursors draw, and how it moves there. Until the first unit
+ * other than a board's frame starts, and once the animation ends, the camera shows every board of the build. In
+ * between, its zoom and horizontal centre frame the boards whose team started and that still have units to draw, with
+ * them filling three quarters of the viewport's width, at most at 100%, so they change only when a board starts or
+ * finishes; while no board has units left, the framing stays. Vertically the camera follows one lead board, the board
+ * with the most units left when it is chosen, the first on a tie, until that board finishes. It holds the topmost of
+ * the lead's cursors a quarter down the viewport, and moves only once that cursor leaves the band from 15% to 60% of
+ * the viewport's height; cursors fly from unit to unit without gaps, unlike the units being drawn, so the camera does
+ * not bob between sections as units start and end. The other boards draw on wherever their units are. A
+ * board whose frame starts later never refits the view. The camera eases its zoom in log space and its centre linearly
+ * toward its goal, as the approved prototype does, so it never jumps. The follower is deterministic and clock-free: its
+ * goal depends only on the frames it was given.
  */
 import { enclose, type Box } from '../board-arrange.ts'
 import { clampZoom } from '../canvas-input.ts'
-import type { BuildFrame } from './scheduler.ts'
+import type { BoardView, BuildFrame } from './scheduler.ts'
 import { BOARD_UNIT } from './units.ts'
 
 /** A canvas view: screen offset of the canvas origin and its scale. */
@@ -17,40 +23,78 @@ export interface CameraView { readonly x: number; readonly y: number; readonly z
 /** A viewport size in screen pixels. */
 export interface CameraViewport { readonly width: number; readonly height: number }
 
-/** Share of the viewport's width the boards being drawn take while the camera follows them. */
+/** Share of the viewport's width the framed boards take while the camera follows them. */
 const FOCUS_WIDTH = 0.75
-/** Share of the viewport's height above the top of the region being drawn. */
+/** Share of the viewport's height above the lead's topmost cursor when the camera moves to it. */
 const FOCUS_TOP = 0.25
+/** Shares of the viewport's height between which the lead's topmost cursor may move without the camera moving. */
+const BAND_TOP = 0.15
+const BAND_BOTTOM = 0.6
 /** How fast the camera closes on its goal, per second: the share left after t seconds is e^(−rate·t). */
 const FOLLOW_RATE = 3
 /** Largest frame step the easing takes, in seconds, so a stalled tab does not jump. */
 const MAX_STEP = 0.05
 
-/**
- * Where the camera should look at one frame of the animation.
- * @param frame - the frame.
- * @param boards - canvas rectangle of each board on the canvas, by board id.
- * @param viewport - viewport size.
- * @param fit - the view that shows a rectangle whole, as the canvas fits its boards.
- * @returns the goal, or undefined when no board of the frame is on the canvas.
- */
-export function cameraGoal(
-  frame: BuildFrame, boards: ReadonlyMap<string, Box>, viewport: CameraViewport, fit: (bounds: Box, viewport: CameraViewport) => CameraView,
-): CameraView | undefined {
-  const built = frame.boards.flatMap(board => boards.get(board.id) ?? [])
-  if (built.length === 0) return undefined
-  const drawing = frame.units.flatMap((unit) => {
-    const board = boards.get(unit.board)
-    return board === undefined ? [] : [{ unit, board }]
-  })
-  if (frame.done || drawing.length === 0 || drawing.some(({ unit }) => unit.id === BOARD_UNIT)) return fit(enclose(built), viewport)
-  const holding = enclose([...new Set(drawing.map(({ board }) => board))])
-  const top = Math.min(...drawing.map(({ unit, board }) => board.y + unit.rect.y))
-  const zoom = clampZoom(Math.min(1, viewport.width * FOCUS_WIDTH / Math.max(1, holding.width)))
-  return {
-    zoom,
-    x: viewport.width / 2 - (holding.x + holding.width / 2) * zoom,
-    y: viewport.height * FOCUS_TOP - top * zoom,
+/** The view that shows a rectangle whole, as the canvas fits its boards. */
+export type CameraFit = (bounds: Box, viewport: CameraViewport) => CameraView
+
+/** Where the camera of one build animation looks, frame after frame; see the module description. */
+export class BuildCamera {
+  /** Whether a unit other than a board's frame started, which ends the opening view of every board. */
+  private following = false
+  /** Boards whose team started. */
+  private readonly started = new Set<string>()
+  /** Boards the zoom and horizontal centre frame. */
+  private framed: readonly string[] = []
+  /** The board the camera follows vertically. */
+  private lead: string | undefined
+  /** Canvas y the camera holds a quarter down the viewport. */
+  private aim: number | undefined
+
+  /**
+   * Take the next frame of the animation and say where the camera should look.
+   * @param frame - the newest frame.
+   * @param boards - canvas rectangle of each board on the canvas, by board id.
+   * @param viewport - viewport size.
+   * @param fit - the view that shows a rectangle whole.
+   * @returns the goal, or undefined when no board of the frame is on the canvas.
+   */
+  goal(frame: BuildFrame, boards: ReadonlyMap<string, Box>, viewport: CameraViewport, fit: CameraFit): CameraView | undefined {
+    const built = frame.boards.flatMap(board => boards.get(board.id) ?? [])
+    if (built.length === 0) return undefined
+    for (const unit of frame.units) {
+      this.started.add(unit.board)
+      if (unit.id !== BOARD_UNIT) this.following = true
+    }
+    for (const board of frame.boards) {
+      if (board.drawn > 0) this.started.add(board.id)
+    }
+    if (frame.done || !this.following) return fit(enclose(built), viewport)
+    const open = frame.boards.filter(board => this.started.has(board.id) && board.drawn < board.total && boards.has(board.id))
+    if (open.length > 0) this.framed = open.map(board => board.id)
+    if (!open.some(board => board.id === this.lead)) {
+      const next = open.reduce<BoardView | undefined>(
+        (chosen, board) => (chosen === undefined || board.total - board.drawn > chosen.total - chosen.drawn ? board : chosen),
+        undefined,
+      )
+      if (next !== undefined) this.lead = next.id
+    }
+    const framed = this.framed.flatMap(id => boards.get(id) ?? [])
+    const holding = enclose(framed.length > 0 ? framed : built)
+    const zoom = clampZoom(Math.min(1, viewport.width * FOCUS_WIDTH / Math.max(1, holding.width)))
+    const lead = this.lead === undefined ? undefined : boards.get(this.lead)
+    const cursors = lead === undefined ? [] : frame.cursors.filter(cursor => cursor.board === this.lead)
+    if (lead !== undefined && cursors.length > 0) {
+      const top = lead.y + Math.min(...cursors.map(cursor => cursor.y))
+      // Screen distance of the topmost cursor below the point the camera holds, as a share of the viewport's height.
+      const below = (top - (this.aim ?? top)) * zoom / viewport.height
+      if (this.aim === undefined || below < BAND_TOP - FOCUS_TOP || below > BAND_BOTTOM - FOCUS_TOP) this.aim = top
+    }
+    return {
+      zoom,
+      x: viewport.width / 2 - (holding.x + holding.width / 2) * zoom,
+      y: viewport.height * FOCUS_TOP - (this.aim ?? (lead ?? holding).y) * zoom,
+    }
   }
 }
 

@@ -16,7 +16,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Box } from './board-arrange.ts'
 import { fitView, type CanvasFollow } from './BoardCanvas.tsx'
 import { BoardAvatars, BuildOverlay } from './BuildOverlay.tsx'
-import { cameraGoal } from './build/camera.ts'
+import { BuildCamera } from './build/camera.ts'
 import { draftOf, missingFiles, type CallDraft, type DraftBoard } from './build/draft.ts'
 import type { LiveBuilds, LiveCall, StreamBoard } from './build/live.ts'
 import type { BuildFrames, BuildSession, BuildStage } from './build/session.ts'
@@ -252,6 +252,8 @@ export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
   const fit = input?.fit
   // An animation the camera followed to its end leaves every board in view.
   const followedEnd = useRef(false)
+  // The camera follower of the stage the camera follows, made anew for each stage.
+  const camera = useRef<{ readonly stage: BuildStage; readonly camera: BuildCamera } | undefined>(undefined)
   useEffect(() => {
     if (playing) { followedEnd.current = follows; return }
     if (!followedEnd.current) return
@@ -275,7 +277,9 @@ export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
       ? {
         goal: (viewport) => {
           const frame = stage.current
-          return frame === undefined ? undefined : cameraGoal(frame, boardsOf(), viewport, fitView)
+          if (frame === undefined) return undefined
+          if (camera.current?.stage !== stage) camera.current = { stage, camera: new BuildCamera() }
+          return camera.current.camera.goal(frame, boardsOf(), viewport, fitView)
         },
         release: () => { setFollowing({ owner, on: false }) },
       }

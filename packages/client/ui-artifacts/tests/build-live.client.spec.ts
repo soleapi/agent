@@ -3,10 +3,10 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, vi } from 'vitest'
 import { callAddress, parseArtifactAddress, parseCallAddress } from '../src/client/address.ts'
 import { fitView } from '../src/client/BoardCanvas.tsx'
-import { cameraGoal, followStep, sameView } from '../src/client/build/camera.ts'
+import { BuildCamera, followStep, sameView } from '../src/client/build/camera.ts'
 import type { CallText, DraftBoard } from '../src/client/build/draft.ts'
 import { createBuildAnimation, LiveBuilds, type CallReport, type LiveBuildsOptions } from '../src/client/build/live.ts'
-import type { BuildFrame, UnitView } from '../src/client/build/scheduler.ts'
+import type { BoardView, BuildFrame, CursorView, UnitView } from '../src/client/build/scheduler.ts'
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
 import { BOARD_UNIT } from '../src/client/build/units.ts'
 import { fakeClock, fakeLink, unit } from './build-fixture.client.ts'
@@ -425,29 +425,86 @@ describe('live calls', () => {
 
 describe('camera', () => {
   const viewport = { width: 1000, height: 600 }
-  const boards = new Map([['a', { x: 0, y: 0, width: 1200, height: 800 }], ['b', { x: 1400, y: 0, width: 400, height: 800 }]])
+  const boards = new Map([['a', { x: 0, y: 0, width: 1200, height: 3000 }], ['b', { x: 1400, y: 0, width: 400, height: 3000 }]])
   const unitView = (board: string, id: string, y: number): UnitView => ({
     board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0, opacity: 1,
   })
+  const board = (id: string, drawn: number, total: number): BoardView => ({ id, name: id, width: 1, avatars: [], drawn, total })
   const frame = (fields: Partial<BuildFrame>): BuildFrame => ({
-    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,
-    boards: [{ id: 'a', name: 'A', width: 1200, avatars: [], drawn: 0, total: 1 }], ...fields,
+    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false, boards: [board('a', 0, 10), board('b', 0, 5)], ...fields,
   })
+  /**
+   * The camera's goal for a frame that draws `units`, each with a cursor at its top, on boards with `left` units left
+   * each, of 10 and 5.
+   */
+  const step = (camera: BuildCamera, units: readonly UnitView[], left: readonly [number, number], placed = boards) => {
+    const cursors = units.map((view): CursorView => ({
+      board: view.board, role: 'copy', rank: 1, color: '#000', boardName: view.board, x: view.rect.x, y: view.rect.y, offsetX: 0, offsetY: 0,
+      scale: 1, opacity: 1,
+    }))
+    return camera.goal(frame({ units, cursors, boards: [board('a', 10 - left[0], 10), board('b', 5 - left[1], 5)] }), placed, viewport, fitView)!
+  }
+  const whole = fitView({ x: 0, y: 0, width: 1800, height: 3000 }, viewport)
 
-  it('shows every board when a board starts, between units, and at the end, and follows the region being drawn otherwise', () => {
-    const whole = fitView({ x: 0, y: 0, width: 1200, height: 800 }, viewport)
-    expect(cameraGoal(frame({}), boards, viewport, fitView)).toEqual(whole)
-    expect(cameraGoal(frame({ units: [unitView('a', BOARD_UNIT, 0)] }), boards, viewport, fitView)).toEqual(whole)
-    expect(cameraGoal(frame({ units: [unitView('a', '1:p', 300)], done: true }), boards, viewport, fitView)).toEqual(whole)
-    const followed = cameraGoal(frame({ units: [unitView('a', '1:p', 300), unitView('a', '2:p', 500), unitView('gone', '3:p', 0)] }), boards, viewport, fitView)!
+  it('shows every board until a unit other than a frame starts and once the animation ends, never on a later board\'s frame', () => {
+    const camera = new BuildCamera()
+    expect(camera.goal(frame({}), boards, viewport, fitView)).toEqual(whole)
+    expect(camera.goal(frame({ units: [unitView('a', BOARD_UNIT, 0)] }), boards, viewport, fitView)).toEqual(whole)
+    const followed = step(camera, [unitView('a', '1:p', 300), unitView('a', '2:p', 500)], [9, 5])
     expect(followed.zoom).toBeCloseTo(0.625)
     expect(followed.x).toBeCloseTo(500 - 600 * 0.625)
     expect(followed.y).toBeCloseTo(150 - 300 * 0.625)
-    // Wide regions never zoom past 100%.
-    const narrow = new Map([['a', { x: 0, y: 0, width: 200, height: 800 }]])
-    expect(cameraGoal(frame({ units: [unitView('a', '1:p', 0)] }), narrow, viewport, fitView)!.zoom).toBe(1)
-    expect(cameraGoal(frame({ boards: [] }), boards, viewport, fitView)).toBeUndefined()
-    expect(cameraGoal(frame({ boards: [{ id: 'unplaced', name: 'U', width: 1, avatars: [], drawn: 0, total: 1 }] }), boards, viewport, fitView)).toBeUndefined()
+    expect(step(camera, [unitView('b', BOARD_UNIT, 0), unitView('a', '2:p', 500)], [8, 5]).zoom).toBeCloseTo(750 / 1800)
+    expect(camera.goal(frame({ units: [unitView('a', '3:p', 300)], done: true }), boards, viewport, fitView)).toEqual(whole)
+    expect(camera.goal(frame({ boards: [] }), boards, viewport, fitView)).toBeUndefined()
+    expect(camera.goal(frame({ boards: [board('unplaced', 0, 1)] }), boards, viewport, fitView)).toBeUndefined()
+  })
+
+  it('frames the started boards with units left, changing only when a board starts or finishes, at most at 100%', () => {
+    const camera = new BuildCamera()
+    const views = [
+      step(camera, [unitView('a', '1:p', 0)], [9, 5]),
+      step(camera, [unitView('a', '2:p', 900)], [8, 5]),
+      step(camera, [unitView('b', '0:p', 2000)], [8, 4]),
+      step(camera, [unitView('a', '3:p', 1200)], [7, 4]),
+      step(camera, [unitView('b', '1:p', 100)], [7, 3]),
+      step(camera, [unitView('b', '2:p', 200)], [0, 2]),
+      step(camera, [], [0, 0]),
+    ]
+    expect(views.map(view => [Number(view.zoom.toFixed(4)), Math.round(view.x)])).toEqual([
+      [0.625, 125], [0.625, 125], [0.4167, 125], [0.4167, 125], [0.4167, 125], [1, -1100], [1, -1100],
+    ])
+    // A frame whose boards are not on the canvas leaves the view on the boards of the build that are.
+    const gone = new BuildCamera().goal(frame({ units: [unitView('gone', '1:p', 300)] }), boards, viewport, fitView)!
+    expect(gone.zoom).toBeCloseTo(750 / 1800)
+    expect(gone.y).toBeCloseTo(150)
+  })
+
+  it('follows one lead board vertically, the one with the most units left, until it finishes, whichever board draws', () => {
+    const camera = new BuildCamera()
+    const views = [
+      // Both boards started with as many units left: the first is the lead, whose top shows until its cursors come.
+      step(camera, [unitView('b', '1:p', 2000)], [4, 4]),
+      step(camera, [unitView('a', '1:p', 300), unitView('b', '2:p', 2200)], [4, 3]),
+      step(camera, [unitView('b', '3:p', 2400)], [3, 3]),
+      // The other board has more units left now, and the lead stays until it finishes.
+      step(camera, [unitView('a', '2:p', 340), unitView('b', '4:p', 2600)], [1, 2]),
+      step(camera, [unitView('b', '4:p', 2600)], [0, 2]),
+      step(camera, [unitView('b', '4:p', 2700)], [0, 1]),
+    ]
+    // The canvas y held a quarter down the viewport.
+    expect(views.map(view => Math.round((150 - view.y) / view.zoom))).toEqual([0, 300, 300, 300, 2600, 2600])
+  })
+
+  it('moves vertically only once the lead\'s topmost cursor leaves the band from 15% to 60% of the viewport', () => {
+    const camera = new BuildCamera()
+    // At 62.5%, the cursor moves 288 canvas pixels for 30% of the viewport's 600 pixels.
+    const held = [300, 588, 700, 610, 600, 515].map(y => step(camera, [unitView('a', `${String(y)}:p`, y)], [5, 5]))
+      .map(view => Math.round((150 - view.y) / view.zoom))
+    expect(held).toEqual([300, 300, 700, 700, 600, 600])
+    // Boards that leave the canvas leave the view framing the build's boards on it.
+    const lost = step(camera, [], [5, 5], new Map([['b', boards.get('b')!]]))
+    expect(lost.zoom).toBe(1)
   })
 
   it('eases the zoom in log space and the centre linearly, by 1 − e^(−3·dt), and treats a stalled frame as 50 ms', () => {
