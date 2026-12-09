@@ -1,6 +1,7 @@
 /**
  * The artifact view's header stays one row from a 360-pixel panel up: it never wraps, only the mode tabs shrink and
- * ellipsize their labels, and every other control keeps its size at the row's end.
+ * ellipsize their labels, and every other control keeps its size at the row's end. The canvas tools bar keeps each
+ * label on one line.
  */
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
@@ -42,4 +43,8 @@ it('fits the header in a 360-pixel panel with shrunk mode tabs and in a 560-pixe
   const [, , full] = (rule('modes').get('flex') ?? '').split(' ')
   expect(fixed + px(rule('modes').get('min-width'))).toBeLessThanOrEqual(360)
   expect(fixed + px(full)).toBeLessThanOrEqual(560)
+})
+
+it('keeps every label of the canvas tools bar on one line, such as Skip animation in Chinese', () => {
+  expect(rule('toolsBar').get('white-space')).toBe('nowrap')
 })
