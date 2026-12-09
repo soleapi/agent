@@ -571,8 +571,8 @@ export default class Artifacts extends TypertRemoteService {
       description: 'Create an artifact the user views beside the conversation: a page, an SVG graphic, or a Markdown document, as one board or several boards on a canvas. Returns its id and version 1.',
       parameters: {
         title: { type: 'string', required: true, description: 'Short name shown in the library.' },
-        files: { type: 'array', required: true, items: FILE_ITEM, description: 'Every file of the artifact. An html board can load the other files by relative path.' },
         boards: { type: 'array', items: BOARD_ITEM, description: 'Omit for one board rendering the first .html, .svg, or .md file. Give several to show variants side by side, for example a phone and a desktop layout.' },
+        files: { type: 'array', required: true, items: FILE_ITEM, description: 'Every file of the artifact. An html board can load the other files by relative path.' },
         note: { type: 'string', description: 'One line on what this version contains.' },
       },
       output: publishOutput,
@@ -586,6 +586,7 @@ export default class Artifacts extends TypertRemoteService {
       parameters: {
         id: { type: 'string', required: true },
         base_version: { type: 'integer', required: true, description: 'The newest version, from the last create, edit, or read result.' },
+        boards: { type: 'array', items: BOARD_ITEM, description: 'The complete new board list; omit to keep the boards.' },
         edits: { type: 'array', description: 'Replacements applied in order; each old_text must occur exactly once in its file at that point.', items: {
           type: 'object', additionalProperties: false, properties: {
             path: { type: 'string', description: 'File to edit; may be omitted when the artifact has one board, to edit that board\'s entry.' },
@@ -595,7 +596,6 @@ export default class Artifacts extends TypertRemoteService {
         } },
         write: { type: 'array', items: FILE_ITEM, description: 'Files to add or replace whole, applied after edits.' },
         remove: { type: 'array', items: { type: 'string' }, description: 'Paths of files to delete.' },
-        boards: { type: 'array', items: BOARD_ITEM, description: 'The complete new board list; omit to keep the boards.' },
         title: { type: 'string' },
         note: { type: 'string', description: 'One line on what changed.' },
       },

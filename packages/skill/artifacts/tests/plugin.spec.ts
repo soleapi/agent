@@ -399,6 +399,16 @@ describe('artifacts plugin', () => {
     expect(present('artifact_comments', { id: 'a' })).toMatchObject({ title: 'Read comments on a', kind: 'read' })
   })
 
+  it('asks for boards before files, so the Client draws every board while the files stream', async () => {
+    const { ctx } = await harness([])
+    const order = (name: string) => {
+      const properties = ctx.tools.get(name)?.parameters['properties']
+      return typeof properties === 'object' && properties !== null ? Object.keys(properties) : []
+    }
+    expect(order('artifact_create')).toEqual(['title', 'boards', 'files', 'note'])
+    expect(order('artifact_edit')).toEqual(['id', 'base_version', 'boards', 'edits', 'write', 'remove', 'title', 'note'])
+  })
+
   it('writes, removes, and re-lays out files, reads user versions, and pages the library', async () => {
     const two = [{ id: 'a', name: 'A', kind: 'html', entry: 'a.html' }, { id: 'b', name: 'B', kind: 'html', entry: 'b.html' }]
     const { ctx, agent, adapter } = await harness([
