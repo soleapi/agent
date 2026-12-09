@@ -36,6 +36,11 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+/* The drawing progress above the artifact row is its own bordered block. */
+.live + .row {
+  margin-top: 8px;
+}
+
 .glyph {
   display: grid;
   place-items: center;
