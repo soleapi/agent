@@ -348,8 +348,7 @@ describe('calls in a row', () => {
     })
     act(() => { advance(5000) })
     // Written, but its stylesheet is missing: the board stays covered and nothing of the page is drawn.
-    expect([a.stream!.waiting('main'), link.skeleton, revealed()]).toEqual([true, link.skeleton, []])
-    expect(link.skeleton).not.toHaveBeenCalled()
+    expect([a.stream!.waiting('main'), revealed()]).toEqual([true, []])
     expect(shown.container.querySelector('[data-held]')).not.toBeNull()
     const base = { boards: [main], files: new Map([['index.html', page]]) }
     act(() => { builds.report(report('a', { phase: 'published', written: true, text: a.text, published: { id: 'art_a', version: 1 } })) })
@@ -375,8 +374,6 @@ describe('calls in a row', () => {
         for (const item of a.stream!.stage.current?.units ?? []) if (item.id !== '#board') rects.push(item.rect.height)
       }
     })
-    expect(vi.mocked(link.skeleton).mock.calls).toEqual([[['0:h1']]])
-    expect(vi.mocked(link.skeleton).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(link.reveal).mock.invocationCallOrder[0]!)
     // The box is dragged to the styled height, 80, with the drag's small overshoot, never to the unstyled 30.
     expect(revealed()).toEqual(['0:h1'])
     expect(Math.max(...rects)).toBeGreaterThanOrEqual(80)

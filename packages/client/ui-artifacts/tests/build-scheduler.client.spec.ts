@@ -124,15 +124,13 @@ describe('planning', () => {
     expect(small.release - small.press).toBeLessThan(0.7)
   })
 
-  it('starts the units of different cursors at different times, up to 0.3 s after the skeleton shows', () => {
+  it('starts the units of different cursors at different times', () => {
     const { scheduler } = harness()
     scheduler.board(HOME, 0, false, 0.6)
     scheduler.units('home', [unit('0:h1', 'heading', 0, 0, 400, 60, 10), unit('1:img', 'image', 500, 0, 200, 200), unit('2:table', 'table', 0, 300, 800, 300)], [], 0, 0.6)
     const departs = ['0:h1', '1:img', '2:table'].map(id => scheduler.timeline('home', id)!.depart)
     expect(new Set(departs).size).toBe(3)
-    // The skeleton shows at once and holds for 0.3 s.
-    for (const depart of departs) expect(depart).toBeGreaterThanOrEqual(0.3)
-    for (const depart of departs) expect(depart).toBeLessThanOrEqual(0.6)
+    for (const depart of departs) expect(depart).toBeLessThanOrEqual(0.3)
   })
 })
 
@@ -395,7 +393,7 @@ describe('changes while streaming', () => {
     scheduler.frame(100)
     // Two frames: at most 0.2 s of real time at the pace, which has barely started to rise.
     expect(scheduler.frame(2500).time).toBeLessThan(0.2 * 1.4 * 1.1)
-    expect(scheduler.unit('home', '49:p')!.phase).toBe('placeholder')
+    expect(scheduler.unit('home', '49:p')!.phase).toBe('waiting')
   })
 })
 
@@ -467,75 +465,14 @@ describe('groups', () => {
   })
 })
 
-describe('skeleton', () => {
-  it('drags out a group\'s structure, shows every placeholder of the group, then draws its content over them', () => {
-    const { scheduler, run, frames } = harness()
-    scheduler.board(HOME, 0, true, 0.6)
-    scheduler.units('home', PAGE, [], 0, 0.6)
-    scheduler.complete(0)
-    while (!run(16).done) { /* play to the end */ }
-    const content = PAGE.filter(item => !['section', 'panel'].includes(item.kind)).map(item => item.id)
-    const structure = [BOARD_UNIT, '0:nav', '1:section']
-    // Each content unit's placeholder is reported once; the structure has none.
-    const sketched = frames.flatMap(frame => frame.skeletons.map(event => event.id))
-    expect([...sketched].sort()).toEqual([...content].sort())
-    expect(frames.flatMap(frame => frame.skeletons).every(event => event.board === 'home')).toBe(true)
-    const timeline = (id: string) => scheduler.timeline('home', id)!
-    const shownAt = (id: string): number => frames.find(frame => frame.skeletons.some(event => event.id === id))!.time
-    // Every placeholder shows before any content unit departs, and the structure is drawn before that.
-    const firstContent = Math.min(...content.map(id => timeline(id).depart))
-    expect(Math.max(...content.map(shownAt))).toBeLessThan(firstContent)
-    expect(Math.max(...structure.map(id => timeline(id).done))).toBeLessThanOrEqual(firstContent)
-    // A unit inside a box shows its placeholder once that box is released.
-    expect(shownAt('1.0:h1')).toBeGreaterThanOrEqual(timeline('1:section').release)
-    expect(shownAt('2.1:div')).toBeLessThan(timeline('1:section').release)
-  })
-
-  it('shows a placeholder at the unit\'s whole rectangle until its cursor presses', () => {
-    const { scheduler, run } = harness()
-    scheduler.board(HOME, 0, false, 0.6)
-    scheduler.units('home', [unit('0:p', 'paragraph', 40, 60, 500, 48, 80)], [], 0, 0.6)
-    expect(run(16).skeletons).toEqual([{ board: 'home', id: '0:p' }])
-    expect(scheduler.unit('home', '0:p')).toEqual({ phase: 'placeholder', rect: { x: 40, y: 60, width: 500, height: 48 }, reveal: 0, released: false })
-    expect(run(16).skeletons).toEqual([])
-    while (scheduler.unit('home', '0:p')!.phase === 'placeholder') run(16)
-    expect(scheduler.unit('home', '0:p')!.phase).toBe('drawing')
-  })
-
-  it('shows a later group\'s skeleton once the earlier group is drawn', () => {
-    const { scheduler, run, frames } = harness()
-    scheduler.board(HOME, 0, false, 0.6)
-    scheduler.units('home', [unit('0:p', 'paragraph', 0, 0, 400, 30, 20)], [], 0, 0.6, 0)
-    scheduler.units('home', [unit('1:p', 'paragraph', 0, 40, 400, 30, 20)], [], 0, 0.6, 1)
-    scheduler.complete(0)
-    while (!run(16).done) { /* play to the end */ }
-    const shownAt = frames.find(frame => frame.skeletons.some(event => event.id === '1:p'))!.time
-    expect(shownAt).toBeGreaterThanOrEqual(scheduler.timeline('home', '0:p')!.done)
-  })
-
-  it('keeps a placeholder already shown when the group\'s structure grows', () => {
-    const { scheduler, run, state } = harness()
-    scheduler.board(HOME, 0, false, 0.6)
-    scheduler.units('home', [unit('0.0:p', 'paragraph', 10, 10, 400, 30, 20)], [], 0, 0.6)
-    run(32)
-    expect(scheduler.unit('home', '0.0:p')!.phase).toBe('placeholder')
-    // A box around the paragraph arrives late; the paragraph's placeholder stays, and its content waits for the box.
-    scheduler.units('home', [unit('0:section', 'section', 0, 0, 1280, 400)], [], state.at, 0.6)
-    run(16)
-    expect(scheduler.unit('home', '0.0:p')!.phase).toBe('placeholder')
-    expect(scheduler.timeline('home', '0.0:p')!.depart).toBeGreaterThanOrEqual(scheduler.timeline('home', '0:section')!.done)
-  })
-})
-
 describe('reduced motion', () => {
-  it('shows no cursors and no placeholders, and reveals every unit at once', () => {
+  it('shows no cursors and reveals every unit at once', () => {
     const { scheduler, run } = harness({ reducedMotion: true })
     scheduler.board(HOME, 0, true, 0.6)
     scheduler.units('home', PAGE.slice(0, 3), [], 0, 0.6)
     const frame = run(16)
     expect(frame.cursors).toEqual([])
     expect(frame.units).toEqual([])
-    expect(frame.skeletons).toEqual([])
     expect(frame.reveals.map(reveal => [reveal.id, reveal.ms])).toEqual([[BOARD_UNIT, 0], ['0:nav', 0], ['0.0:strong', 0], ['0.1:button', 0]])
     expect(scheduler.unit('home', '0:nav')).toMatchObject({ phase: 'shown', reveal: 1 })
     expect(frame.boards[0]).toMatchObject({ drawn: 4, total: 4, avatars: [] })

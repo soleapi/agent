@@ -426,7 +426,7 @@ describe('camera', () => {
     board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0, opacity: 1,
   })
   const frame = (fields: Partial<BuildFrame>): BuildFrame => ({
-    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], skeletons: [], done: false,
+    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,
     boards: [{ id: 'a', name: 'A', width: 1200, avatars: [], drawn: 0, total: 1 }], ...fields,
   })
 

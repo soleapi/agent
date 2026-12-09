@@ -38,17 +38,9 @@
  *
  * A unit is hidden until the parent reveals it: a layout unit loses its background, border, and shadow, so its
  * children show on their own schedule, and any other unit is hidden with `visibility`, which keeps the layout. A
- * reveal wipes the unit in from left to right.
- *
- * Before its reveal, the parent may show a unit's placeholder: neutral rounded shapes at the unit's place on the page
- * as laid out now, in a layer over the page that takes no input. Text gets one bar per line box, the last of several
- * lines shorter; a button or badge gets a pill; a table row gets a bar in each cell; a table itself gets none, and a
- * unit inside another unit's placeholder gets none of its own; anything else gets a rounded rectangle. The shapes are a
- * light grey over a light background and a faint white over a dark one, and a shimmer crosses them unless the user asks
- * for reduced motion. They follow the page when it reflows, and fade out over the unit's wipe once it is revealed. A
- * published page asked to hold stays hidden as a whole until the parent's first reveal, so the parent can decide which
- * units to replay before anything shows. The build ends when the parent says so, which shows every unit and stops
- * reporting.
+ * reveal wipes the unit in from left to right. A published page asked to hold stays hidden as a whole until the parent's
+ * first reveal, so the parent can decide which units to replay before anything shows. The build ends when the parent
+ * says so, which shows every unit and stops reporting.
  */
 import type { BuildUnit, UnitKind } from '../build/units.ts'
 
@@ -84,8 +76,6 @@ export type BuildParentMessage =
     readonly fonts: string
     readonly scripts: Readonly<Record<string, string>>
   }
-  /** Show the placeholders of units not revealed yet, by unit id. */
-  | { readonly type: 'build-skeleton'; readonly units: readonly string[] }
   /** Reveal units, each wiping in over `ms` milliseconds, at once for 0; the first reveal also ends a hold. */
   | { readonly type: 'build-reveal'; readonly units: readonly { readonly id: string; readonly ms: number }[] }
   /** Show everything and stop reporting units. */
@@ -135,14 +125,6 @@ export function artifactBuildRuntime(
     `[${MARK}="box"]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline-color:transparent!important}`,
     `[${MARK}="hidden"]{visibility:hidden!important}`,
     'html[data-dsh-hold]{visibility:hidden!important}',
-    `[${OWN}="skeleton"]{position:absolute!important;left:0!important;top:0!important;width:0!important;height:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;pointer-events:none!important;display:block!important;visibility:visible!important}`,
-    'dsh-placeholder{position:absolute;left:0;top:0;display:block;--dsh-bone:rgba(15,23,42,.09);--dsh-shine:rgba(255,255,255,.65);animation:dsh-skeleton-in .2s ease-out both}',
-    'dsh-placeholder[data-tone="dark"]{--dsh-bone:rgba(255,255,255,.11);--dsh-shine:rgba(255,255,255,.09)}',
-    'dsh-bone{position:absolute;display:block;overflow:hidden;margin:0;padding:0;border:0;background:var(--dsh-bone)}',
-    'dsh-bone::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,var(--dsh-shine),transparent);transform:translateX(-100%);animation:dsh-skeleton-shine 1.6s ease-in-out infinite}',
-    '@keyframes dsh-skeleton-in{from{opacity:0}}',
-    '@keyframes dsh-skeleton-shine{to{transform:translateX(100%)}}',
-    '@media (prefers-reduced-motion: reduce){dsh-placeholder{animation:none}dsh-bone::after{content:none;animation:none}}',
   ].join(''))
   const adopt = (): void => {
     if (!doc.adoptedStyleSheets.includes(sheet)) doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet]
@@ -159,8 +141,6 @@ export function artifactBuildRuntime(
   const marked = new Set<Element>()
   /** Fields of each unit as last reported. */
   let reported = new Map<string, string>()
-  /** Kind of each unit as last reported. */
-  let kinds = new Map<string, UnitKind>()
 
   // ---- Draft merging ----
 
@@ -470,7 +450,6 @@ export function artifactBuildRuntime(
     const seen = new Set<Element>()
     const units: BuildUnit[] = []
     const nextReported = new Map<string, string>()
-    const nextKinds = new Map<string, UnitKind>()
     found.forEach((item, index) => {
       if (!kept[index]) {
         let target = item.parent
@@ -487,7 +466,6 @@ export function artifactBuildRuntime(
       seen.add(item.element)
       const fields = JSON.stringify(unit)
       nextReported.set(unit.id, fields)
-      nextKinds.set(unit.id, unit.kind)
       if (reported.get(unit.id) !== fields) units.push(unit)
       mark(item.element, revealed.has(unit.id) ? null : hideValue(unit))
     })
@@ -496,135 +474,7 @@ export function artifactBuildRuntime(
     current = nextCurrent
     merged = nextMerged
     reported = nextReported
-    kinds = nextKinds
-    paint()
     if (units.length > 0 || removed.length > 0) send({ type: 'units', units, removed })
-  }
-
-  // ---- Skeleton ----
-
-  /** Units whose placeholder the parent asked for and that are not revealed yet. */
-  const sketched = new Set<string>()
-  const placeholders = new Map<string, HTMLElement>()
-  /** Geometry each placeholder was last drawn with. */
-  const drawnAt = new Map<string, string>()
-  let layer: HTMLElement | undefined
-  interface Bone {
-    readonly x: number
-    readonly y: number
-    readonly width: number
-    readonly height: number
-    readonly radius: number
-  }
-  const TEXT = new Set<UnitKind>(['heading', 'paragraph', 'list-item', 'label', 'link', 'text', 'figure'])
-  const PILLS = new Set<UnitKind>(['button', 'badge'])
-  const luminance = (color: string): number | undefined => {
-    const match = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/u.exec(color)
-    if (match === null) return undefined
-    const [red, green, blue] = [match[1], match[2], match[3]].map(Number) as [number, number, number]
-    return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255
-  }
-  /** Whether the nearest background behind an element is dark. */
-  const dark = (element: Element): boolean => {
-    for (let node = element.parentElement; node !== null; node = node.parentElement) {
-      const color = win.getComputedStyle(node).backgroundColor
-      if (!clear(color)) return (luminance(color) ?? 1) < 0.45
-    }
-    return false
-  }
-  const bar = (left: number, top: number, width: number, height: number): Bone => {
-    const thick = Math.max(4, Math.round(height * 0.62))
-    return { x: left, y: top + (height - thick) / 2, width, height: thick, radius: Math.min(6, thick / 2) }
-  }
-  /** The shapes of a unit's placeholder, in page coordinates. */
-  const bones = (kind: UnitKind, element: Element): Bone[] => {
-    const box = element.getBoundingClientRect()
-    if (TEXT.has(kind)) {
-      const range = doc.createRange()
-      range.selectNodeContents(element)
-      const lines: { left: number; top: number; right: number; bottom: number }[] = []
-      for (const rect of range.getClientRects()) {
-        if (rect.width <= 0 || rect.height <= 0) continue
-        const middle = (rect.top + rect.bottom) / 2
-        const line = lines.find(known => middle >= known.top && middle <= known.bottom)
-        if (line === undefined) lines.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
-        else Object.assign(line, { left: Math.min(line.left, rect.left), right: Math.max(line.right, rect.right) })
-      }
-      if (lines.length === 0) lines.push({ left: box.left, top: box.top, right: box.right, bottom: box.bottom })
-      lines.sort((a, b) => a.top - b.top)
-      const widest = Math.max(...lines.map(line => line.right - line.left))
-      return lines.map((line, index) => {
-        const width = line.right - line.left
-        const shown = lines.length > 1 && index === lines.length - 1 ? Math.min(width, widest * 0.66) : width
-        return bar(line.left + win.scrollX, line.top + win.scrollY, shown, line.bottom - line.top)
-      })
-    }
-    const x = box.left + win.scrollX
-    const y = box.top + win.scrollY
-    if (PILLS.has(kind)) return [{ x, y, width: box.width, height: box.height, radius: box.height / 2 }]
-    if (kind === 'row') {
-      const cells = [...element.children].map(cell => cell.getBoundingClientRect()).filter(cell => cell.width > 0 && cell.height > 0)
-      if (cells.length === 0) return [bar(x, y, box.width, box.height)]
-      return cells.map((cell) => {
-        const tall = Math.min(cell.height, 20)
-        const left = cell.left + Math.min(12, cell.width * 0.15) + win.scrollX
-        return bar(left, cell.top + (cell.height - tall) / 2 + win.scrollY, cell.width * 0.6, tall)
-      })
-    }
-    return [{ x, y, width: box.width, height: box.height, radius: Math.min(12, Math.min(box.width, box.height) / 2) }]
-  }
-  const drop = (id: string): void => {
-    placeholders.get(id)?.remove()
-    placeholders.delete(id)
-    drawnAt.delete(id)
-  }
-  /** Draw every asked-for placeholder at its unit's place now. */
-  const paint = (): void => {
-    if (sketched.size === 0) return
-    const owners = new Map<Element, string>()
-    for (const [id, element] of current) owners.set(element, id)
-    for (const id of sketched) {
-      const element = current.get(id)
-      const kind = kinds.get(id)
-      let inside = false
-      for (let node = element?.parentElement ?? null; node !== null && !inside; node = node.parentElement) {
-        const owner = owners.get(node)
-        inside = owner !== undefined && sketched.has(owner) && kinds.get(owner) !== 'table'
-      }
-      if (element === undefined || kind === undefined || kind === 'table' || inside) { drop(id); continue }
-      const shapes = bones(kind, element).map(bone => [bone.x, bone.y, bone.width, bone.height, bone.radius].map(round))
-      const tone = dark(element) ? 'dark' : 'light'
-      const key = `${tone}|${shapes.join('|')}`
-      if (drawnAt.get(id) === key) continue
-      drawnAt.set(id, key)
-      layer ??= doc.createElement('dsh-skeleton')
-      layer.setAttribute(OWN, 'skeleton')
-      if (layer.parentNode === null) doc.documentElement.append(layer)
-      let node = placeholders.get(id)
-      if (node === undefined) {
-        node = doc.createElement('dsh-placeholder')
-        placeholders.set(id, node)
-        layer.append(node)
-      }
-      node.setAttribute('data-tone', tone)
-      while (node.children.length > shapes.length) (node.lastElementChild as Element).remove()
-      while (node.children.length < shapes.length) node.append(doc.createElement('dsh-bone'))
-      shapes.forEach(([x, y, width, height, radius], index) => {
-        const bone = node.children[index] as HTMLElement
-        bone.style.cssText = `left:${String(x)}px;top:${String(y)}px;width:${String(width)}px;height:${String(height)}px;border-radius:${String(radius)}px`
-      })
-    }
-  }
-  /** Fade a revealed unit's placeholder out over its wipe. */
-  const unsketch = (id: string, ms: number): void => {
-    sketched.delete(id)
-    const node = placeholders.get(id)
-    if (node === undefined || ms <= 0) { drop(id); return }
-    placeholders.delete(id)
-    drawnAt.delete(id)
-    node.style.setProperty('transition', `opacity ${String(ms)}ms ease-out`, 'important')
-    node.style.setProperty('opacity', '0', 'important')
-    win.setTimeout(() => { node.remove() }, ms)
   }
 
   let timer: number | undefined
@@ -638,10 +488,7 @@ export function artifactBuildRuntime(
     }, delay)
   }
   const resized = new win.ResizeObserver(() => { schedule(50) })
-  // The placeholders' own changes are no change of the page.
-  const changed = new win.MutationObserver((records) => {
-    if (records.some(record => layer?.contains(record.target) !== true)) schedule(120)
-  })
+  const changed = new win.MutationObserver(() => { schedule(120) })
   if (!scanning) {
     resized.observe(doc.documentElement)
     if (init.mode === 'page') {
@@ -670,8 +517,6 @@ export function artifactBuildRuntime(
     changed.disconnect()
     doc.documentElement.removeAttribute('data-dsh-hold')
     for (const element of [...marked]) mark(element, null)
-    sketched.clear()
-    layer?.remove()
     doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(adopted => adopted !== sheet)
   }
 
@@ -696,16 +541,10 @@ export function artifactBuildRuntime(
           }
           applyDraft(message)
           return
-        case 'build-skeleton':
-          if (ended) return
-          for (const id of message.units.filter(unit => !revealed.has(unit))) sketched.add(id)
-          paint()
-          return
         case 'build-reveal':
           doc.documentElement.removeAttribute('data-dsh-hold')
           for (const { id, ms } of message.units) {
             revealed.add(id)
-            unsketch(id, ms)
             const element = current.get(id)
             for (const inner of merged.get(id) ?? []) mark(inner, null)
             if (element === undefined) continue

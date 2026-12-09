@@ -12,22 +12,15 @@
  * vertical bars from the bottom-left corner up. After the release the content reveals with a left-to-right wipe lasting
  * 0.25 to 0.8 s by text length, or 0.32 s without text, while the cursor drifts 14, 12 screen pixels and sways gently
  * until it leaves for its next unit from there. The cursor shows at 0.88 of its size while pressed. Each unit starts up
- * to 0.3 s after it arrives or may start, by a hash of its id, and a cursor rests 0.06 to 0.18 s between units, so
- * cursors never move in lockstep. The badge of a drawing box shows its live size; the box and its badge fade over the
- * 0.35 s after the release. Distances are measured at the canvas zoom given with the units, because durations follow
- * what the user sees.
+ * to 0.3 s after it arrives, by a hash of its id, and a cursor rests 0.06 to 0.18 s between units, so cursors never move
+ * in lockstep. The badge of a drawing box shows its live size; the box and its badge fade over the 0.35 s after the
+ * release. Distances are measured at the canvas zoom given with the units, because durations follow what the user sees.
  *
  * Teams. Each board's units go to its role cursors in the order they arrive, which is document order. A board's team
  * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Units come in groups,
  * one per call or replay that adds them: a unit of a later group waits until every unit of an earlier group on its
  * board finished its reveal, so the same team draws one call after another. Cursor colors come from the palette in
  * order, unique among the cursors on screen while the palette lasts; a color is free again once its cursor faded out.
- *
- * Skeleton. A group is drawn as a skeleton screen that fills in. The Layout cursor first drags out the group's layout
- * units; each other unit of the group shows a placeholder once the group may start, it arrived, and every layout unit
- * of the group whose rectangle holds it was released. The other cursors depart for the group's units only after the
- * last layout unit of the group finished its reveal and every placeholder of the group showed, plus 0.3 s, so the whole
- * skeleton shows before any of its content; a unit's release replaces its placeholder with its content.
  *
  * Pace. Cursors draw at {@link BuildTiming.speed} whether units still arrive, the drawing completed, or units replay,
  * so the drawing may go on long after the calls that wrote the units ended. Only once more than
@@ -178,25 +171,14 @@ export interface BuildFrame {
   readonly status: readonly StatusView[]
   /** Units released since the previous frame, in release order. */
   readonly reveals: readonly RevealEvent[]
-  /** Units whose placeholder started to show since the previous frame, in the order their placeholders show. */
-  readonly skeletons: readonly SkeletonEvent[]
   /** Whether the drawing completed and every cursor finished and faded out. */
   readonly done: boolean
 }
 
-/** A unit whose placeholder shows from a frame on, until its release; see the module description. */
-export interface SkeletonEvent {
-  readonly board: string
-  readonly id: string
-}
-
-/**
- * Detailed state of one unit at the last frame, for consumers that follow a single unit: `placeholder` while its
- * placeholder shows before its cursor presses, `waiting` before that.
- */
+/** Detailed state of one unit at the last frame, for consumers that follow a single unit. */
 export interface UnitState {
-  readonly phase: 'waiting' | 'placeholder' | 'drawing' | 'revealing' | 'shown'
-  /** The box as drawn now; zero-sized while waiting, the whole unit while its placeholder shows. */
+  readonly phase: 'waiting' | 'drawing' | 'revealing' | 'shown'
+  /** The box as drawn now; zero-sized while waiting. */
   readonly rect: BuildRect
   readonly reveal: number
   readonly released: boolean
@@ -227,8 +209,6 @@ const FADE_SECONDS = 0.5
 const FADE_IN = 0.3
 /** Seconds the dashed box and its size badge take to fade after the release. */
 const RELEASE_FADE = 0.35
-/** Seconds a group's whole skeleton shows before its content cursors depart. */
-const SKELETON_HOLD = 0.3
 
 const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(high, value))
 const unit01 = (value: number): number => clamp(value, 0, 1)
@@ -305,10 +285,6 @@ interface Item {
   readonly zoom: number
   plan: Plan | undefined
   revealed: boolean
-  /** Animation time the unit's placeholder shows from; undefined for a layout unit. */
-  skeleton: number | undefined
-  /** Whether a frame reported the placeholder. */
-  sketched: boolean
 }
 
 interface Cursor {
@@ -333,17 +309,6 @@ interface Board {
   spec: BuildBoard
   readonly items: Map<string, Item>
   readonly cursors: Map<BuildRole, Cursor>
-}
-
-/** Whether a unit is structure, which the skeleton is made of, instead of content. */
-function structural(item: Item): boolean {
-  return UNIT_ROLES[item.kind] === 'layout'
-}
-
-/** Whether a layout unit's rectangle holds another unit's, within a pixel. */
-function holds(outer: BuildRect, inner: BuildRect): boolean {
-  return inner.x >= outer.x - 1 && inner.y >= outer.y - 1
-    && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1
 }
 
 function shapeOf(item: Item): Shape {
@@ -463,7 +428,6 @@ export class BuildScheduler {
     this.tick(now)
     const time = this.clock
     const reveals = this.collectReveals()
-    const skeletons = this.collectSkeletons()
     const state = new Map<string, UnitState>()
     const units: UnitView[] = []
     const badges: BadgeView[] = []
@@ -472,7 +436,7 @@ export class BuildScheduler {
       for (const item of board.items.values()) {
         const view = reduced ? shown(item) : this.unitState(item, time)
         state.set(`${item.board}\n${item.id}`, view)
-        if (reduced || view.phase === 'waiting' || view.phase === 'placeholder' || view.phase === 'shown') continue
+        if (reduced || view.phase === 'waiting' || view.phase === 'shown') continue
         const color = this.cursorOf(item).color
         const plan = item.plan as Plan
         // The box and its badge fade together after the release, as the box's colors ease to the page's.
@@ -494,7 +458,7 @@ export class BuildScheduler {
     const status = this.cursors.map(cursor => ({
       board: cursor.board, role: cursor.role, color: cursor.color, status: this.status(cursor, time),
     }))
-    return { time, cursors, units, badges, boards, status, reveals, skeletons, done: this.isDone(time) }
+    return { time, cursors, units, badges, boards, status, reveals, done: this.isDone(time) }
   }
 
   /**
@@ -575,7 +539,6 @@ export class BuildScheduler {
       const item: Item = {
         board: boardId, id: unit.id, group, kind: unit.kind, rect: { x: unit.x, y: unit.y, width: unit.width, height: unit.height },
         text: unit.text, section: unit.section, arrival: this.clock, zoom, plan: undefined, revealed: false,
-        skeleton: undefined, sketched: false,
       }
       board.items.set(unit.id, item)
       const cursor = this.team(board, UNIT_ROLES[unit.kind])
@@ -642,30 +605,9 @@ export class BuildScheduler {
       for (const item of board.items.values()) {
         if (item.group < group) barrier = Math.max(barrier, (item.plan as Plan).done)
       }
-      const members = [...board.items.values()].filter(item => item.group === group)
-      // The Layout cursor drags out the group's structure first.
-      const layoutCursor = board.cursors.get('layout')
-      for (const item of layoutCursor?.items ?? []) {
-        if (item.group !== group || !waiting.has(item)) continue
-        free.set(layoutCursor as Cursor, this.plan(item, free.get(layoutCursor as Cursor), barrier, time))
-      }
-      const structure = members.filter(structural)
-      // Every layout unit of the group has its plan now.
-      let gate = Math.max(barrier, ...structure.map(item => (item.plan as Plan).done))
-      for (const item of members) {
-        if (structural(item)) continue
-        // A placeholder already shown stays.
-        if (waiting.has(item) && (item.skeleton === undefined || item.skeleton > time)) {
-          const holders = structure.filter(outer => holds(outer.rect, item.rect)).map(outer => (outer.plan as Plan).release)
-          item.skeleton = Math.max(barrier, item.arrival, ...holders)
-        }
-        gate = Math.max(gate, item.skeleton as number)
-      }
-      gate += SKELETON_HOLD
       for (const cursor of board.cursors.values()) {
-        if (cursor === layoutCursor) continue
         for (const item of cursor.items) {
-          if (item.group === group && waiting.has(item)) free.set(cursor, this.plan(item, free.get(cursor), gate, time))
+          if (item.group === group && waiting.has(item)) free.set(cursor, this.plan(item, free.get(cursor), barrier, time))
         }
       }
     }
@@ -677,7 +619,7 @@ export class BuildScheduler {
     const seed = `${item.board}/${item.id}`
     const z = item.zoom
     const from = free ?? { t: item.arrival, x: sx + ENTRY_X / z, y: sy + ENTRY_Y / z }
-    const depart = Math.max(from.t, Math.max(item.arrival, barrier) + hash01(seed) * 0.3, time)
+    const depart = Math.max(from.t, item.arrival + hash01(seed) * 0.3, time, barrier)
     const flight = clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75)
     const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
     const drag = clamp(0.22 + diagonal / 1200, 0.26, 0.7)
@@ -698,11 +640,7 @@ export class BuildScheduler {
 
   private unitState(item: Item, time: number): UnitState {
     const plan = item.plan as Plan
-    if (time < plan.press) {
-      return item.skeleton !== undefined && time >= item.skeleton
-        ? { phase: 'placeholder', rect: item.rect, reveal: 0, released: false }
-        : { phase: 'waiting', rect: { ...item.rect, width: 0, height: 0 }, reveal: 0, released: false }
-    }
+    if (time < plan.press) return { phase: 'waiting', rect: { ...item.rect, width: 0, height: 0 }, reveal: 0, released: false }
     if (time < plan.release) {
       const [sx, sy] = corners(item)
       const point = this.dragPoint(item, time)
@@ -736,20 +674,6 @@ export class BuildScheduler {
       out.push({ board: item.board, id: item.id, ms: Math.round(left / rate * 1000) })
     }
     return out
-  }
-
-  /** Units whose placeholder showed since the last frame, by the time it showed. */
-  private collectSkeletons(): SkeletonEvent[] {
-    if (this.options.reducedMotion) return []
-    const shown: Item[] = []
-    for (const board of this.boards.values()) {
-      for (const item of board.items.values()) {
-        if (!item.sketched && item.skeleton !== undefined && item.skeleton <= this.clock) shown.push(item)
-      }
-    }
-    shown.sort((a, b) => (a.skeleton as number) - (b.skeleton as number))
-    for (const item of shown) item.sketched = true
-    return shown.map(item => ({ board: item.board, id: item.id }))
   }
 
   private cursorView(cursor: Cursor, time: number): CursorView[] {

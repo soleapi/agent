@@ -465,18 +465,16 @@ describe('build units', () => {
     expect(ha.diagnostics).toEqual([])
   })
 
-  it('sends draft text, placeholders, reveals, and the end of the build to the frame', async () => {
+  it('sends draft text, reveals, and the end of the build to the frame', async () => {
     const hub = new FrameHub({ writeStorage: async () => {} })
     const a = frame()
     const link = hub.connect('art_1', a.target, 'n', { mode: 'read-only' }, { onUnits: vi.fn(), onMalformed: vi.fn() })
     link.draft({ html: '<h1>Hi', styles: { 'a.css': 'h1{}' }, fonts: '', scripts: {} })
-    link.skeleton(['1.0:h1'])
     link.reveal([{ id: '1.0:h1', ms: 300 }])
     link.endBuild()
     await settle()
     expect(a.received).toEqual([
       { type: 'draft', html: '<h1>Hi', styles: { 'a.css': 'h1{}' }, fonts: '', scripts: {} },
-      { type: 'build-skeleton', units: ['1.0:h1'] },
       { type: 'build-reveal', units: [{ id: '1.0:h1', ms: 300 }] },
       { type: 'build-end' },
     ])

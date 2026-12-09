@@ -7,11 +7,10 @@
  * sessions that joined before (see `scheduler.ts`). A stage completes once each of its sessions expects no more units,
  * and is over once its cursors finished and faded out, or when it is stopped.
  *
- * Frames report their units to their session; the stage plans them and sends each frame the placeholders of its units
- * as the scheduler shows the skeleton, and the reveals of its units as the cursors release them. A session finishes
- * once it expects no more units, every unit it added has been revealed, and no unit report arrived for the settle time;
- * its frames' builds then end, which shows anything still hidden. Every session of a stage finishes when the stage is
- * over.
+ * Frames report their units to their session; the stage plans them and sends each frame the reveals of its units as
+ * the cursors release them. A session finishes once it expects no more units, every unit it added has been revealed,
+ * and no unit report arrived for the settle time; its frames' builds then end, which shows anything still hidden.
+ * Every session of a stage finishes when the stage is over.
  *
  * A board's units wait until its page settles, that is, until no unit report arrived for the settle time after its
  * first report, or until the hold limit passes without any; the stage then plans them in document order. A streamed
@@ -102,8 +101,6 @@ interface Member {
   readonly complete: () => boolean
   /** Units of the session released at a frame, on one board, by their own ids. */
   readonly reveal: (board: string, units: readonly Reveal[]) => void
-  /** Units of the session whose placeholder showed at a frame, on one board, by their own ids. */
-  readonly skeleton: (board: string, units: readonly string[]) => void
   /** A new frame was published. */
   readonly frame: () => void
   /** The stage is over. */
@@ -248,31 +245,25 @@ export class BuildStage implements BuildFrames {
 
   private tick(): void {
     const frame = this.scheduler.frame(this.options.clock.now())
-    for (const [member, board, units] of this.byMember(frame.skeletons)) member.skeleton(board, units.map(unit => unit.id))
-    for (const [member, board, units] of this.byMember(frame.reveals)) member.reveal(board, units)
+    const reveals = new Map<Member, Map<string, Reveal[]>>()
+    for (const { board, id, ms } of frame.reveals) {
+      // The board's own frame is drawn over the canvas, not in the page.
+      const slash = id.indexOf('/')
+      if (slash < 0) continue
+      // A session that left took its units out of the scheduler, so whoever's units are released is still here.
+      const member = this.members[Number(id.slice(0, slash))] as Member
+      const boards = reveals.get(member) ?? new Map<string, Reveal[]>()
+      reveals.set(member, boards)
+      boards.set(board, [...boards.get(board) ?? [], { id: id.slice(slash + 1), ms }])
+    }
+    for (const [member, boards] of reveals) {
+      for (const [board, units] of boards) member.reveal(board, units)
+    }
     this.last = frame
     for (const listener of [...this.listeners]) listener(frame)
     for (const member of [...this.members]) member?.frame()
     if (frame.done) this.finish()
     else this.run()
-  }
-
-  /**
-   * Sort a frame's unit events by the session and board they belong to, under the session's own unit ids. The board's
-   * own frame is drawn over the canvas, not in the page, so its events go to no session.
-   */
-  private byMember<T extends { readonly board: string; readonly id: string }>(events: readonly T[]): [Member, string, T[]][] {
-    const out = new Map<Member, Map<string, T[]>>()
-    for (const event of events) {
-      const slash = event.id.indexOf('/')
-      if (slash < 0) continue
-      // A session that left took its units out of the scheduler, so whoever's units these are is still here.
-      const member = this.members[Number(event.id.slice(0, slash))] as Member
-      const boards = out.get(member) ?? new Map<string, T[]>()
-      out.set(member, boards)
-      boards.set(event.board, [...boards.get(event.board) ?? [], { ...event, id: event.id.slice(slash + 1) }])
-    }
-    return [...out].flatMap(([member, boards]) => [...boards].map(([board, units]): [Member, string, T[]] => [member, board, units]))
   }
 
   private finish(): void {
@@ -355,8 +346,6 @@ interface BoardState {
   lacking: boolean
   /** Units revealed so far; a frame attached later, such as a draft frame rebuilt for a new size, shows them at once. */
   readonly shown: Set<string>
-  /** Units whose placeholder showed; a frame attached later shows the placeholders of those not revealed yet. */
-  readonly sketched: Set<string>
   /** Units the session added to the stage and that are still on the page. */
   readonly drawn: Set<string>
 }
@@ -404,7 +393,6 @@ export class BuildSession implements BuildFrames {
     this.seat = this.stage.join({
       complete: () => this.completed,
       reveal: (board, units) => { this.reveal(this.boards.get(board) as BoardState, units) },
-      skeleton: (board, units) => { this.sketch(this.boards.get(board) as BoardState, units) },
       frame: () => {
         if (this.over) return
         const frame = this.stage.current as BuildFrame
@@ -438,7 +426,7 @@ export class BuildSession implements BuildFrames {
     const spec = { ...board, id }
     const state: BoardState = {
       spec, options, link: undefined, pending: new Map(), settled: this.over,
-      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), sketched: new Set(), drawn: new Set(),
+      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), drawn: new Set(),
       lacking: false,
     }
     this.boards.set(id, state)
@@ -456,8 +444,6 @@ export class BuildSession implements BuildFrames {
           this.startSettle(state, this.options.holdLimitMs)
           return
         }
-        const placeholders = [...state.sketched].filter(unit => !state.shown.has(unit))
-        if (placeholders.length > 0) link.skeleton(placeholders)
         if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
@@ -633,12 +619,6 @@ export class BuildSession implements BuildFrames {
   private check(): void {
     if (!this.completed || this.options.clock.now() - this.quietSince < this.options.settleMs) return
     if ([...this.boards.keys()].every(board => this.drawn(board))) this.finish()
-  }
-
-  /** Show units' placeholders in a board's frame, remembering them for a frame attached later. */
-  private sketch(state: BoardState, units: readonly string[]): void {
-    for (const id of units) state.sketched.add(id)
-    state.link?.skeleton(units)
   }
 
   /** Reveal units in a board's frame, remembering them for a frame attached later. */

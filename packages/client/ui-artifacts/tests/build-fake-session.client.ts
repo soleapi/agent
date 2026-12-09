@@ -9,7 +9,7 @@ import type { BuildListener, BuildSession } from '../src/client/build/session.ts
  */
 export function buildFrame(fields: Partial<BuildFrame> = {}): BuildFrame {
   return {
-    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], skeletons: [], done: false,
+    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,
     boards: [{ id: 'home', name: 'Home', width: 1280, avatars: [], drawn: 0, total: 0 }], ...fields,
   }
 }

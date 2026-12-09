@@ -49,7 +49,7 @@ export function fakeClock() {
 export function fakeLink(units?: readonly BuildUnit[]) {
   const link: FrameLink = {
     disconnect: vi.fn(), inspect: vi.fn(async () => undefined), theme: vi.fn(), viewport: vi.fn(),
-    draft: vi.fn(), skeleton: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => units),
+    draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => units),
   }
   const revealed = (): string[] => vi.mocked(link.reveal).mock.calls.flatMap(([batch]) => batch.map(unit => unit.id))
   return { link, revealed }

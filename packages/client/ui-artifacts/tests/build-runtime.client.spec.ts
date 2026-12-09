@@ -164,7 +164,7 @@ describe('draft merging', () => {
       frame.receive(draft('<!docty'))
       expect(document.body.innerHTML).toBe('<p>a</p>')
     } finally {
-      Reflect.deleteProperty(Range.prototype, 'getClientRects')
+      spy.mockRestore()
     }
   })
 
@@ -405,86 +405,6 @@ describe('units', () => {
     const page = install({ mode: 'page' })
     page.receive({ type: 'build-scan', id: 4 })
     expect(page.scanned.map(message => message.id)).toEqual([4])
-  })
-
-  it('shows placeholders the parent asks for at each unit\'s place, follows reflows, and fades each out on its reveal', async () => {
-    const lines = function (this: Range): DOMRectList {
-      const owner = this.startContainer as Element
-      const rects = (owner.getAttribute('data-lines') ?? '').split(';').filter(Boolean).map((item) => {
-        const [x = 0, y = 0, width = 0, height = 0] = item.split(' ').map(Number)
-        return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height, toJSON: () => ({}) }
-      })
-      return Object.assign(rects, { item: (index: number) => rects[index] ?? null })
-    }
-    // jsdom lays out no text, so the test names each element's line boxes.
-    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: lines })
-    try {
-      const marks = Array.from({ length: 8 }, (_value, index) => `<rect data-rect="${String(index * 20)} 330 10 80"></rect>`).join('')
-      document.body.innerHTML = `<section data-rect="0 0 800 600" style="background-color: rgb(20, 20, 30)">
-        <h1 data-rect="10 10 300 80" data-lines="10 10 120 40;140 12 170 36;0 0 0 0;10 50 300 40">Title words</h1>
-        <button data-rect="10 100 120 40">Go</button>
-        <table data-rect="0 200 800 100"><tbody><tr data-rect="0 200 800 50"><td data-rect="0 200 400 50">a</td><td data-rect="400 200 400 50">b</td></tr><tr data-rect="0 250 800 50"></tr></tbody></table>
-        <svg data-rect="0 320 200 100">${marks}</svg>
-        <img data-rect="300 320 100 100"></section>
-        <div data-rect="0 640 400 60" style="background-color: oklch(0.2 0 0)"><p data-rect="0 650 200 20">Odd</p></div>
-        <p data-rect="0 700 300 20">Loose</p><button data-rect="0 730 80 30">More</button>`
-      const frame = install({ mode: 'page' })
-      window.dispatchEvent(new Event('load'))
-      await frame.scan()
-      const ids = [...frame.units().keys()]
-      const chart = ids.find(id => id.endsWith(':svg'))!
-      frame.receive({ type: 'build-reveal', units: [{ id: '2:p', ms: 0 }] })
-      frame.receive({ type: 'build-skeleton', units: [...ids.filter(id => !['0:section', '1:div'].includes(id)), '9:nothing'] })
-      const layer = document.documentElement.querySelector(':scope > dsh-skeleton')!
-      expect(layer.getAttribute('data-dsh-frame')).toBe('skeleton')
-      const placeholders = (): Element[] => [...layer.querySelectorAll('dsh-placeholder')]
-      const bones = (index: number): string[] => [...placeholders()[index]!.children].map(bone => (bone as HTMLElement).style.cssText)
-      // Heading lines, the button's pill, one bar per cell of each row, the chart, the image, and the panel's paragraph,
-      // a bar over its box while its lines are unknown; the table, the chart's own marks, and the revealed paragraph have
-      // none. A background whose colour is not read as RGB counts as light.
-      expect(placeholders()).toHaveLength(8)
-      expect(bones(0)).toEqual([
-        'left: 10px; top: 17.5px; width: 300px; height: 25px; border-radius: 6px;',
-        'left: 10px; top: 57.5px; width: 198px; height: 25px; border-radius: 6px;',
-      ])
-      expect(bones(1)).toEqual(['left: 10px; top: 100px; width: 120px; height: 40px; border-radius: 20px;'])
-      expect(bones(2)).toEqual([
-        'left: 12px; top: 219px; width: 240px; height: 12px; border-radius: 6px;',
-        'left: 412px; top: 219px; width: 240px; height: 12px; border-radius: 6px;',
-      ])
-      expect(bones(3)).toEqual(['left: 0px; top: 259.5px; width: 800px; height: 31px; border-radius: 6px;'])
-      expect(bones(4)).toEqual(['left: 0px; top: 320px; width: 200px; height: 100px; border-radius: 12px;'])
-      expect(bones(6)).toEqual(['left: 0px; top: 654px; width: 200px; height: 12px; border-radius: 6px;'])
-      expect(placeholders().map(node => node.getAttribute('data-tone'))).toEqual(['dark', 'dark', 'dark', 'dark', 'dark', 'dark', 'light', 'light'])
-      expect(ids).toContain(chart)
-      // The page reflows: the heading's placeholder follows on the next scan.
-      const heading = document.querySelector('h1')!
-      heading.setAttribute('data-lines', '10 30 300 40')
-      heading.setAttribute('data-rect', '10 30 300 40')
-      observers.at(-1)!.callback()
-      await frame.scan()
-      expect(bones(0)).toEqual(['left: 10px; top: 37.5px; width: 300px; height: 25px; border-radius: 6px;'])
-      // A reveal fades a placeholder out over its wipe; one shown at once leaves at once.
-      frame.receive({ type: 'build-reveal', units: [{ id: '0.0:h1', ms: 300 }, { id: '0.1:button', ms: 0 }] })
-      const fading = placeholders()[0] as HTMLElement
-      expect([fading.style.getPropertyValue('opacity'), fading.style.getPropertyPriority('opacity')]).toEqual(['0', 'important'])
-      expect(placeholders()).toHaveLength(7)
-      vi.advanceTimersByTime(300)
-      expect(placeholders()).toHaveLength(6)
-      frame.receive({ type: 'build-skeleton', units: ['0.1:button'] })
-      expect(placeholders()).toHaveLength(6)
-      // A unit that leaves the page takes its placeholder along.
-      document.querySelector('img')!.remove()
-      observers.at(-1)!.callback()
-      await frame.scan()
-      expect(placeholders()).toHaveLength(5)
-      frame.receive({ type: 'build-end' })
-      expect(layer.isConnected).toBe(false)
-      frame.receive({ type: 'build-skeleton', units: ['3:p'] })
-      expect(document.documentElement.querySelector('dsh-skeleton')).toBeNull()
-    } finally {
-      Reflect.deleteProperty(Range.prototype, 'getClientRects')
-    }
   })
 
   it('reports nothing while the document has no body', async () => {
