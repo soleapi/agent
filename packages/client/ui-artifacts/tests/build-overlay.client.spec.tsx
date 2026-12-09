@@ -39,8 +39,9 @@ describe('overlay', () => {
           { board: 'gone', id: '4:p', color: '#ea580c', x: 0, y: 0, width: 400, height: 400, unit: { width: 400, height: 400 }, opacity: 1 },
         ],
         cursors: [
-          { board: 'home', role: 'layout', color: '#2563eb', boardName: 'Home', x: 640, y: 400, offsetX: 14, offsetY: 12, scale: 0.88, opacity: 1 },
-          { board: 'gone', role: 'copy', color: '#ea580c', boardName: 'Gone', x: 0, y: 0, offsetX: 0, offsetY: 0, scale: 1, opacity: 1 },
+          { board: 'home', role: 'layout', rank: 1, color: '#2563eb', boardName: 'Home', x: 640, y: 400, offsetX: 14, offsetY: 12, scale: 0.88, opacity: 1 },
+          { board: 'home', role: 'copy', rank: 2, color: '#059669', boardName: 'Home', x: 0, y: 0, offsetX: 0, offsetY: 0, scale: 1, opacity: 0.5 },
+          { board: 'gone', role: 'copy', rank: 1, color: '#ea580c', boardName: 'Gone', x: 0, y: 0, offsetX: 0, offsetY: 0, scale: 1, opacity: 1 },
         ],
       }))
     })
@@ -56,7 +57,9 @@ describe('overlay', () => {
     const badges = [...layer.querySelectorAll<HTMLElement>('[data-build-badge]')]
     expect(badges.map(badge => [badge.textContent, badge.style.left, badge.style.top, badge.style.opacity])).toEqual([['640 × 400', '740px', '450px', '0.5']])
     const cursors = [...layer.querySelectorAll<HTMLElement>('[data-build-cursor]')]
-    expect(cursors.map(cursor => [cursor.dataset.buildCursor, cursor.textContent])).toEqual([['layout', 'Home · Layout']])
+    expect(cursors.map(cursor => [cursor.dataset.buildCursor, cursor.dataset.buildRank, cursor.textContent])).toEqual([
+      ['layout', '1', 'Home · Layout'], ['copy', '2', 'Home · Copy 2'],
+    ])
     expect(cursors[0]!.style.left).toBe('calc(740px + 14px / var(--artifact-zoom, 1))')
     expect(cursors[0]!.style.getPropertyValue('--build-press')).toBe('0.88')
     expect(cursors[0]!.querySelector('path')!.getAttribute('fill')).toBe('#2563eb')
@@ -85,14 +88,17 @@ describe('avatars', () => {
     act(() => {
       emit(buildFrame({
         boards: [
-          { id: 'home', name: 'Home', width: 1280, avatars: [{ role: 'layout', color: '#2563eb' }, { role: 'data', color: '#db2777' }], drawn: 1, total: 4 },
-          { id: 'other', name: 'Other', width: 390, avatars: [{ role: 'copy', color: '#ea580c' }], drawn: 0, total: 1 },
+          {
+            id: 'home', name: 'Home', width: 1280, drawn: 1, total: 4,
+            avatars: [{ role: 'layout', rank: 1, color: '#2563eb' }, { role: 'data', rank: 1, color: '#db2777' }, { role: 'data', rank: 2, color: '#059669' }],
+          },
+          { id: 'other', name: 'Other', width: 390, avatars: [{ role: 'copy', rank: 1, color: '#ea580c' }], drawn: 0, total: 1 },
         ],
       }))
     })
     const avatars = [...view.container.querySelectorAll<HTMLElement>('[data-build-avatars] > span')]
-    expect(avatars.map(avatar => [avatar.textContent, avatar.dataset.role, avatar.style.background])).toEqual([
-      ['L', 'layout', 'rgb(37, 99, 235)'], ['D', 'data', 'rgb(219, 39, 119)'],
+    expect(avatars.map(avatar => [avatar.textContent, avatar.dataset.role, avatar.dataset.rank, avatar.style.background])).toEqual([
+      ['L', 'layout', '1', 'rgb(37, 99, 235)'], ['D', 'data', '1', 'rgb(219, 39, 119)'], ['D', 'data', '2', 'rgb(5, 150, 105)'],
     ])
     act(() => { emit(buildFrame({ boards: [] })) })
     expect(view.container.textContent).toBe('')
@@ -110,15 +116,18 @@ describe('team progress', () => {
     const frame = (drawn: number) => buildFrame({
       boards: [{ id: 'home', name: 'Home', width: 1280, avatars: [], drawn, total: 9 }],
       status: [
-        { board: 'home', role: 'layout', color: '#2563eb', status: { state: 'drawing', count: 0, kind: 'section', section: 'Hero' } },
-        { board: 'home', role: 'copy', color: '#ea580c', status: { state: 'waiting', count: 0 } },
-        { board: 'other', role: 'data', color: '#db2777', status: { state: 'done', count: 1 } },
+        { board: 'home', role: 'layout', rank: 1, color: '#2563eb', status: { state: 'drawing', count: 0, kind: 'section', section: 'Hero' } },
+        { board: 'home', role: 'copy', rank: 1, color: '#ea580c', status: { state: 'waiting', count: 0 } },
+        { board: 'home', role: 'copy', rank: 2, color: '#059669', status: { state: 'between', count: 3 } },
+        { board: 'other', role: 'data', rank: 1, color: '#db2777', status: { state: 'done', count: 1 } },
       ],
     })
     act(() => { emit(frame(1)) })
     const group = view.getByRole('group', { name: 'Build progress' })
     expect(group.querySelector('.head')!.textContent).toBe('Home · 12801 / 9')
-    expect([...group.querySelectorAll('.worker')].map(row => row.textContent)).toEqual(['LayoutDrawing Hero · section', 'CopyWaiting'])
+    expect([...group.querySelectorAll('.worker')].map(row => row.textContent)).toEqual([
+      'LayoutDrawing Hero · section', 'CopyWaiting', `Copy 2${t('buildBetween')}`,
+    ])
     act(() => {
       emit(frame(2))
       emit(frame(3))

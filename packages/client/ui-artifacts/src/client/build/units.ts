@@ -5,7 +5,7 @@
  */
 
 /**
- * Who draws a unit, one cursor per role on each board:
+ * Who draws a unit: on each board, the cursors of one role, its lead and the helpers it gets:
  *
  * - `layout`: structure, such as sections, bands, panels, and containers with a background, border, or shadow.
  * - `copy`: headings, paragraphs, list items, labels, and link text.

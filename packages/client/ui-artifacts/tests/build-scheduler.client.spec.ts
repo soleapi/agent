@@ -4,7 +4,9 @@ import { badgeFits, BuildScheduler, dragEase, hash01, type BuildFrame, type Sche
 import { BUILD_PALETTE } from '../src/client/build/settings.ts'
 import { BOARD_UNIT, type BuildUnit, type UnitKind } from '../src/client/build/units.ts'
 
-const OPTIONS: SchedulerOptions = { palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60 }
+const OPTIONS: SchedulerOptions = {
+  palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, finishSeconds: 15, cursorLimit: 6,
+}
 
 function unit(id: string, kind: UnitKind, x: number, y: number, width: number, height: number, text = 0, section?: string): BuildUnit {
   return { id, kind, x, y, width, height, text, digest: '00000000', ...section === undefined ? {} : { section } }
@@ -345,7 +347,7 @@ describe('changes while streaming', () => {
   })
 
   it('speeds up only past a large backlog, smoothly and at most to the catch-up limit', () => {
-    const { scheduler, run } = harness()
+    const { scheduler, run } = harness({ cursorLimit: 1 })
     scheduler.board(HOME, 0, false, 0.6)
     const many = Array.from({ length: 150 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40))
     scheduler.units('home', many, [], 0, 0.6)
@@ -359,7 +361,7 @@ describe('changes while streaming', () => {
     expect(t1 - t0).toBeLessThanOrEqual(1.4 * 1.5 * 1.02)
   })
 
-  it('keeps the normal pace while it streams, once it completes, and after, so a large call takes its natural time', () => {
+  it('keeps the normal pace while it streams and after, and ends a large call about the finish time after its last units', () => {
     const { scheduler, state, frames, run } = harness()
     scheduler.board(HOME, 0, true, 0.6)
     scheduler.board(PHONE, 0, true, 0.6)
@@ -367,20 +369,24 @@ describe('changes while streaming', () => {
     const page = (board: string, index: number): BuildUnit =>
       unit(`${String(index)}:div`, kinds[Math.floor(index / 2) % 4]!, 0, index * 120, board === 'home' ? 800 : 360, 100, 40)
     // 150 units across the two boards stream in during the first second; the call completes at 2 s.
+    let arrived = 0
     for (let index = 0; index < 150; index++) {
       const board = index % 2 === 0 ? 'home' : 'phone'
       state.at = Math.floor(index / 150 * 1000)
       scheduler.units(board, [page(board, index)], [], state.at, 0.6)
+      arrived = scheduler.frame(state.at).time
     }
     run(2000 - state.at)
     scheduler.complete(state.at)
-    const completedAt = state.at
     while (!scheduler.frame(state.at).done) run(16)
-    expect(new Set(scheduler.frame(state.at).status.map(item => `${item.board}:${item.role}`)).size).toBe(8)
-    // Done only after the drawing's natural duration, far beyond the completion.
-    expect(state.at).toBeGreaterThan(20_000)
-    expect(state.at - completedAt).toBeGreaterThan(15_000)
-    // Every frame advanced the drawing at the normal pace: the backlog never exceeded the lag limit.
+    // Every role on both boards had helpers, and the last reveal ended near the deadline, 15 s after the last units.
+    const status = scheduler.frame(state.at).status
+    expect(new Set(status.map(item => `${item.board}:${item.role}`)).size).toBe(8)
+    expect(status.length).toBeGreaterThan(8)
+    const end = Math.max(...frames.flatMap(frame => frame.units.map(() => frame.time)))
+    expect(end - arrived).toBeGreaterThan(15 * 0.75)
+    expect(end - arrived).toBeLessThan(15 + 1)
+    // Every frame advanced the drawing at the normal pace.
     const steps = frames.slice(1).map((frame, index) => frame.time - frames[index]!.time)
     for (const step of steps) expect(step).toBeCloseTo(0.016 * 1.4, 9)
   })
@@ -462,6 +468,136 @@ describe('groups', () => {
     // Removing the cursor's earlier unit keeps it entering for the same unit.
     scheduler.units('home', [], ['0:h1'], state.at, 0.6)
     expect(run(16).cursors.map(cursor => [cursor.role, cursor.opacity])).toEqual([['copy', 1]])
+  })
+})
+
+describe('helpers', () => {
+  /** `count` paragraphs in a column, 40 px apart, whose ids start with `prefix`. */
+  const column = (count: number, prefix = ''): BuildUnit[] =>
+    Array.from({ length: count }, (_value, index) => unit(`${prefix}${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40))
+  const ranks = (frame: BuildFrame): number[] => frame.status.map(item => item.rank)
+  const lastDone = (scheduler: BuildScheduler, units: readonly BuildUnit[]): number =>
+    Math.max(...units.map(item => scheduler.timeline('home', item.id)!.done))
+
+  /** Animation seconds one cursor alone spends on the units: until it departs for one more unit after them. */
+  function workAlone(units: readonly BuildUnit[]): number {
+    const { scheduler } = harness({ cursorLimit: 1 })
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', [...units, unit('next:p', 'paragraph', 0, units.length * 40, 600, 30, 40)], [], 0, 0.6)
+    return scheduler.timeline('home', 'next:p')!.depart - scheduler.timeline('home', units[0]!.id)!.depart
+  }
+
+  it('gives a long queue as many cursors as its work needs to end by the deadline, which they end it near', () => {
+    const units = column(100)
+    // A finish time of 1/3.5 of the work one cursor does: four cursors.
+    const finishSeconds = workAlone(units) / 3.5
+    const { scheduler, run } = harness({ finishSeconds })
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', units, [], 0, 0.6)
+    expect(run(16).status.map(item => [item.role, item.rank])).toEqual([['copy', 1], ['copy', 2], ['copy', 3], ['copy', 4]])
+    expect(lastDone(scheduler, units)).toBeGreaterThan(finishSeconds * 0.75)
+    expect(lastDone(scheduler, units)).toBeLessThan(finishSeconds + 1)
+  })
+
+  it('keeps one cursor for a queue that ends before the deadline, at the pace it has alone', () => {
+    const units = column(5)
+    const alone = harness({ cursorLimit: 1 })
+    const { scheduler, run } = harness()
+    for (const each of [alone.scheduler, scheduler]) {
+      each.board(HOME, 0, false, 0.6)
+      each.units('home', units, [], 0, 0.6)
+    }
+    expect(ranks(run(16))).toEqual([1])
+    for (const item of units) expect(scheduler.timeline('home', item.id)).toEqual(alone.scheduler.timeline('home', item.id))
+    expect(lastDone(scheduler, units)).toBeLessThan(15 / 2)
+  })
+
+  it('caps the cursors at the limit, also once the deadline passed, and the pace then catches up with the backlog', () => {
+    const { scheduler, state, run } = harness({ cursorLimit: 2, finishSeconds: 5, lagSeconds: 10 })
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', column(150), [], 0, 0.6)
+    expect(ranks(scheduler.frame(0))).toEqual([1, 2])
+    const t0 = run(8000).time
+    expect(t0).toBeGreaterThan(5)
+    // Past the deadline, a moved waiting unit leaves the role at the limit.
+    scheduler.units('home', [unit('140:p', 'paragraph', 0, 140 * 40 + 5, 600, 30, 40)], [], state.at, 0.6)
+    expect(ranks(scheduler.frame(state.at))).toEqual([1, 2])
+    const t1 = run(1000).time
+    expect(t1 - t0).toBeGreaterThan(1.4 * 1.3)
+    expect(t1 - t0).toBeLessThanOrEqual(1.4 * 1.5 * 1.02)
+  })
+
+  it('keeps its cursors between arrivals, also when a waiting unit moves, each on screen for one stretch', () => {
+    const { scheduler, state, frames, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', column(60), [], 0, 0.6)
+    const team = ranks(scheduler.frame(0))
+    expect(team.length).toBeGreaterThan(1)
+    run(4000)
+    scheduler.units('home', [unit('50:p', 'paragraph', 0, 50 * 40 + 5, 600, 30, 40)], [], state.at, 0.6)
+    expect(ranks(scheduler.frame(state.at))).toEqual(team)
+    scheduler.complete(state.at)
+    while (!scheduler.frame(state.at).done) run(16)
+    for (const rank of team) {
+      const shown = frames.map(frame => frame.cursors.some(cursor => cursor.rank === rank))
+      expect(shown.slice(shown.indexOf(true), shown.lastIndexOf(true) + 1).every(Boolean)).toBe(true)
+    }
+  })
+
+  it('moves the deadline with each arrival and gives the role cursors for the work then left', () => {
+    const { scheduler, state, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', column(8), [], 0, 0.6)
+    expect(ranks(scheduler.frame(0))).toEqual([1])
+    const arrival = run(3000).time
+    const later = column(50, 'b')
+    scheduler.units('home', later, [], state.at, 0.6)
+    expect(ranks(scheduler.frame(state.at)).length).toBeGreaterThan(2)
+    expect(ranks(scheduler.frame(state.at)).length).toBeLessThan(6)
+    expect(lastDone(scheduler, later) - arrival).toBeGreaterThan(15 * 0.6)
+    expect(lastDone(scheduler, later) - arrival).toBeLessThan(15 + 1)
+  })
+
+  it('counts the waiting units of later groups, and draws each group after the earlier ones', () => {
+    const { scheduler } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    const earlier = column(4)
+    scheduler.units('home', earlier, [], 0, 0.6)
+    expect(ranks(scheduler.frame(0))).toEqual([1])
+    const later = column(80, 'b')
+    scheduler.units('home', later, [], 0, 0.6, 1)
+    expect(ranks(scheduler.frame(0)).length).toBeGreaterThan(2)
+    for (const item of later) expect(scheduler.timeline('home', item.id)!.depart).toBeGreaterThanOrEqual(lastDone(scheduler, earlier))
+  })
+
+  it('numbers helpers after the lead in free colors, fades each in near its first unit and out after its last, and lets it come back', () => {
+    const { scheduler, state, frames, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', [...column(60), unit('60:img', 'image', 0, 2400, 200, 200)], [], 0, 0.6)
+    const team = scheduler.frame(0).status
+    const copy = team.filter(item => item.role === 'copy').map(item => item.rank)
+    expect(copy.length).toBeGreaterThan(2)
+    expect(team.map(item => `${item.role} ${String(item.rank)}`)).toEqual([...copy.map(rank => `copy ${String(rank)}`), 'visual 1'])
+    expect(copy).toEqual(copy.map((_rank, index) => index + 1))
+    // Leads take colors as their roles' units arrive, helpers the next free ones.
+    expect(team.map(item => item.color)).toEqual([0, ...copy.slice(1), 1].map(index => BUILD_PALETTE[index]))
+    run(2000)
+    const entering = frames.find(frame => frame.cursors.some(cursor => cursor.rank === 2))!.cursors.find(cursor => cursor.rank === 2)!
+    expect(entering.opacity).toBeLessThan(1)
+    const first = frames.flatMap(frame => frame.units).find(view => view.color === entering.color)!
+    expect(entering.x - first.rect.x).toBeCloseTo(-130 / 0.6, 6)
+    expect(entering.y - first.rect.y).toBeCloseTo(-90 / 0.6, 6)
+    // Still streaming: the helpers fade out once their units are drawn, and the leads stay.
+    run(40_000)
+    expect(run(16).cursors.map(cursor => `${cursor.role} ${String(cursor.rank)} ${String(cursor.opacity)}`)).toEqual(['copy 1 1', 'visual 1 1'])
+    // Another board's lead takes the first free color, so the helper coming back takes another.
+    scheduler.board(PHONE, state.at, false, 0.6)
+    scheduler.units('phone', [unit('0:p', 'paragraph', 0, 0, 300, 30, 10)], [], state.at, 0.6)
+    expect(scheduler.frame(state.at).status.at(-1)!.color).toBe(BUILD_PALETTE[2])
+    scheduler.units('home', column(60, 'b'), [], state.at, 0.6)
+    const back = run(2000).cursors
+    expect(back.filter(cursor => cursor.board === 'home' && cursor.role === 'copy').map(cursor => cursor.rank)).toEqual(copy)
+    expect(new Set(back.map(cursor => cursor.color)).size).toBe(back.length)
   })
 })
 

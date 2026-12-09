@@ -1,7 +1,7 @@
-/** Localized text of the build animation: role names, cursor labels, unit kinds, and cursor status lines. */
+/** Localized text of the build animation: role and cursor names, cursor labels, unit kinds, and cursor status lines. */
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ArtifactsKey, NS } from '../locales.ts'
-import type { CursorStatus } from './scheduler.ts'
+import type { CursorRank, CursorStatus } from './scheduler.ts'
 import type { BuildRole, UnitKind } from './units.ts'
 
 const ROLE_KEYS: Readonly<Record<BuildRole, ArtifactsKey>> = {
@@ -26,14 +26,27 @@ export function roleName(role: BuildRole, t: TranslateNS<typeof NS>): string {
 }
 
 /**
- * A cursor's label: its board's name and its role, such as `Home · Layout`.
+ * Name of one of a board's cursors: its role's name for the role's lead, and that name with the cursor's rank for a
+ * helper, such as `Copy 2`.
+ * @param role - the cursor's role.
+ * @param rank - the cursor's rank among the board's cursors of its role, 1 for the lead.
+ * @param t - artifact copy.
+ * @returns the localized name.
+ */
+export function cursorName(role: BuildRole, rank: CursorRank, t: TranslateNS<typeof NS>): string {
+  return rank === 1 ? roleName(role, t) : t('buildHelper', { role: roleName(role, t), rank })
+}
+
+/**
+ * A cursor's label: its board's name and its name, such as `Home · Layout` or `Home · Copy 2`.
  * @param board - the board's name.
  * @param role - the cursor's role.
+ * @param rank - the cursor's rank among the board's cursors of its role, 1 for the lead.
  * @param t - artifact copy.
  * @returns the localized label.
  */
-export function cursorLabel(board: string, role: BuildRole, t: TranslateNS<typeof NS>): string {
-  return t('buildCursor', { board, role: roleName(role, t) })
+export function cursorLabel(board: string, role: BuildRole, rank: CursorRank, t: TranslateNS<typeof NS>): string {
+  return t('buildCursor', { board, role: cursorName(role, rank, t) })
 }
 
 /**

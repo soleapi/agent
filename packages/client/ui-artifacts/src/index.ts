@@ -16,6 +16,8 @@ export const Config = z.object({
   buildSpeed: z.number().step(0.01).min(0.25).max(4).default(1.4).volatile(),
   buildCatchUpLimit: z.number().step(0.01).min(1).max(10).default(1.5).volatile(),
   buildLagSeconds: z.number().step(0.01).min(0.5).max(600).default(60).volatile(),
+  buildFinishSeconds: z.number().step(0.01).min(1).max(600).default(15).volatile(),
+  buildCursorLimit: z.natural().min(1).max(12).default(6).volatile(),
   buildSettleMs: z.natural().min(50).max(5000).default(400).volatile(),
   buildHoldLimitMs: z.natural().min(100).max(10_000).default(2000).volatile(),
   buildLinkWaitMs: z.natural().min(1000).max(600_000).default(120_000).volatile(),

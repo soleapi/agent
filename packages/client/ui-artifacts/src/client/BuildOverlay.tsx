@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { cursorLabel, roleName, statusText } from './build/labels.ts'
+import { cursorLabel, cursorName, roleName, statusText } from './build/labels.ts'
 import { badgeFits, type BuildFrame } from './build/scheduler.ts'
 import type { BuildFrames } from './build/session.ts'
 import { BOARD_UNIT } from './build/units.ts'
@@ -65,8 +65,8 @@ export interface BuildOverlayProps extends PropsLocale<typeof NS> {
 /**
  * Draw the cursors, the boxes being dragged, and their size badges in canvas coordinates. A box is dashed in its
  * cursor's color on a 12% tint of it; it and its badge, under the box's bottom-right corner, fade after the release;
- * a cursor carries its label `<board> · <role>` and shows smaller while pressed. Cursors, labels, badges, and line
- * widths keep their screen size at any zoom. Nothing here takes pointer input.
+ * a cursor carries its label `<board> · <role>`, with a helper's role numbered, and shows smaller while pressed.
+ * Cursors, labels, badges, and line widths keep their screen size at any zoom. Nothing here takes pointer input.
  * @param props - stages, board positions, the zoom, and copy.
  * @returns the overlay layer.
  */
@@ -106,11 +106,12 @@ export function BuildOverlay({ sessions, boards: positions, zoom, t }: BuildOver
               opacity: cursor.opacity, '--build-press': cursor.scale, '--build-color': cursor.color,
             } as CSSProperties
             return (
-              <div key={`${cursor.board}\n${cursor.role}`} className={css.buildCursor} style={style} data-build-cursor={cursor.role}>
+              <div key={`${cursor.board}\n${cursor.role}\n${String(cursor.rank)}`} className={css.buildCursor} style={style}
+                data-build-cursor={cursor.role} data-build-rank={cursor.rank}>
                 <svg width="20" height="20" viewBox="0 0 20 20">
                   <path d="M2.5 1.8 L17 9.3 L10.2 10.9 L7.2 17.6 Z" fill={cursor.color} stroke="#ffffff" strokeWidth="1.5" strokeLinejoin="round" />
                 </svg>
-                <span className={css.buildCursorLabel}>{cursorLabel(cursor.boardName, cursor.role, t)}</span>
+                <span className={css.buildCursorLabel}>{cursorLabel(cursor.boardName, cursor.role, cursor.rank, t)}</span>
               </div>
             )
           })}
@@ -139,7 +140,8 @@ export function BoardAvatars({ sessions, board, t }: BoardAvatarsProps) {
   return (
     <span className={css.buildAvatars} aria-hidden="true" data-build-avatars="">
       {avatars.map(avatar => (
-        <span key={avatar.role} className={css.buildAvatar} style={{ background: avatar.color }} data-role={avatar.role}>
+        <span key={`${avatar.role}\n${String(avatar.rank)}`} className={css.buildAvatar} style={{ background: avatar.color }}
+          data-role={avatar.role} data-rank={avatar.rank}>
           {Array.from(roleName(avatar.role, t))[0]}
         </span>
       ))}
@@ -156,8 +158,8 @@ export interface TeamProgressProps extends PropsLocale<typeof NS> {
 }
 
 /**
- * Show a build's progress per board, `<name> · <width>` and `<drawn> / <total>`, then one row per cursor of the board
- * with its color, role, and status, updating at most every 120 ms.
+ * Show a build's progress per board, `<name> · <width>` and `<drawn> / <total>`, then one row per cursor of the board,
+ * helpers included, with its color, name, and status, updating at most every 120 ms.
  * @param props - the stage, class names, and copy.
  * @returns the progress, or nothing before the first frame.
  */
@@ -192,9 +194,9 @@ export function TeamProgress({ session, classes, t }: TeamProgressProps) {
             <span className={classes.boardCount}>{t('buildProgress', { drawn: board.drawn, total: board.total })}</span>
           </div>
           {frame.status.filter(row => row.board === board.id).map(row => (
-            <div key={row.role} className={classes.worker} data-role={row.role}>
+            <div key={`${row.role}\n${String(row.rank)}`} className={classes.worker} data-role={row.role} data-rank={row.rank}>
               <span className={classes.dot} style={{ background: row.color }} aria-hidden="true" />
-              <span className={classes.role}>{roleName(row.role, t)}</span>
+              <span className={classes.role}>{cursorName(row.role, row.rank, t)}</span>
               <span className={classes.status}>{statusText(row.status, t)}</span>
             </div>
           ))}

@@ -11,8 +11,8 @@ type Time = ReturnType<typeof fakeClock>
 
 function options(time: Time, fields: Partial<BuildSessionOptions> = {}): BuildSessionOptions {
   return {
-    mode: 'stream', palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60,
-    settleMs: 400, holdLimitMs: 2000, linkWaitMs: 120_000, clock: time.clock, zoom: () => 0.6, ...fields,
+    mode: 'stream', palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, finishSeconds: 15,
+    cursorLimit: 6, settleMs: 400, holdLimitMs: 2000, linkWaitMs: 120_000, clock: time.clock, zoom: () => 0.6, ...fields,
   }
 }
 
@@ -120,17 +120,23 @@ describe('streams', () => {
     expect(link.reveal).not.toHaveBeenCalled()
   })
 
-  it('keeps its pace after the call completes, so a large call draws long after it', () => {
-    const { built, advance } = session()
+  it('ends a large call\'s drawing about the finish time after its units arrive, with helpers at the normal pace', () => {
+    const { built, frames, advance } = session()
     const handle = built.board(HOME, { frame: false })
     handle.attach(fakeLink().link)
-    handle.onUnits({ units: paragraphs(30), removed: [] })
+    handle.onUnits({ units: paragraphs(60), removed: [] })
     advance(1000)
     built.complete()
     let elapsed = 1000
     while (!built.finished) { advance(100); elapsed += 100 }
-    // About 30 units of 1.3 to 2 animation seconds each, at 1.4 animation seconds per second.
-    expect(elapsed).toBeGreaterThan(20_000)
+    const last = frames.findLast(frame => frame !== undefined)!
+    expect(last.status.map(item => item.rank).length).toBeGreaterThan(2)
+    // The units arrive once the written call's page settles, 1.4 s in; the drawing ends about 15 animation seconds
+    // later, at 1.4 animation seconds per second, and its cursors fade out over about 0.65 s after.
+    expect(elapsed - 1400).toBeGreaterThan(15 / 1.4 * 1000 * 0.75)
+    expect(elapsed - 1400).toBeLessThan((15 + 1) / 1.4 * 1000 + 700)
+    const times = frames.flatMap(frame => frame === undefined ? [] : [frame.time])
+    for (const [index, time] of times.slice(1).entries()) expect(time - times[index]!).toBeLessThanOrEqual(0.1 * 1.4 + 1e-9)
   })
 
   it('shows the units revealed so far in a frame attached later, such as a rebuilt draft frame', () => {
@@ -311,17 +317,19 @@ describe('replays', () => {
     expect(link.endBuild).toHaveBeenCalledTimes(1)
   })
 
-  it('replays an edit of 20 units at the normal pace instead of within a few seconds', () => {
+  it('replays an edit in about the finish time at the normal pace, with as many cursors as its units need', () => {
     const { built, frames, advance } = session({ mode: 'replay' })
-    const previous = paragraphs(20).map(item => ({ ...item, digest: 'aaaaaaaa' }))
+    const previous = paragraphs(60).map(item => ({ ...item, digest: 'aaaaaaaa' }))
     const handle = built.board(HOME, { frame: false, previous })
     const { link, revealed } = fakeLink()
     handle.attach(link)
-    handle.onUnits({ units: paragraphs(20), removed: [] })
+    handle.onUnits({ units: paragraphs(60), removed: [] })
     let elapsed = 0
     while (!built.finished) { advance(16); elapsed += 16 }
-    expect(revealed()).toHaveLength(20)
-    expect(elapsed).toBeGreaterThan(12_000)
+    expect(revealed()).toHaveLength(60)
+    expect(frames.findLast(frame => frame !== undefined)!.status.length).toBeGreaterThan(2)
+    expect(elapsed).toBeGreaterThan(15 / 1.4 * 1000 * 0.75)
+    expect(elapsed).toBeLessThan(400 + (15 + 1) / 1.4 * 1000 + 700)
     // Every frame after the settle advanced the drawing at 1.4 animation seconds per second.
     const times = frames.flatMap(frame => frame === undefined ? [] : [frame.time])
     for (const [index, time] of times.slice(1).entries()) expect(time - times[index]!).toBeCloseTo(0.016 * 1.4, 9)

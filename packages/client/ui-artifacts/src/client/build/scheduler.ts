@@ -1,8 +1,8 @@
 /**
- * Plans and plays the build animation of an artifact's live calls: on each board a team of named cursors, one per role
- * that has work, drags a box from each unit's top-left to its bottom-right corner, after which the frame reveals the
- * unit's content. The scheduler is deterministic and touches no DOM and no clock: the caller passes the time of every change
- * and every frame, and the same sequence of calls gives the same result.
+ * Plans and plays the build animation of an artifact's live calls: on each board a team of named cursors, a lead per
+ * role that has work and the helpers its work needs, drags a box from each unit's top-left to its bottom-right corner,
+ * after which the frame reveals the unit's content. The scheduler is deterministic and touches no DOM and no clock: the
+ * caller passes the time of every change and every frame, and the same sequence of calls gives the same result.
  *
  * Motion. Time runs on an animation clock that advances by the real time between frames, at most 0.1 s per frame,
  * times {@link BuildTiming.speed} and the catch-up factor. A cursor flies to the next start corner along a quadratic
@@ -16,20 +16,30 @@
  * in lockstep. The badge of a drawing box shows its live size; the box and its badge fade over the 0.35 s after the
  * release. Distances are measured at the canvas zoom given with the units, because durations follow what the user sees.
  *
- * Teams. Each board's units go to its role cursors in the order they arrive, which is document order. A board's team
- * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Units come in groups,
- * one per call or replay that adds them: a unit of a later group waits until every unit of an earlier group on its
- * board finished its reveal, so the same team draws one call after another. Cursor colors come from the palette in
- * order, unique among the cursors on screen while the palette lasts; a color is free again once its cursor faded out.
+ * Teams. A board's units arrive in document order, and each role's units are drawn by the board's cursors of that
+ * role: its lead, and helpers numbered from 2. A board's team starts when its first units arrive, and the Layout lead
+ * first draws the board's own frame. Units come in groups, one per call or replay that adds them: a unit of a later
+ * group waits until every unit of an earlier group on its board finished its reveal, so the same team draws one call
+ * after another. Each arrival of new units sets the board's deadline {@link BuildTiming.finishSeconds} after it. Each
+ * time the board's units are planned, on an arrival or a change, every role gets as many cursors as its work needs to
+ * end by the deadline: the time its cursors spend on its waiting units of every group, each unit's flight, drag, and
+ * rest, divided by the time left, rounded up, at least 1 and at most {@link BuildTiming.cursorLimit}, and the limit
+ * once the deadline passed; a role with little work so ends early and is never slowed to the deadline. The role's
+ * waiting units go in document order, each to its cursor that is free first, so helpers draw neighbouring units; a
+ * unit keeps its cursor once the cursor departed for it. A helper fades in over the 0.3 s before it departs for its first unit, from
+ * near it, fades out once it has no more units, and joins again when the role needs it. Cursor colors come from the
+ * palette in order, unique among the cursors on screen while the palette lasts; a color is free again once its cursor
+ * faded out, and a helper joining again takes the next free color when a cursor on screen has its own.
  *
- * Pace. Cursors draw at {@link BuildTiming.speed} whether units still arrive, the drawing completed, or units replay,
- * so the drawing may go on long after the calls that wrote the units ended. Only once more than
- * {@link BuildTiming.lagSeconds} of animation wait does the pace rise, smoothly, up to {@link BuildTiming.catchUpLimit}
- * times. With reduced motion there are no cursors and every unit is revealed when it arrives.
+ * Pace. Cursors draw at {@link BuildTiming.speed} whether units still arrive, the drawing completed, or units replay;
+ * more cursors, not a faster pace, end the drawing near its deadline. Only once more than
+ * {@link BuildTiming.lagSeconds} of animation wait, as when the cursor limit binds, does the pace rise, smoothly, up to
+ * {@link BuildTiming.catchUpLimit} times. With reduced motion there are no cursors and every unit is revealed when it
+ * arrives.
  */
-import { BOARD_UNIT, UNIT_ROLES, type BuildRole, type BuildUnit, type UnitKind } from './units.ts'
+import { BOARD_UNIT, BUILD_ROLES, UNIT_ROLES, type BuildRole, type BuildUnit, type UnitKind } from './units.ts'
 
-/** Pace of the animation; each value is a Config field (see the package Config). */
+/** Pace of the animation and the size of each board's team; each value is a Config field (see the package Config). */
 export interface BuildTiming {
   /** Animation seconds per real second at the normal pace. */
   readonly speed: number
@@ -37,6 +47,10 @@ export interface BuildTiming {
   readonly catchUpLimit: number
   /** Animation seconds of drawing waiting beyond which the pace starts to rise. */
   readonly lagSeconds: number
+  /** Animation seconds after units arrive on a board by which its drawing should end. */
+  readonly finishSeconds: number
+  /** Most cursors of one role on one board: its lead and its helpers; 1 means no helpers. */
+  readonly cursorLimit: number
 }
 
 /** What one scheduler plays. */
@@ -65,10 +79,17 @@ export interface BuildRect {
   readonly height: number
 }
 
+/**
+ * Place of a cursor among its board's cursors of its role: 1 for the lead, 2 and up for helpers, whose names carry the
+ * number.
+ */
+export type CursorRank = number
+
 /** One cursor at one frame. */
 export interface CursorView {
   readonly board: string
   readonly role: BuildRole
+  readonly rank: CursorRank
   readonly color: string
   /** Name of the cursor's board, for its label `<board> · <role>`. */
   readonly boardName: string
@@ -118,6 +139,7 @@ export interface BadgeView {
 /** A cursor shown as an avatar next to its board's name. */
 export interface AvatarView {
   readonly role: BuildRole
+  readonly rank: CursorRank
   readonly color: string
 }
 
@@ -137,6 +159,7 @@ export type CursorStatus =
 export interface StatusView {
   readonly board: string
   readonly role: BuildRole
+  readonly rank: CursorRank
   readonly color: string
   readonly status: CursorStatus
 }
@@ -146,7 +169,7 @@ export interface BoardView {
   readonly id: string
   readonly name: string
   readonly width: number
-  /** Cursors working on the board now, in role order. */
+  /** Cursors working on the board now, in role order, each role's lead before its helpers. */
   readonly avatars: readonly AvatarView[]
   /** Units whose reveal finished, and all units, the board frame included. */
   readonly drawn: number
@@ -168,6 +191,7 @@ export interface BuildFrame {
   readonly units: readonly UnitView[]
   readonly badges: readonly BadgeView[]
   readonly boards: readonly BoardView[]
+  /** Every cursor that had work, by board, in role order, each role's lead before its helpers. */
   readonly status: readonly StatusView[]
   /** Units released since the previous frame, in release order. */
   readonly reveals: readonly RevealEvent[]
@@ -284,31 +308,53 @@ interface Item {
   /** Canvas zoom the unit arrived at. */
   readonly zoom: number
   plan: Plan | undefined
+  /** The cursor that draws the unit, set with its plan. */
+  cursor: Cursor | undefined
   revealed: boolean
 }
 
 interface Cursor {
   readonly board: string
   readonly role: BuildRole
+  readonly rank: CursorRank
   readonly index: number
   color: string
+  /** The units it departed for, then the units planned for it, in the order it draws them. */
   items: Item[]
   faded: boolean
-  /** Index of the unit the cursor fades in for: 0, or its first unit after it faded out and the drawing reopened. */
+  /**
+   * Index of the unit the cursor fades in for: 0, or its first unit after it faded out and the drawing reopened or,
+   * for a helper, after it faded out and joined again. Units before it are not shown.
+   */
   enter: number
+  /** For a helper, the earliest departure for the unit it fades in for: 0.3 s after it joined. */
+  since: number
 }
 
-/** Where and when a cursor is free for its next unit. */
+/**
+ * When a cursor is free for its next unit, and where it is; a cursor without a place enters near the unit, departing
+ * up to 0.3 s after `t` by the unit's hash.
+ */
 interface Free {
   readonly t: number
-  readonly x: number
-  readonly y: number
+  readonly at: { readonly x: number; readonly y: number } | undefined
+}
+
+/** One of the cursors a role's waiting units go to while they are planned. */
+interface Seat {
+  /** Undefined for a helper not created yet, which is created with its first unit. */
+  cursor: Cursor | undefined
+  readonly rank: CursorRank
+  free: Free
 }
 
 interface Board {
   spec: BuildBoard
   readonly items: Map<string, Item>
-  readonly cursors: Map<BuildRole, Cursor>
+  /** Cursors of each role that had work, by rank: the lead first. */
+  readonly teams: Map<BuildRole, Cursor[]>
+  /** Animation time the board's drawing should end by: the finish time after its last arrival of new units. */
+  deadline: number
 }
 
 function shapeOf(item: Item): Shape {
@@ -325,6 +371,60 @@ function corners(item: Item): readonly [number, number, number, number] {
 /** Real seconds of a unit's reveal on the animation clock: by text length, or a fixed time without text. */
 function revealSeconds(item: Item): number {
   return item.text > 0 ? clamp(0.2 + item.text * 0.014, 0.25, 0.8) : 0.32
+}
+
+/** The point a cursor enters from before it departs for a unit: up and to the left of its start corner on screen. */
+function entryPoint(item: Item): { x: number; y: number } {
+  const [sx, sy] = corners(item)
+  return { x: sx + ENTRY_X / item.zoom, y: sy + ENTRY_Y / item.zoom }
+}
+
+/**
+ * Seconds a cursor spends on a unit before it may leave for the next: its flight from a point, by on-screen distance,
+ * its drag, by on-screen diagonal, and its rest, by the unit's hash.
+ */
+function steps(item: Item, from: { x: number; y: number }): { flight: number; drag: number; rest: number } {
+  const [sx, sy] = corners(item)
+  const z = item.zoom
+  const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
+  return {
+    flight: clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75),
+    drag: clamp(0.22 + diagonal / 1200, 0.26, 0.7),
+    rest: 0.06 + hash01(`${item.board}/${item.id}#rest`) * 0.12,
+  }
+}
+
+/** Plan one unit once its cursor is free, the barrier passed, and not before now; returns when the cursor is free next. */
+function planUnit(item: Item, free: Free, barrier: number, time: number): { readonly plan: Plan; readonly next: Free } {
+  const [, , ex, ey] = corners(item)
+  const seed = `${item.board}/${item.id}`
+  const jitter = hash01(seed) * 0.3
+  const from = free.at ?? entryPoint(item)
+  const depart = Math.max(free.at === undefined ? free.t + jitter : free.t, item.arrival + jitter, time, barrier)
+  const { flight, drag, rest } = steps(item, from)
+  const press = depart + flight
+  const release = press + drag
+  const curve = (hash01(`${seed}#curve`) - 0.5) * 0.7
+  return {
+    plan: { depart, press, release, done: release + revealSeconds(item), fromX: from.x, fromY: from.y, curve, rest },
+    next: { t: release + rest, at: { x: ex, y: ey } },
+  }
+}
+
+/**
+ * Seconds of cursor time a role's waiting units take: each unit's flight from the one before in order, the first's
+ * from its entry point, its drag, and its rest. A cursor leaves while the unit reveals, so reveals add nothing.
+ */
+function workOf(queue: readonly Item[]): number {
+  let work = 0
+  let from: { x: number; y: number } | undefined
+  for (const item of queue) {
+    const { flight, drag, rest } = steps(item, from ?? entryPoint(item))
+    work += flight + drag + rest
+    const [, , x, y] = corners(item)
+    from = { x, y }
+  }
+  return work
 }
 
 /**
@@ -356,7 +456,7 @@ export class BuildScheduler {
   board(board: BuildBoard, now: number, frame: boolean, zoom: number, group = 0): void {
     if (this.boards.has(board.id)) return
     this.tick(now)
-    this.boards.set(board.id, { spec: board, items: new Map(), cursors: new Map() })
+    this.boards.set(board.id, { spec: board, items: new Map(), teams: new Map(), deadline: this.clock })
     if (frame) {
       this.add(board.id, [{ id: BOARD_UNIT, kind: 'board', x: 0, y: 0, width: board.width, height: board.height, text: 0, digest: '00000000' }], [], zoom, group)
     }
@@ -376,7 +476,8 @@ export class BuildScheduler {
 
   /**
    * Add a board's new units, update the units whose fields changed, and drop removed ones. A unit already started keeps
-   * its times and follows its new rectangle; a unit not yet started is planned again.
+   * its times and follows its new rectangle; a unit not yet started is planned again. New units move the board's
+   * deadline to the finish time after now.
    * @param board - board id, added before.
    * @param units - new and changed units in document order.
    * @param removed - ids of units that left the page.
@@ -407,11 +508,10 @@ export class BuildScheduler {
    * @param now - current time in milliseconds.
    */
   reopen(now: number): void {
-    const completedAt = this.completedAt
-    if (completedAt === undefined) return
+    if (this.completedAt === undefined) return
     this.tick(now)
     for (const cursor of this.cursors) {
-      if (this.fadeOut(cursor, this.clock, completedAt) === 0) {
+      if (this.fadeOut(cursor, this.clock) === 0) {
         cursor.enter = cursor.items.length
         cursor.faded = true
       }
@@ -437,7 +537,7 @@ export class BuildScheduler {
         const view = reduced ? shown(item) : this.unitState(item, time)
         state.set(`${item.board}\n${item.id}`, view)
         if (reduced || view.phase === 'waiting' || view.phase === 'shown') continue
-        const color = this.cursorOf(item).color
+        const color = (item.cursor as Cursor).color
         const plan = item.plan as Plan
         // The box and its badge fade together after the release, as the box's colors ease to the page's.
         const opacity = view.phase === 'drawing' ? 1 : unit01(1 - (time - plan.release) / RELEASE_FADE)
@@ -455,9 +555,9 @@ export class BuildScheduler {
     this.state = state
     const cursors = reduced ? [] : this.cursors.flatMap(cursor => this.cursorView(cursor, time))
     const boards = [...this.boards.values()].map(board => this.boardView(board, time))
-    const status = this.cursors.map(cursor => ({
-      board: cursor.board, role: cursor.role, color: cursor.color, status: this.status(cursor, time),
-    }))
+    const status = [...this.boards.values()].flatMap(board => teamOf(board).map(cursor => ({
+      board: cursor.board, role: cursor.role, rank: cursor.rank, color: cursor.color, status: this.status(cursor, time),
+    })))
     return { time, cursors, units, badges, boards, status, reveals, done: this.isDone(time) }
   }
 
@@ -517,7 +617,7 @@ export class BuildScheduler {
       const item = board.items.get(id)
       if (item === undefined) continue
       board.items.delete(id)
-      const cursor = this.cursorOf(item)
+      const cursor = item.cursor as Cursor
       const index = cursor.items.indexOf(item)
       cursor.items.splice(index, 1)
       if (index < cursor.enter) cursor.enter -= 1
@@ -538,96 +638,134 @@ export class BuildScheduler {
       }
       const item: Item = {
         board: boardId, id: unit.id, group, kind: unit.kind, rect: { x: unit.x, y: unit.y, width: unit.width, height: unit.height },
-        text: unit.text, section: unit.section, arrival: this.clock, zoom, plan: undefined, revealed: false,
+        text: unit.text, section: unit.section, arrival: this.clock, zoom, plan: undefined, cursor: undefined, revealed: false,
       }
       board.items.set(unit.id, item)
-      const cursor = this.team(board, UNIT_ROLES[unit.kind])
-      // A unit goes after every unit its cursor started and every waiting unit of its group or an earlier one.
-      let at = cursor.items.length
-      while (at > 0) {
-        const before = cursor.items[at - 1] as Item
-        if (before.group <= group || (before.plan as Plan).depart <= this.clock) break
-        at -= 1
-      }
-      cursor.items.splice(at, 0, item)
-      cursor.faded = false
+      this.lead(board, UNIT_ROLES[unit.kind])
+      board.deadline = this.clock + this.options.finishSeconds
       touched = true
       if (this.options.reducedMotion) this.pendingReveals.push({ board: boardId, id: unit.id, ms: 0 })
     }
     if (touched) this.replan(board)
   }
 
-  /** The board's cursor of a role, created with the next free palette color. */
-  private team(board: Board, role: BuildRole): Cursor {
-    const existing = board.cursors.get(role)
-    if (existing !== undefined) return existing
-    const used = new Set(this.cursors.filter(cursor => !cursor.faded).map(cursor => cursor.color))
-    const { palette } = this.options
-    // Past the palette, colors repeat in order.
-    const reuse = this.cursors.length % palette.length
-    const color = palette.find(candidate => !used.has(candidate))
-      ?? palette.reduce((chosen, candidate, index) => (index === reuse ? candidate : chosen), palette[0])
-    const cursor: Cursor = { board: board.spec.id, role, index: this.cursors.length, color, items: [], faded: false, enter: 0 }
-    board.cursors.set(role, cursor)
+  /** Create the board's lead of a role, with the next free palette color, unless it has one. */
+  private lead(board: Board, role: BuildRole): void {
+    if (!board.teams.has(role)) board.teams.set(role, [this.recruit(board, role, 1)])
+  }
+
+  /** A new cursor of the board, of a role and rank, with the next free palette color. */
+  private recruit(board: Board, role: BuildRole, rank: CursorRank): Cursor {
+    const cursor: Cursor = {
+      board: board.spec.id, role, rank, index: this.cursors.length, color: this.freeColor(undefined), items: [], faded: false,
+      enter: 0, since: 0,
+    }
     this.cursors.push(cursor)
     return cursor
   }
 
-  private cursorOf(item: Item): Cursor {
-    const board = this.boards.get(item.board) as Board
-    return board.cursors.get(UNIT_ROLES[item.kind]) as Cursor
+  /** The first palette color no other cursor on screen has; past the palette, colors repeat in order. */
+  private freeColor(self: Cursor | undefined): string {
+    const used = new Set(this.cursors.filter(cursor => cursor !== self && !cursor.faded).map(cursor => cursor.color))
+    const { palette } = this.options
+    const reuse = this.cursors.length % palette.length
+    return palette.find(candidate => !used.has(candidate))
+      ?? palette.reduce((chosen, candidate, index) => (index === reuse ? candidate : chosen), palette[0])
   }
 
   /**
-   * Plan again every unit of the board that has not departed yet: each cursor takes its units in order after the last
-   * one it started, and the units of a later group wait for every unit of the earlier groups on the board.
+   * Plan again every unit of the board that has not departed yet. Each cursor keeps the units it departed for; each
+   * role gets its cursors for the work left (see {@link BuildScheduler.crew}), and the waiting units of each group, after
+   * every unit of the earlier groups on the board, go in order to their role's cursor free first.
    */
   private replan(board: Board): void {
     const time = this.clock
-    const free = new Map<Cursor, Free | undefined>()
-    const waiting = new Set<Item>()
-    for (const cursor of board.cursors.values()) {
-      let last: Free | undefined
-      for (const item of cursor.items) {
-        if (item.plan === undefined || item.plan.depart > time) {
-          waiting.add(item)
-          continue
-        }
-        const [, , ex, ey] = corners(item)
-        last = { t: item.plan.release + item.plan.rest, x: ex, y: ey }
+    const seats = new Map<Cursor, Free>()
+    for (const cursor of teamOf(board)) {
+      const planned = cursor.items.length
+      cursor.items = cursor.items.filter(item => (item.plan as Plan).depart <= time)
+      cursor.enter = Math.min(cursor.enter, cursor.items.length)
+      const last = cursor.items.at(-1)
+      if (cursor.rank === 1) {
+        // A lead goes on from its last unit, also once it faded out; before its first unit it enters as units arrive.
+        seats.set(cursor, last === undefined ? { t: Number.NEGATIVE_INFINITY, at: undefined } : freeAfter(last))
+      } else if (planned > cursor.items.length || (last !== undefined && time < (last.plan as Plan).done + FADE_DELAY + FADE_SECONDS)) {
+        // A helper on screen, or joined and about to enter, goes on from its last unit or keeps the time it enters at.
+        seats.set(cursor, last !== undefined && cursor.items.length > cursor.enter ? freeAfter(last) : { t: cursor.since, at: undefined })
       }
-      free.set(cursor, last)
     }
-    const groups = [...new Set([...waiting].map(item => item.group))].sort((a, b) => a - b)
+    // Waiting units in the order they are planned: by group, then in the order they arrived.
+    const waiting = [...board.items.values()].filter(item => item.plan === undefined || item.plan.depart > time)
+      .sort((a, b) => a.group - b.group)
+    const crews = new Map<BuildRole, Seat[]>()
+    for (const role of BUILD_ROLES) {
+      const queue = waiting.filter(item => UNIT_ROLES[item.kind] === role)
+      if (queue.length > 0) crews.set(role, this.crew(board, role, queue, seats, time))
+    }
+    const groups = [...new Set(waiting.map(item => item.group))]
     for (const group of groups) {
       // Every unit of an earlier group has its plan: it started, or it was planned earlier in this loop.
       let barrier = 0
       for (const item of board.items.values()) {
         if (item.group < group) barrier = Math.max(barrier, (item.plan as Plan).done)
       }
-      for (const cursor of board.cursors.values()) {
-        for (const item of cursor.items) {
-          if (item.group === group && waiting.has(item)) free.set(cursor, this.plan(item, free.get(cursor), barrier, time))
+      for (const [role, crew] of crews) {
+        for (const item of waiting) {
+          if (item.group === group && UNIT_ROLES[item.kind] === role) this.give(board, role, item, crew, seats, barrier, time)
         }
       }
     }
   }
 
-  /** Plan one unit once its cursor is free, the barrier passed, and not before now; returns when the cursor is free next. */
-  private plan(item: Item, free: Free | undefined, barrier: number, time: number): Free {
-    const [sx, sy, ex, ey] = corners(item)
-    const seed = `${item.board}/${item.id}`
-    const z = item.zoom
-    const from = free ?? { t: item.arrival, x: sx + ENTRY_X / z, y: sy + ENTRY_Y / z }
-    const depart = Math.max(from.t, item.arrival + hash01(seed) * 0.3, time, barrier)
-    const flight = clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75)
-    const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
-    const drag = clamp(0.22 + diagonal / 1200, 0.26, 0.7)
-    const press = depart + flight
-    const release = press + drag
-    const rest = 0.06 + hash01(`${seed}#rest`) * 0.12
-    item.plan = { depart, press, release, done: release + revealSeconds(item), fromX: from.x, fromY: from.y, curve: (hash01(`${seed}#curve`) - 0.5) * 0.7, rest }
-    return { t: release + rest, x: ex, y: ey }
+  /**
+   * The cursors a role's waiting units on a board go to: as many as their work (see {@link workOf}) needs to end by the
+   * board's deadline, rounded up, at least 1 and at most the cursor limit, which is also the count once the deadline
+   * passed. The lead comes first, then the role's helpers on screen, then those not on screen, by rank, then new ones.
+   * @param seats - when and where each cursor on screen is free next.
+   */
+  private crew(board: Board, role: BuildRole, queue: readonly Item[], seats: ReadonlyMap<Cursor, Free>, time: number): Seat[] {
+    const team = board.teams.get(role) as Cursor[]
+    const limit = this.options.reducedMotion ? 1 : this.options.cursorLimit
+    const left = board.deadline - time
+    const count = left > 0 ? clamp(Math.ceil(workOf(queue) / left), 1, limit) : limit
+    const entering: Free = { t: time + FADE_IN, at: undefined }
+    const chosen = [...team.filter(cursor => seats.has(cursor)), ...team.filter(cursor => !seats.has(cursor))]
+      .slice(0, count)
+      .map((cursor): Seat => ({ cursor, rank: cursor.rank, free: seats.get(cursor) ?? entering }))
+    for (let rank = team.length + 1; chosen.length < count; rank++) chosen.push({ cursor: undefined, rank, free: entering })
+    return chosen.sort((a, b) => a.rank - b.rank)
+  }
+
+  /**
+   * Plan a waiting unit for the cursor of its role's crew free first, the lower rank on a tie. A helper joins with its
+   * first unit: it is created, or, not on screen, fades in near the unit in a free color.
+   * @param seats - when and where each cursor on screen is free next; a helper joining is added.
+   */
+  private give(
+    board: Board, role: BuildRole, item: Item, crew: readonly Seat[], seats: Map<Cursor, Free>, barrier: number, time: number,
+  ): void {
+    const seat = crew.reduce((first, candidate) => (candidate.free.t < first.free.t ? candidate : first))
+    const { plan, next } = planUnit(item, seat.free, barrier, time)
+    seat.free = next
+    let cursor = seat.cursor
+    if (cursor === undefined) {
+      cursor = this.recruit(board, role, seat.rank)
+      const team = board.teams.get(role) as Cursor[]
+      team.push(cursor)
+      team.sort((a, b) => a.rank - b.rank)
+      seat.cursor = cursor
+    }
+    if (!seats.has(cursor)) {
+      cursor.enter = cursor.items.length
+      cursor.since = time + FADE_IN
+      const clash = this.cursors.some(other => other !== cursor && !other.faded && other.color === cursor.color)
+      if (clash) cursor.color = this.freeColor(cursor)
+      seats.set(cursor, next)
+    }
+    item.plan = plan
+    item.cursor = cursor
+    cursor.items.push(item)
+    cursor.faded = false
   }
 
   /** Point of the drag at a time. */
@@ -680,10 +818,9 @@ export class BuildScheduler {
     // Every unit has its plan once added; a cursor waiting to enter again shows nothing.
     const entry = cursor.items[cursor.enter]
     if (entry === undefined) return []
-    const first = (cursor.items[0] as Item).plan as Plan
     let current: Item | undefined
     let previous: Item | undefined
-    for (const item of cursor.items) {
+    for (const item of cursor.items.slice(cursor.enter)) {
       if ((item.plan as Plan).depart > time) break
       previous = current
       current = item
@@ -694,8 +831,9 @@ export class BuildScheduler {
     let offsetY = 0
     let scale = 1
     if (current === undefined) {
-      x = first.fromX
-      y = first.fromY
+      const plan = entry.plan as Plan
+      x = plan.fromX
+      y = plan.fromY
     } else {
       const plan = current.plan as Plan
       const [sx, sy, ex, ey] = corners(current)
@@ -722,24 +860,30 @@ export class BuildScheduler {
       }
       scale = 1 - 0.12 * unit01((time - plan.press) / 0.08) * unit01((plan.release + 0.1 - time) / 0.1)
     }
-    const lastPlan = cursor.items.at(-1)?.plan as Plan
+    const lastPlan = (cursor.items.at(-1) as Item).plan as Plan
     const fadeIn = unit01((time - (entry.plan as Plan).depart + FADE_IN) / FADE_IN)
-    const fadeOut = this.completedAt === undefined ? 1 : this.fadeOut(cursor, time, this.completedAt)
-    const opacity = fadeIn * fadeOut
-    if (this.completedAt !== undefined && opacity === 0 && time > lastPlan.done) cursor.faded = true
+    const opacity = fadeIn * this.fadeOut(cursor, time)
+    if (opacity === 0 && time > lastPlan.done) cursor.faded = true
     if (opacity === 0) return []
     const board = this.boards.get(cursor.board) as Board
     return [{
-      board: cursor.board, role: cursor.role, color: cursor.color, boardName: board.spec.name,
+      board: cursor.board, role: cursor.role, rank: cursor.rank, color: cursor.color, boardName: board.spec.name,
       x, y, offsetX, offsetY, scale, opacity,
     }]
   }
 
-  /** Opacity of a cursor of a completed drawing: 1 until shortly after its last reveal, then fading to 0. */
-  private fadeOut(cursor: Cursor, time: number, completedAt: number): number {
-    const last = cursor.items.at(-1)
-    const lastDone = last === undefined ? completedAt : (last.plan as Plan).done
-    return unit01(1 - (time - Math.max(lastDone, completedAt) - FADE_DELAY) / FADE_SECONDS)
+  /**
+   * Opacity of a cursor as it leaves: 1 until shortly after its last reveal, then fading to 0; a lead stays while the
+   * drawing has not completed, and leaves no sooner than its completion.
+   */
+  private fadeOut(cursor: Cursor, time: number): number {
+    const lastDone = cursor.items.at(-1)?.plan?.done ?? Number.NEGATIVE_INFINITY
+    let end = lastDone
+    if (cursor.rank === 1) {
+      if (this.completedAt === undefined) return 1
+      end = Math.max(lastDone, this.completedAt)
+    }
+    return unit01(1 - (time - end - FADE_DELAY) / FADE_SECONDS)
   }
 
   private busy(cursor: Cursor, time: number): Item | undefined {
@@ -752,9 +896,9 @@ export class BuildScheduler {
 
   private boardView(board: Board, time: number): BoardView {
     const avatars: AvatarView[] = []
-    for (const cursor of [...board.cursors.values()].sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])) {
+    for (const cursor of teamOf(board)) {
       if (this.options.reducedMotion || this.busy(cursor, time) === undefined) continue
-      avatars.push({ role: cursor.role, color: cursor.color })
+      avatars.push({ role: cursor.role, rank: cursor.rank, color: cursor.color })
     }
     let drawn = 0
     for (const item of board.items.values()) {
@@ -798,7 +942,17 @@ function idleOffset(release: number, time: number, index: number): { x: number; 
   }
 }
 
-const ROLE_ORDER: Readonly<Record<BuildRole, number>> = { layout: 0, copy: 1, visual: 2, data: 3 }
+/** Every cursor of a board, in role order, each role's lead before its helpers. */
+function teamOf(board: Board): Cursor[] {
+  return BUILD_ROLES.flatMap(role => board.teams.get(role) ?? [])
+}
+
+/** When and where a cursor is free after a unit: its rest after the release, at the unit's end corner. */
+function freeAfter(item: Item): Free {
+  const plan = item.plan as Plan
+  const [, , x, y] = corners(item)
+  return { t: plan.release + plan.rest, at: { x, y } }
+}
 
 function shown(item: Item): UnitState {
   return { phase: 'shown', rect: item.rect, reveal: 1, released: true }

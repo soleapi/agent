@@ -26,8 +26,8 @@ export interface BuildSettings extends BuildTiming {
 
 /** Values while the Host sends no Config; the Config defaults. */
 export const ABSENT_BUILD_SETTINGS: BuildSettings = {
-  updateInterval: 150, unitLimit: 400, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, settleMs: 400, holdLimitMs: 2000,
-  linkWaitMs: 120_000,
+  updateInterval: 150, unitLimit: 400, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, finishSeconds: 15, cursorLimit: 6,
+  settleMs: 400, holdLimitMs: 2000, linkWaitMs: 120_000,
 }
 
 /**
@@ -41,8 +41,8 @@ export const MIN_UNIT_SIZE = 6
 
 /** The synced Config fields of the build animation; the plugin's `SyncedConfig` has them. */
 export type BuildConfig = Readonly<Record<
-  'buildUpdateInterval' | 'buildUnitLimit' | 'buildSpeed' | 'buildCatchUpLimit' | 'buildLagSeconds' | 'buildSettleMs'
-  | 'buildHoldLimitMs' | 'buildLinkWaitMs',
+  'buildUpdateInterval' | 'buildUnitLimit' | 'buildSpeed' | 'buildCatchUpLimit' | 'buildLagSeconds' | 'buildFinishSeconds'
+  | 'buildCursorLimit' | 'buildSettleMs' | 'buildHoldLimitMs' | 'buildLinkWaitMs',
   { readonly get: () => number | undefined }
 >>
 
@@ -59,6 +59,8 @@ export function buildSettings(config: BuildConfig): BuildSettings {
     speed: config.buildSpeed.get() ?? absent.speed,
     catchUpLimit: config.buildCatchUpLimit.get() ?? absent.catchUpLimit,
     lagSeconds: config.buildLagSeconds.get() ?? absent.lagSeconds,
+    finishSeconds: config.buildFinishSeconds.get() ?? absent.finishSeconds,
+    cursorLimit: config.buildCursorLimit.get() ?? absent.cursorLimit,
     settleMs: config.buildSettleMs.get() ?? absent.settleMs,
     holdLimitMs: config.buildHoldLimitMs.get() ?? absent.holdLimitMs,
     linkWaitMs: config.buildLinkWaitMs.get() ?? absent.linkWaitMs,

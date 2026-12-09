@@ -25,13 +25,28 @@ export interface ArtifactsUiConfig {
   buildUnitLimit: Volatile<number>
   /**
    * Animation seconds per real second of the build animation. It keeps this pace after its calls end and while it
-   * replays a published page, so the drawing may finish well after the agent.
+   * replays a published page; more cursors, not a faster pace, end the drawing in `buildFinishSeconds`.
    */
   buildSpeed: Volatile<number>
   /** Largest factor the build animation's pace rises to while more than `buildLagSeconds` of drawing wait. */
   buildCatchUpLimit: Volatile<number>
   /** Seconds of drawing waiting beyond which the build animation speeds up. */
   buildLagSeconds: Volatile<number>
+  /**
+   * Animation seconds after units arrive on a board by which its drawing should end. Each role gets as many cursors of
+   * the normal pace as its waiting work needs to end by then, up to `buildCursorLimit`; a role with less work ends
+   * sooner. A call's page arrives as the agent finishes writing it, so its drawing ends about this long after the call,
+   * and a replay takes about this long. Fifteen, about 11 seconds at the default `buildSpeed`, ends a page soon after
+   * the reply while each part is still drawn at the normal pace.
+   */
+  buildFinishSeconds: Volatile<number>
+  /**
+   * Most cursors of one role, such as Copy, drawing one board: its lead and its helpers; 1 keeps one cursor per role.
+   * Six let one role draw 90 animation seconds of work in the default `buildFinishSeconds`, about the copy of a long
+   * text-heavy landing page, while a section's cursor labels stay readable; past it the drawing runs late, and the pace
+   * catches up as `buildLagSeconds` describes.
+   */
+  buildCursorLimit: Volatile<number>
   /**
    * Quiet time after a page's last change before its units are planned, in milliseconds; a live call's page starts
    * settling once the call is written.
