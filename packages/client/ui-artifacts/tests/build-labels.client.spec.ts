@@ -10,13 +10,13 @@ const t = makeTranslate(en)
 const tZh = makeTranslate(zh)
 
 describe('labels', () => {
-  it('names each cursor by its board and role, and numbers a role\'s helpers after its unnumbered lead', () => {
+  it('labels a role\'s lead by its board and role, and a helper by its numbered role alone', () => {
     expect(cursorLabel('Home', 'layout', 1, t)).toBe('Home · Layout')
     expect(['layout', 'copy', 'visual', 'data'].map(role => roleName(role as 'layout', t))).toEqual(['Layout', 'Copy', 'Visual', 'Data'])
     expect(['layout', 'copy', 'visual', 'data'].map(role => roleName(role as 'layout', tZh))).toEqual(['结构', '文案', '视觉', '数据'])
-    expect(cursorLabel('首页', 'copy', 1, tZh)).toBe('首页 · 文案')
-    expect(cursorLabel('桌面 1280', 'copy', 2, tZh)).toBe('桌面 1280 · 文案 2')
-    expect(cursorLabel('Home', 'copy', 3, t)).toBe('Home · Copy 3')
+    expect(cursorLabel('桌面 1280', 'copy', 1, tZh)).toBe('桌面 1280 · 文案')
+    expect(cursorLabel('桌面 1280', 'copy', 2, tZh)).toBe('文案 2')
+    expect(cursorLabel('Home', 'copy', 3, t)).toBe('Copy 3')
     expect([1, 2].map(rank => cursorName('visual', rank, t))).toEqual(['Visual', 'Visual 2'])
   })
 

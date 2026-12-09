@@ -38,7 +38,8 @@ export function cursorName(role: BuildRole, rank: CursorRank, t: TranslateNS<typ
 }
 
 /**
- * A cursor's label: its board's name and its name, such as `Home · Layout` or `Home · Copy 2`.
+ * A cursor's label: its board's name and its name for a role's lead, such as `Home · Copy`, and only its name for a
+ * helper, such as `Copy 2`.
  * @param board - the board's name.
  * @param role - the cursor's role.
  * @param rank - the cursor's rank among the board's cursors of its role, 1 for the lead.
@@ -46,7 +47,7 @@ export function cursorName(role: BuildRole, rank: CursorRank, t: TranslateNS<typ
  * @returns the localized label.
  */
 export function cursorLabel(board: string, role: BuildRole, rank: CursorRank, t: TranslateNS<typeof NS>): string {
-  return t('buildCursor', { board, role: cursorName(role, rank, t) })
+  return rank === 1 ? t('buildCursor', { board, role: roleName(role, t) }) : cursorName(role, rank, t)
 }
 
 /**

@@ -3,6 +3,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BoardAvatars, BuildOverlay, TeamProgress } from '../src/client/BuildOverlay.tsx'
+import type { AvatarView, BoardView } from '../src/client/build/scheduler.ts'
 import { BOARD_UNIT } from '../src/client/build/units.ts'
 import { buildFrame, fakeSession } from './build-fake-session.client.ts'
 import { t } from './view-fixture.client.ts'
@@ -58,7 +59,7 @@ describe('overlay', () => {
     expect(badges.map(badge => [badge.textContent, badge.style.left, badge.style.top, badge.style.opacity])).toEqual([['640 × 400', '740px', '450px', '0.5']])
     const cursors = [...layer.querySelectorAll<HTMLElement>('[data-build-cursor]')]
     expect(cursors.map(cursor => [cursor.dataset.buildCursor, cursor.dataset.buildRank, cursor.textContent])).toEqual([
-      ['layout', '1', 'Home · Layout'], ['copy', '2', 'Home · Copy 2'],
+      ['layout', '1', 'Home · Layout'], ['copy', '2', 'Copy 2'],
     ])
     expect(cursors[0]!.style.left).toBe('calc(740px + 14px / var(--artifact-zoom, 1))')
     expect(cursors[0]!.style.getPropertyValue('--build-press')).toBe('0.88')
@@ -81,17 +82,21 @@ describe('overlay', () => {
 })
 
 describe('avatars', () => {
-  it('shows the role initial of each cursor working on the board, in its color', () => {
+  const home = (avatars: readonly AvatarView[]): BoardView => ({ id: 'home', name: 'Home', width: 1280, drawn: 1, total: 9, avatars })
+  const shown = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-build-avatars] > span')]
+    .map(avatar => [avatar.textContent, avatar.dataset.role ?? null, avatar.dataset.rank ?? null])
+
+  it('shows the role initial of each cursor working on the board, in its color, while at most 4 work', () => {
     const { session, emit } = fakeSession()
     const view = render(<BoardAvatars sessions={[session]} board="home" t={t} />)
     expect(view.container.textContent).toBe('')
     act(() => {
       emit(buildFrame({
         boards: [
-          {
-            id: 'home', name: 'Home', width: 1280, drawn: 1, total: 4,
-            avatars: [{ role: 'layout', rank: 1, color: '#2563eb' }, { role: 'data', rank: 1, color: '#db2777' }, { role: 'data', rank: 2, color: '#059669' }],
-          },
+          home([
+            { role: 'layout', rank: 1, color: '#2563eb' }, { role: 'data', rank: 1, color: '#db2777' },
+            { role: 'data', rank: 2, color: '#059669' }, { role: 'data', rank: 3, color: '#7c3aed' },
+          ]),
           { id: 'other', name: 'Other', width: 390, avatars: [{ role: 'copy', rank: 1, color: '#ea580c' }], drawn: 0, total: 1 },
         ],
       }))
@@ -99,9 +104,39 @@ describe('avatars', () => {
     const avatars = [...view.container.querySelectorAll<HTMLElement>('[data-build-avatars] > span')]
     expect(avatars.map(avatar => [avatar.textContent, avatar.dataset.role, avatar.dataset.rank, avatar.style.background])).toEqual([
       ['L', 'layout', '1', 'rgb(37, 99, 235)'], ['D', 'data', '1', 'rgb(219, 39, 119)'], ['D', 'data', '2', 'rgb(5, 150, 105)'],
+      ['D', 'data', '3', 'rgb(124, 58, 237)'],
     ])
+    expect(view.container.querySelector('[data-build-avatars-more]')).toBeNull()
     act(() => { emit(buildFrame({ boards: [] })) })
     expect(view.container.textContent).toBe('')
+  })
+
+  it('shows each working role\'s lead first, then helpers by role and rank, and counts the cursors past 4 in one chip', () => {
+    const { session, emit } = fakeSession()
+    const view = render(<BoardAvatars sessions={[session]} board="home" t={t} />)
+    act(() => {
+      emit(buildFrame({
+        boards: [home([
+          { role: 'layout', rank: 1, color: '#2563eb' }, { role: 'copy', rank: 1, color: '#ea580c' },
+          { role: 'copy', rank: 2, color: '#059669' }, { role: 'copy', rank: 3, color: '#7c3aed' },
+          { role: 'visual', rank: 1, color: '#0891b2' }, { role: 'data', rank: 1, color: '#db2777' }, { role: 'data', rank: 2, color: '#ca8a04' },
+        ])],
+      }))
+    })
+    expect(shown(view.container)).toEqual([
+      ['L', 'layout', '1'], ['C', 'copy', '1'], ['V', 'visual', '1'], ['D', 'data', '1'], ['+3', null, null],
+    ])
+    expect(view.container.querySelector('[data-build-avatars-more]')!.textContent).toBe('+3')
+    // With fewer roles working, helpers fill the places the missing leads leave, by role and rank.
+    act(() => {
+      emit(buildFrame({
+        boards: [home([
+          { role: 'copy', rank: 1, color: '#ea580c' }, { role: 'copy', rank: 2, color: '#059669' }, { role: 'copy', rank: 3, color: '#7c3aed' },
+          { role: 'data', rank: 1, color: '#db2777' }, { role: 'data', rank: 2, color: '#ca8a04' }, { role: 'data', rank: 3, color: '#0891b2' },
+        ])],
+      }))
+    })
+    expect(shown(view.container)).toEqual([['C', 'copy', '1'], ['D', 'data', '1'], ['C', 'copy', '2'], ['C', 'copy', '3'], ['+2', null, null]])
   })
 })
 

@@ -91,7 +91,7 @@ export interface CursorView {
   readonly role: BuildRole
   readonly rank: CursorRank
   readonly color: string
-  /** Name of the cursor's board, for its label `<board> · <role>`. */
+  /** Name of the cursor's board, for a lead's label `<board> · <role>`. */
   readonly boardName: string
   /** Tip position in the board's CSS pixels. */
   readonly x: number

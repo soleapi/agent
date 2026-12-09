@@ -961,6 +961,17 @@
   line-height: 1;
 }
 
+/* The count of working cursors without an avatar; a pill once the count has two digits. */
+.buildAvatarMore {
+  width: auto;
+  min-width: 18px;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-bg-document-preview);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A draft board's frame over the published one, faded out once the published page has rendered. */
 .boardLayers {
   position: relative;

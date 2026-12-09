@@ -7,14 +7,17 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { cursorLabel, cursorName, roleName, statusText } from './build/labels.ts'
-import { badgeFits, type BuildFrame } from './build/scheduler.ts'
+import { badgeFits, type AvatarView, type BuildFrame } from './build/scheduler.ts'
 import type { BuildFrames } from './build/session.ts'
-import { BOARD_UNIT } from './build/units.ts'
+import { BOARD_UNIT, BUILD_ROLES } from './build/units.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
 
 /** Shortest time between two updates of a card's team progress, in milliseconds. */
 const PROGRESS_INTERVAL_MS = 120
+
+/** Most avatars after a board's name: one per role fits the board label's row; the other cursors show as `+N`. */
+const AVATAR_LIMIT = 4
 
 /** Frames of one subscription: the stages it follows and their newest frames, kept while none changes. */
 interface FrameCache {
@@ -65,7 +68,8 @@ export interface BuildOverlayProps extends PropsLocale<typeof NS> {
 /**
  * Draw the cursors, the boxes being dragged, and their size badges in canvas coordinates. A box is dashed in its
  * cursor's color on a 12% tint of it; it and its badge, under the box's bottom-right corner, fade after the release;
- * a cursor carries its label `<board> · <role>`, with a helper's role numbered, and shows smaller while pressed.
+ * a role's lead carries the label `<board> · <role>` and a helper only its numbered name, such as `Copy 2`; a cursor
+ * shows smaller while pressed.
  * Cursors, labels, badges, and line widths keep their screen size at any zoom. Nothing here takes pointer input.
  * @param props - stages, board positions, the zoom, and copy.
  * @returns the overlay layer.
@@ -129,24 +133,37 @@ export interface BoardAvatarsProps extends PropsLocale<typeof NS> {
 }
 
 /**
- * Show a small round avatar per cursor working on one board now: the first letter of its role in its color.
+ * Show a small round avatar per cursor working on one board now, the first letter of its role in its color: each
+ * working role's lead in role order, then the helpers by role and rank. At most 4 avatars show; one neutral `+N` chip
+ * after them counts the other cursors.
  * @param props - stages, the board id, and copy.
  * @returns the avatars, or nothing while no cursor works on the board.
  */
 export function BoardAvatars({ sessions, board, t }: BoardAvatarsProps) {
   const frames = useBuildFrames(sessions)
-  const avatars = frames.flatMap(frame => frame.boards.find(view => view.id === board)?.avatars ?? [])
+  const avatars = frames.flatMap(frame => frame.boards.find(view => view.id === board)?.avatars ?? []).sort(leadsFirst)
   if (avatars.length === 0) return null
+  const shown = avatars.slice(0, AVATAR_LIMIT)
+  const more = avatars.length - shown.length
   return (
     <span className={css.buildAvatars} aria-hidden="true" data-build-avatars="">
-      {avatars.map(avatar => (
+      {shown.map(avatar => (
         <span key={`${avatar.role}\n${String(avatar.rank)}`} className={css.buildAvatar} style={{ background: avatar.color }}
           data-role={avatar.role} data-rank={avatar.rank}>
           {Array.from(roleName(avatar.role, t))[0]}
         </span>
       ))}
+      {more > 0 && (
+        <span className={`${css.buildAvatar} ${css.buildAvatarMore}`} data-build-avatars-more="">
+          {t('buildAvatarsMore', { count: more })}
+        </span>
+      )}
     </span>
   )
+}
+
+function leadsFirst(a: AvatarView, b: AvatarView): number {
+  return Number(a.rank !== 1) - Number(b.rank !== 1) || BUILD_ROLES.indexOf(a.role) - BUILD_ROLES.indexOf(b.role) || a.rank - b.rank
 }
 
 /** Inputs of a card's team progress. */
