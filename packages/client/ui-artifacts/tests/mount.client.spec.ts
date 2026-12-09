@@ -17,16 +17,23 @@ import { themeSource } from './view-fixture.client.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
+import type { LibrarySnapshot } from '../src/client/library-source.ts'
+import type { ArtifactId, ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import { LiveBuilds } from '../src/client/build/live.ts'
 import { artifactAddress, callAddress } from '../src/client/address.ts'
 import { LIBRARY_PANEL } from '../src/client/mount.ts'
 import { Config, apply as hostApply } from '../src/index.ts'
 
 const disposeLibrary = vi.fn(async () => {})
+// The listing of the plugin loaded last.
+let library = createSnapshotStore<LibrarySnapshot>({ artifacts: [], connected: true })
 
 vi.mock('../src/client/library-source.ts', async original => ({
   ...await original<object>(),
-  observeLibrary: () => ({ state: createSnapshotStore({ artifacts: [], connected: true }), dispose: disposeLibrary }),
+  observeLibrary: () => {
+    library = createSnapshotStore<LibrarySnapshot>({ artifacts: [], connected: true })
+    return { state: library, dispose: disposeLibrary }
+  },
 }))
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: { message: string } }
@@ -56,7 +63,8 @@ async function fixture() {
   ctx.provide('sidebarRightTabs', { register } as never)
   const openResource = vi.fn()
   const openTabs = createSnapshotStore<readonly { sessionId: string; tabId: string; kind: string; contentId: string }[]>([])
-  ctx.provide('sidebarRight', { openResource, openTabs, mounted: createSnapshotStore('s') } as never)
+  const mounted = createSnapshotStore<string | undefined>('s')
+  ctx.provide('sidebarRight', { openResource, openTabs, mounted } as never)
   ctx.provide('locale', new LocaleRuntime(ctx))
   // The plugin waits for the theme service, whose owner publishes the `useTheme` prop its components read.
   ctx.provide('theme', {} as never)
@@ -68,7 +76,7 @@ async function fixture() {
     'sidebar.right.pane.tab': { kind: 'keyed', scope: 'root' },
     'sidebar.right.pane.tab.title': { kind: 'keyed', scope: 'root' },
   } } as never, () => null)
-  return { ctx, remote, register, unregister, openResource, openTabs, status }
+  return { ctx, remote, register, unregister, openResource, openTabs, mounted, status }
 }
 
 function entry(ctx: Context, slot: string, component: object) {
@@ -343,6 +351,71 @@ it('opens an artifact whose creator no restored canvas shows at its own address,
     expect(b.openResource).toHaveBeenCalledTimes(2)
   } finally {
     vi.unstubAllGlobals()
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('opens the tab of an artifact made while its session was off screen once the user arrives there, and not again once closed', async () => {
+  const b = await fixture()
+  try {
+    const created = 'art_k1_0123abcd'
+    const edited = 'art_k2_0123abcd'
+    const hidden = 'art_k3_0123abcd'
+    const late = 'art_k4_0123abcd'
+    // The Host's reading record of `s`: turn 2 ended while the user was in another session.
+    let reading = { sessionId: 's', readTurn: 1, completedTurn: 2, failed: false, manualUnread: false }
+    b.ctx.provide('uiSession.sessionStatus', {
+      readingReady: createSnapshotStore(true), readingOf: (sessionId: string) => sessionId === 's' ? reading : undefined,
+    } as never)
+    b.mounted.set('other')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2, liveThumbnails: 6, pageHeightLimit: 5000 }))
+    const record = (id: string): ArtifactRecord => ({
+      id: id as ArtifactId, title: id, boards: 1, kinds: ['html'], head: 1, sessionId: 's', pinned: false, openComments: 0,
+      createdAt: 1, updatedAt: 1, layoutRevision: 0,
+    })
+    const agent = (callId: string, turn: number) => ({ kind: 'agent', sessionId: 's', callId, turn })
+    const histories = new Map<unknown, readonly object[]>([
+      [created, [{ version: 1, author: agent('c_created', 2), createdAt: 10 }]],
+      [edited, [{ version: 1, author: agent('c_edited', 1), createdAt: 1 }, { version: 2, author: agent('e_edited', 2), createdAt: 20 }]],
+      [hidden, [{ version: 1, author: agent('c_hidden', 1), createdAt: 1 }, { version: 2, author: agent('e_hidden', 2), createdAt: 30 }]],
+      [late, [{ version: 1, author: agent('c_late', 3), createdAt: 40 }]],
+    ])
+    let creatorRead: ((value: Outcome) => void) | undefined
+    let lateReads = 0
+    b.remote.versions.mockImplementation(async (id: unknown) => {
+      if (id === late && ++lateReads === 2) return await new Promise<Outcome>((resolve) => { creatorRead = resolve })
+      return { ok: true, value: histories.get(id) ?? [] }
+    })
+    library.set({ artifacts: [record(created), record(edited), record(hidden)], connected: true })
+    // The sidebar keeps the tab each open settles on.
+    b.openResource.mockImplementation((address: string) => {
+      const tabs = b.openTabs.getSnapshot()
+      if (!tabs.some(tab => tab.contentId === address)) b.openTabs.set([...tabs, { sessionId: 's', tabId: address, kind: 'artifact', contentId: address }])
+    })
+    b.openTabs.set([{ sessionId: 's', tabId: 'edited', kind: 'artifact', contentId: artifactAddress(edited) }])
+    b.mounted.set('s')
+    // The edited artifact shows in its tab, the hidden one opens none, and the created one opens selected.
+    await vi.waitFor(() => { expect(b.openResource).toHaveBeenCalledTimes(2) })
+    expect(b.openResource.mock.calls).toEqual([[artifactAddress(edited)], [artifactAddress(created)]])
+    // The user closes the new tab, leaves, and comes back before the Host records the turn as seen.
+    b.openTabs.set(b.openTabs.getSnapshot().filter(tab => tab.contentId !== artifactAddress(created)))
+    b.mounted.set('other')
+    b.mounted.set('s')
+    await act(async () => {})
+    expect(b.openResource).toHaveBeenCalledTimes(2)
+    expect(b.remote.versions).toHaveBeenCalledTimes(3)
+    // A later turn ends unseen; the user leaves while a canvas restored after a reload is searched for its artifact.
+    b.mounted.set('other')
+    reading = { ...reading, readTurn: 2, completedTurn: 3 }
+    library.set({ artifacts: [record(created), record(edited), record(hidden), record(late)], connected: true })
+    b.openTabs.set([...b.openTabs.getSnapshot(), { sessionId: 's', tabId: 'restored', kind: 'artifact', contentId: callAddress('gone') }])
+    b.mounted.set('s')
+    await vi.waitFor(() => { expect(creatorRead).toBeDefined() })
+    b.mounted.set('other')
+    creatorRead!({ ok: true, value: histories.get(late)! })
+    await act(async () => {})
+    expect(b.openResource).toHaveBeenCalledTimes(2)
+  } finally {
     await b.ctx.fiber.dispose()
   }
 })

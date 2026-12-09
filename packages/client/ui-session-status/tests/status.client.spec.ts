@@ -192,7 +192,7 @@ describe('Session reading reminders', () => {
     expect(service.getSnapshot().get(id)).toMatchObject({ running: undefined, completionUnread: true })
   })
 
-  it('reports reading readiness and forwards explicit marks', async () => {
+  it('reports reading readiness and records, and forwards explicit marks', async () => {
     const b = bench()
     const service = b.status()
     const ready = vi.fn()
@@ -203,6 +203,12 @@ describe('Session reading reminders', () => {
     expect(ready).toHaveBeenCalled()
     off()
     b.reading.set({ ...b.reading.getSnapshot(), ready: true })
+    expect(service.readingOf(sessionId('s1'))).toBeUndefined()
+    const record = b.record(sessionId('s1'), { completedTurn: 3, readTurn: 1 })
+    b.reading.set({ ready: false, items: { [record.sessionId]: record } })
+    expect(service.readingOf(sessionId('s1'))).toBeUndefined()
+    b.reading.set({ ready: true, items: { [record.sessionId]: record } })
+    expect(service.readingOf(sessionId('s1'))).toBe(record)
     const mark = vi.spyOn(service.reading, 'mark')
     await service.mark(sessionId('s1'), true)
     expect(mark).toHaveBeenCalledExactlyOnceWith(sessionId('s1'), true)

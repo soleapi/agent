@@ -76,6 +76,9 @@
     },
     {
       "path": "../../client/ui-conversation/tsconfig.client.json"
+    },
+    {
+      "path": "../../client/ui-session-status/tsconfig.client.json"
     }
   ]
 }

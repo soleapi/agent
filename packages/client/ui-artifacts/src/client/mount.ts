@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type { UiSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SidebarRightOpenTab } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -16,6 +17,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ArtifactsUiConfig } from '../types.ts'
 import { ARTIFACT_PATTERN, artifactAddress, callAddress, parseArtifactAddress, parseCallAddress } from './address.ts'
+import { followArrivals } from './arrivals.ts'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
 import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
 import { BOARD_VIEWS_KEY, createBoardViews } from './board-views.ts'
@@ -198,6 +200,23 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
       ctx.sidebarRight.openResource(shown ?? (creator === undefined ? artifactAddress(id) : callAddress(creator.callId)))
     })
   }
+  // Arriving at a Session opens the tabs of the artifacts its unseen turns created, as if the user had watched them.
+  ctx.effect(() => followArrivals({
+    mounted: ctx.sidebarRight.mounted,
+    // Optional: without the Session status table, no turn is known to be unseen.
+    status: () => ctx.get('uiSession.sessionStatus') as UiSessionStatus | undefined,
+    library: library.state,
+    versions: data.versions,
+    watched: callId => builds.call(callId) !== undefined,
+    show: (session, id, open) => new Promise((done) => {
+      withTab(id, (shown) => {
+        if (ctx.sidebarRight.mounted.getSnapshot() === session && (shown !== undefined || open)) {
+          ctx.sidebarRight.openResource(shown ?? artifactAddress(id))
+        }
+        done()
+      })
+    }),
+  }), 'artifacts: arrivals')
   // Both tools' cards of one Session share its turn groups, for the registration's lifetime.
   const turnCards = new Map<SessionId, TurnCards>()
   const cardFor = (sessionId: SessionId): ArtifactToolCardInjected => {
