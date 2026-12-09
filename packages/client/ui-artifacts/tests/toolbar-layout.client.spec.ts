@@ -1,7 +1,7 @@
 /**
  * The artifact view's header stays one row from a 360-pixel panel up: it never wraps, only the mode tabs shrink and
  * ellipsize their labels, and every other control keeps its size at the row's end. The canvas tools bar keeps each
- * label on one line.
+ * label on one line and gives its controls one height.
  */
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
@@ -47,4 +47,33 @@ it('fits the header in a 360-pixel panel with shrunk mode tabs and in a 560-pixe
 
 it('keeps every label of the canvas tools bar on one line, such as Skip animation in Chinese', () => {
   expect(rule('toolsBar').get('white-space')).toBe('nowrap')
+})
+
+/** Declarations of one rule of another stylesheet, by its exact selector. */
+function ruleOf(sheet: string, selector: string): ReadonlyMap<string, string> {
+  const at = sheet.indexOf(`\n${selector} {`)
+  if (at < 0) throw new Error(`no ${selector} rule`)
+  const body = sheet.slice(sheet.indexOf('{', at) + 1, sheet.indexOf('}', at))
+  return new Map(body.split(';').map(line => line.trim()).filter(line => line !== '').map((line) => {
+    const [property = '', ...value] = line.split(':')
+    return [property.trim(), value.join(':').trim()]
+  }))
+}
+
+it('gives every control of the canvas tools bar one height, so they share one vertical centre', () => {
+  const primitive = (name: string): string => readFileSync(new URL(`../../ui-primitives/src/client/${name}`, import.meta.url), 'utf8')
+  const segmented = primitive('SegmentedControl.module.css')
+  const button = px(ruleOf(primitive('Button.module.css'), '.sm').get('height'))
+  // The board view switch is the small segmented control: as tall as a small button, its pill inset evenly.
+  const view = readFileSync(new URL('../src/client/ArtifactView.tsx', import.meta.url), 'utf8')
+  expect(view).toMatch(/<SegmentedControl id=\{`\$\{id\}-boards`\}[^>]*size="sm"/u)
+  const control = ruleOf(segmented, ".control[data-size='sm']")
+  const tab = ruleOf(segmented, ".control[data-size='sm'] .tab")
+  const indicator = ruleOf(segmented, ".control[data-size='sm'] .indicator")
+  const inset = px(control.get('padding'))
+  expect(2 * inset + px(tab.get('height'))).toBe(button)
+  expect([px(indicator.get('top')), px(indicator.get('left'))]).toEqual([inset, inset])
+  expect(indicator.get('height')).toBe(`calc(100% - ${String(2 * inset)}px)`)
+  expect(px(rule('boardPick').get('height'))).toBe(button)
+  expect(rule('toolsBar').get('align-items')).toBe('center')
 })

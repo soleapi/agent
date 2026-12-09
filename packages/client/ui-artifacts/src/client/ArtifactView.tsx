@@ -651,7 +651,7 @@ export function ArtifactView(
   }
   const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
   const switchView = (
-    <SegmentedControl id={`${id}-boards`} label={t('boardViewLabel')} value={boardView}
+    <SegmentedControl id={`${id}-boards`} label={t('boardViewLabel')} value={boardView} size="sm"
       onChange={(value: BoardView) => { data.boardViews.write(id, value) }}
       options={[{ value: 'canvas', label: t('viewCanvas') }, { value: 'fill', label: t('viewFill') }]} />
   )
