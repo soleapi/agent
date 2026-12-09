@@ -109,12 +109,12 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
     const builds = card!.builds!
     const text = { toolName: 'artifact_create', title: 'T', artifact: undefined, written: new Map([['index.html', '<h1>']]), writing: 'index.html', boards: [], filesEnded: false, edits: false }
-    builds.report({ callId: 'call_1', sessionId: 's', phase: 'running', text })
+    builds.report({ callId: 'call_1', sessionId: 's', phase: 'running', written: false, text })
     expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1')
     await vi.waitFor(() => { expect(builds.boardDefaults()).toEqual({ width: 1280, height: 800, gap: 80 }) })
     builds.streamBoard(builds.call('call_1')!, { id: 'main', name: 'T', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0, text: '<h1>', scriptBuilt: false }, true)
     expect(builds.settings().unitLimit).toBeGreaterThan(0)
-    builds.report({ callId: 'call_1', sessionId: 's', phase: 'published', text, published: { id: 'art_k1_0123abcd', version: 1 } })
+    builds.report({ callId: 'call_1', sessionId: 's', phase: 'published', written: true, text, published: { id: 'art_k1_0123abcd', version: 1 } })
     card!.open!('art_k1_0123abcd')
     expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1')
     vi.unstubAllGlobals()

@@ -959,7 +959,21 @@
   visibility: hidden;
 }
 
-/* The file a page that builds itself by script is waiting for, centred on its empty draft. */
+/* A call's draft whose units wait for the call to be written stays covered, frame and all, on the board's white, so
+   the page being written never shows before it is drawn. */
+.draftLayer[data-held] {
+  background: #fff;
+}
+
+.draftLayer[data-held] > .frame {
+  visibility: hidden;
+}
+
+.draftLayer[data-held] > .draftWriting {
+  color: rgba(0, 0, 0, 0.45);
+}
+
+/* The file a page that builds itself by script, or a covered draft, is waiting for, centred on its board. */
 .draftWriting {
   position: absolute;
   inset: 0;

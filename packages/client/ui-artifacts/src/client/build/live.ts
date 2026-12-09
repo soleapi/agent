@@ -5,9 +5,10 @@
  *
  * A call enters when its card first reports it running, so a transcript loaded after the call settled never animates.
  * A creation opens its canvas beside the conversation once, when it enters. A call's stream session draws its draft
- * boards and completes when the call publishes; its replay session replays the published version's boards that the
- * draft could not show, at most once. The drawing keeps its pace after the call ends, so it may outlive the call and
- * its turn.
+ * boards once the call is written, that is, once its arguments are complete or it published, so each call's units come
+ * from its finished, styled pages (see `session.ts`); its replay session replays the published version's boards that
+ * the draft could not show, at most once. The drawing keeps its pace after the call ends, so it may outlive the call
+ * and its turn, and the next call is written while the earlier one draws.
  *
  * The sessions of one artifact's calls share the stage that still plays (see `session.ts`): a later call that starts
  * while an earlier call's drawing goes on joins its stage once its arguments name the artifact, and the same cursors
@@ -67,6 +68,8 @@ export interface CallReport {
   readonly callId: string
   readonly sessionId: string
   readonly phase: LivePhase
+  /** Whether the call's arguments are complete, as once its tool started. */
+  readonly written: boolean
   /** What the call has written so far. */
   readonly text: CallText
   /** The published artifact and version, once `phase` is `published`. */
@@ -88,6 +91,8 @@ export class LiveCall {
   text: CallText
   /** Whether the call still runs, published a version, or failed. */
   phase: LivePhase = 'running'
+  /** Whether the call's arguments are complete or it published, so its draft frames have every file it writes. */
+  written = false
   /** The version the call published, once it did. */
   published: { readonly id: string; readonly version: number } | undefined
   /** Session drawing the call's draft boards, once a view showed them. */
@@ -195,15 +200,16 @@ export class LiveBuilds {
   }
 
   /**
-   * Take a card's report. A call enters only while running; a creation then opens its canvas. A published call
-   * completes its stream session; a failed one stops it.
-   * @param report - the call's id, session, phase, text, and publication.
+   * Take a card's report. A call enters only while running; a creation then opens its canvas. A call whose arguments
+   * are complete, or that published, completes its stream session; a failed one stops it.
+   * @param report - the call's id, session, phase, whether its arguments are complete, text, and publication.
    */
   report(report: CallReport): void {
     let call = this.calls.get(report.callId)
     if (call === undefined) {
       if (report.phase !== 'running') return
       call = new LiveCall(report.callId, report.sessionId, report.text)
+      call.written = report.written
       this.calls.set(report.callId, call)
       this.changed()
       if (report.text.toolName === 'artifact_create') this.options.openCall(call)
@@ -214,7 +220,9 @@ export class LiveBuilds {
     const textChanged = !sameCall(call.text, report.text)
     if (textChanged) call.text = report.text
     if (call.phase !== 'running' || report.phase === 'running') {
-      if (textChanged) {
+      const written = call.phase === 'running' && report.written && !call.written
+      if (written) this.markWritten(call)
+      if (textChanged || written) {
         if (call.phase === 'running') this.join(call)
         call.changed()
       }
@@ -222,7 +230,7 @@ export class LiveBuilds {
     }
     call.phase = report.phase
     call.published = report.published
-    if (report.phase === 'published') call.stream?.complete()
+    if (report.phase === 'published') this.markWritten(call)
     else call.stream?.stop()
     this.changed()
     call.changed()
@@ -301,8 +309,8 @@ export class LiveBuilds {
         this.changed()
       })
     }
-    if (mode === 'stream' && call.phase === 'published') session.complete()
     if (mode === 'stream' && call.phase === 'failed') session.stop()
+    else if (mode === 'stream' && call.written) session.complete()
     call.changed()
     return session
   }
@@ -334,6 +342,12 @@ export class LiveBuilds {
     // Views show a board's draft once it has its part.
     call.changed()
     return added
+  }
+
+  /** Mark a call written, which lets its stream session plan its units. */
+  private markWritten(call: LiveCall): void {
+    call.written = true
+    call.stream?.complete()
   }
 
   /** Start a running call's stream session once its artifact's drawing plays, so the cursors wait for its units. */

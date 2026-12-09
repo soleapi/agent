@@ -12,10 +12,13 @@
  * and no unit report arrived for the settle time; its frames' builds then end, which shows anything still hidden.
  * Every session of a stage finishes when the stage is over.
  *
- * A streamed board's units are drawn as they arrive. A replayed board waits until its page settles, that is, until no
- * unit report arrived for the settle time after its first report, or until the hold limit passes without any; it then
- * shows the units that did not change at once, which also ends the page's hold, and replays the others. Once every
- * replayed board settled, the replay expects no more units.
+ * A board's units wait until its page settles, that is, until no unit report arrived for the settle time after its
+ * first report, or until the hold limit passes without any; the stage then plans them in document order. A streamed
+ * board starts settling only once its call is written, when its draft frame has every file of the call, so its units
+ * take the rectangles of the finished, styled page and none is drawn while the call is still being written; units its
+ * page reports after it settled, such as after a web font loaded, are drawn as they arrive. A replayed board settles
+ * from its first report; it then shows the units that did not change at once, which also ends the page's hold, and
+ * replays the others. Once every board settled, the session expects no more units.
  */
 import type { FrameBuildHandlers, FrameLink } from '../frame/bridge.ts'
 import { BuildScheduler, type BuildBoard, type BuildFrame, type BuildPalette, type BuildTiming } from './scheduler.ts'
@@ -282,11 +285,11 @@ export interface BuildSessionOptions extends BuildStageOptions {
   /** Canvas scale now; read when units arrive. */
   readonly zoom: () => number
   /**
-   * Quiet time a page's units stay unchanged, in milliseconds: after a replayed page's last unit report before its
-   * replay starts, and after a session expects no more units before it may finish.
+   * Quiet time a page's units stay unchanged, in milliseconds: after a page's last unit report before its units are
+   * planned, and after a session expects no more units before it may finish.
    */
   readonly settleMs: number
-  /** Longest a replayed page stays held without reporting any unit, in milliseconds. */
+  /** Longest a page waits for its first unit report before its units are planned, in milliseconds. */
   readonly holdLimitMs: number
 }
 
@@ -317,7 +320,7 @@ interface BoardState {
   readonly spec: BuildBoard
   readonly options: BuildBoardOptions
   link: FrameLink | undefined
-  /** Units reported while a replayed board settles. */
+  /** Units reported before the board settled. */
   readonly pending: Map<string, BuildUnit>
   settled: boolean
   /** Units a settled replay draws; later reports of others show at once. */
@@ -330,6 +333,21 @@ interface BoardState {
   readonly drawn: Set<string>
 }
 
+/**
+ * A unit's place in its document: its element index path (see {@link BuildUnit.id}) with every index padded to the
+ * same width, so the keys sort as strings in pre-order, an element before its descendants.
+ */
+function documentKey(unit: BuildUnit): string {
+  return (unit.id.split(':')[0] as string).split('.').map(step => step.padStart(10, '0')).join('.')
+}
+
+/** Units by document order. */
+function documentOrder(a: BuildUnit, b: BuildUnit): number {
+  const left = documentKey(a)
+  const right = documentKey(b)
+  return Number(left > right) - Number(left < right)
+}
+
 /** One call's stream or replay on a stage; see the module description. */
 export class BuildSession implements BuildFrames {
   /** The animation the session plays in, which later calls of the same artifact may join. */
@@ -340,6 +358,8 @@ export class BuildSession implements BuildFrames {
   private readonly listeners = new Set<BuildListener>()
   private completed = false
   private over: boolean
+  /** Whether boards may settle: a replay's at once, a stream's once its call is written. */
+  private written: boolean
   /** Time of the completion or the last unit report after it, whichever is later. */
   private quietSince = 0
 
@@ -348,6 +368,7 @@ export class BuildSession implements BuildFrames {
     const joined = options.stage !== undefined && !options.stage.finished && !options.reducedMotion
     this.stage = joined ? options.stage : new BuildStage(options)
     this.over = this.stage.finished
+    this.written = options.mode === 'replay'
     this.seat = this.stage.join({
       complete: () => this.completed,
       reveal: (board, units) => { this.reveal(this.boards.get(board) as BoardState, units) },
@@ -373,7 +394,8 @@ export class BuildSession implements BuildFrames {
 
   /**
    * Add a board, once; its frame then reports to the returned handle. A canvas board that took over a board of an
-   * earlier session draws on that board.
+   * earlier session draws on that board. A streamed board's own frame is planned at once, so the Layout cursor draws it
+   * while the call is still being written.
    * @param board - id, name, and size.
    * @param options - whether its frame is drawn, and the units before an edit.
    * @returns the board's handle.
@@ -382,7 +404,7 @@ export class BuildSession implements BuildFrames {
     const id = this.stage.board(board.id)
     const spec = { ...board, id }
     const state: BoardState = {
-      spec, options, link: undefined, pending: new Map(), settled: this.options.mode === 'stream',
+      spec, options, link: undefined, pending: new Map(), settled: this.over,
       replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), drawn: new Set(),
     }
     this.boards.set(id, state)
@@ -396,8 +418,9 @@ export class BuildSession implements BuildFrames {
         state.link = link
         if (link === undefined) return
         if (this.over) { this.endBoard(state); return }
-        if (!state.settled) this.waitForSettle(state, this.options.holdLimitMs)
-        else if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
+        if (!state.settled) {
+          if (this.written) this.waitForSettle(state, this.options.holdLimitMs)
+        } else if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
       onMalformed: () => {
@@ -408,11 +431,17 @@ export class BuildSession implements BuildFrames {
   }
 
   /**
-   * Mark the live call complete: no more units arrive. A replay completes by itself once its boards settled.
+   * Mark the live call written: its arguments are complete, so its draft frames have every file of the call. Each board
+   * then settles and its units are planned; the session expects no more units once every board settled. A replay
+   * settles by itself.
    */
   complete(): void {
-    if (this.options.mode !== 'stream' || this.completed) return
-    this.markComplete()
+    if (this.written) return
+    this.written = true
+    for (const state of this.boards.values()) {
+      if (!state.settled) this.waitForSettle(state, state.link === undefined ? this.options.holdLimitMs : this.options.settleMs)
+    }
+    this.completeSettled()
   }
 
   /**
@@ -435,6 +464,16 @@ export class BuildSession implements BuildFrames {
   subscribe(listener: BuildListener): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * Whether a board's units still wait to be planned: a streamed board's until its call is written and its page
+   * settled, a replayed board's until its page settled.
+   * @param board - the board's id in the stage's frames.
+   * @returns false once the board settled or ended, once the session finished, and for a board it never added.
+   */
+  waiting(board: string): boolean {
+    return this.boards.get(board)?.settled === false
   }
 
   /**
@@ -461,7 +500,7 @@ export class BuildSession implements BuildFrames {
     if (!state.settled) {
       for (const id of batch.removed) state.pending.delete(id)
       for (const unit of batch.units) state.pending.set(unit.id, unit)
-      this.waitForSettle(state, this.options.settleMs)
+      if (this.written) this.waitForSettle(state, this.options.settleMs)
       return
     }
     if (this.completed) this.quietSince = this.options.clock.now()
@@ -485,24 +524,29 @@ export class BuildSession implements BuildFrames {
     })
   }
 
-  /** Start a replayed board; its settle timer is cancelled whenever the board ends, so it runs at most once. */
+  /**
+   * Plan a settled board's units in document order; its settle timer is cancelled whenever the board ends, so it runs
+   * at most once.
+   */
   private settle(state: BoardState): void {
     state.settled = true
-    const units = [...state.pending.values()]
+    const units = [...state.pending.values()].sort(documentOrder)
     const changed = state.options.previous === undefined ? new Set(units.map(unit => unit.id)) : changedUnits(state.options.previous, units)
     state.replayed = changed
-    // The first reveal also ends the page's hold, so it is sent even when every unit replays.
-    this.reveal(state, units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
     const replayed = units.filter(unit => changed.has(unit.id))
     for (const unit of replayed) state.drawn.add(unit.id)
-    this.seat.board(state.spec, state.options.frame, this.options.zoom())
+    if (this.options.mode === 'replay') {
+      // The first reveal also ends the page's hold, so it is sent even when every unit replays.
+      this.reveal(state, units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
+      this.seat.board(state.spec, state.options.frame, this.options.zoom())
+    }
     this.seat.units(state.spec.id, replayed, [], this.options.zoom())
-    this.completeReplay()
+    this.completeSettled()
   }
 
-  /** Complete a replay once every board settled or ended. */
-  private completeReplay(): void {
-    if (this.options.mode !== 'replay' || this.completed || this.over) return
+  /** Complete the session once its call is written and every board settled or ended. */
+  private completeSettled(): void {
+    if (!this.written || this.completed || this.over) return
     if (![...this.boards.values()].every(board => board.settled)) return
     this.markComplete()
   }
@@ -528,7 +572,7 @@ export class BuildSession implements BuildFrames {
       state.ended = true
       state.link.endBuild()
     }
-    this.completeReplay()
+    this.completeSettled()
   }
 
   private finish(): void {

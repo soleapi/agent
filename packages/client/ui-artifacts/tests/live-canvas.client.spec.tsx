@@ -35,7 +35,7 @@ function text(fields: Partial<CallText> = {}): CallText {
 }
 
 function report(callId: string, fields: Partial<CallReport> = {}): CallReport {
-  return { callId, sessionId: 's', phase: 'running', text: text(), ...fields }
+  return { callId, sessionId: 's', phase: 'running', written: false, text: text(), ...fields }
 }
 
 async function registry() {
@@ -82,7 +82,7 @@ function view(fields: Partial<ViewInput> = {}): ViewInput {
 }
 
 describe('creation', () => {
-  it('draws the draft while the call streams, follows it, and crossfades to the published board once it loaded', async () => {
+  it('draws the board while the call streams, covers its draft until it is written, and crossfades to the published board', async () => {
     const { builds, advance } = await registry()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     builds.report(report('c'))
@@ -98,13 +98,16 @@ describe('creation', () => {
     // The draft's size reports go to the view until the published board loaded.
     frames.at(-1)!.onPageSize?.({ height: 900, viewport: 800 })
     expect(input.onPageSize).toHaveBeenCalledWith('main', 800, { height: 900, viewport: 800 })
-    const { link } = fakeLink()
+    const { link, revealed } = fakeLink()
     act(() => {
       frames.at(-1)!.handle.attach(link)
       frames.at(-1)!.handle.onUnits({ units: [unit('0:p', 0)], removed: [] })
       advance(1500)
     })
     expect(out.current!.pending.size).toBe(0)
+    // The board shows the file being written over its covered draft, and no unit is drawn yet.
+    expect(shown.container.querySelector('[data-board="main"] [data-held]')?.textContent).toBe('Writing index.html…')
+    expect(link.reveal).not.toHaveBeenCalled()
     expect(shown.container.querySelector('[data-build-overlay]')).not.toBeNull()
     expect(out.current!.follow!.goal({ width: 1000, height: 600 })).toBeDefined()
     // The user takes the view over; the Follow button gives it back.
@@ -122,7 +125,8 @@ describe('creation', () => {
       builds.report(report('c', { phase: 'published', published: { id: 'art_c', version: 1 } }))
       advance(8000)
     })
-    expect(call.stream!.finished).toBe(true)
+    expect([call.stream!.finished, revealed()]).toEqual([true, ['0:p']])
+    expect(shown.container.querySelector('[data-held]')).toBeNull()
     expect(input.fit).toHaveBeenCalledTimes(1)
     expect(out.current!.follow).toBeUndefined()
     expect(shown.container.querySelector('[data-build-overlay]')).toBeNull()
@@ -237,34 +241,43 @@ describe('calls in a row', () => {
     })
     const onScreen = view({ base, version: 1, shown: new Set(['main']), loaded: new Set(['main']) })
     shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={onScreen} out={out} />)
+    act(() => { advance(500) })
     act(() => {
       builds.report(report('b', { text: text({ toolName: 'artifact_edit', artifact: 'art_a', written: new Map([['index.html', '<h1>Hello</h1>']]) }) }))
     })
     return { builds, advance, out, shown, first, onScreen }
   }
 
-  it('keeps the earlier call\'s drafts until it finished, and shows the later call\'s draft of a board only then', async () => {
+  it('draws the later call\'s section once it is written and the earlier call finished, keeping the board meanwhile', async () => {
     const { builds, advance, out, shown, first, onScreen } = await twoCalls()
     const a = builds.call('a')!
     const b = builds.call('b')!
     // The edit joined the drawing of its artifact as soon as it named it.
     expect(b.stream!.stage).toBe(a.stream!.stage)
-    const layers = (): (string | null)[] => [...shown.container.querySelectorAll('[data-board="main"] > div')].map(layer => layer.getAttribute('data-waiting'))
-    expect(layers()).toEqual([null, 'true'])
+    const layers = (): (string | null)[][] => [...shown.container.querySelectorAll('[data-board="main"] > div')]
+      .map(layer => [layer.getAttribute('data-waiting'), layer.getAttribute('data-held')])
+    expect(layers()).toEqual([[null, null], ['true', 'true']])
     expect(b.streamBoards.get('main')!.board).toBe('main')
     const second = fakeLink()
     act(() => {
       frames.findLast(props => props.artifact === 'b')!.handle.attach(second.link)
       frames.findLast(props => props.artifact === 'b')!.handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40)], removed: [] })
     })
-    // While the creation draws, the edit's units wait; the creation's draft keeps hiding what it has not drawn.
+    // While the edit is written, the creation keeps drawing; the creation's draft keeps hiding what it has not drawn.
     act(() => { advance(2000) })
     expect([first.revealed().length < 6, second.revealed()]).toEqual([true, []])
     expect(screen.getByRole('button', { name: 'Skip animation' })).toBeDefined()
     while (!a.stream!.finished) act(() => { advance(100) })
     expect(first.revealed()).toHaveLength(6)
-    // The creation's draft gives way to the edit's, which the same cursors now draw.
-    expect(layers()).toEqual([null])
+    // The board keeps showing the published version while the edit is still written.
+    act(() => { advance(2000) })
+    expect([layers(), second.revealed()]).toEqual([[['true', 'true']], []])
+    act(() => {
+      builds.report(report('b', { written: true, text: b.text }))
+      advance(500)
+    })
+    // Once written, the edit's draft shows, and the same cursors draw its units.
+    expect(layers()).toEqual([[null, null]])
     act(() => {
       builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 }, text: b.text }))
       advance(10_000)
@@ -272,6 +285,21 @@ describe('calls in a row', () => {
     expect(second.revealed()).toEqual(['0:p', '1:p'])
     shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={{ ...onScreen, version: 2 }} out={out} />)
     expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
+  })
+
+  it('covers a held draft whose version the published frame already shows, until its units are planned', async () => {
+    const { builds, advance, shown, out, onScreen } = await twoCalls()
+    const b = builds.call('b')!
+    while (!builds.call('a')!.stream!.finished) act(() => { advance(100) })
+    act(() => {
+      builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 }, text: b.text }))
+    })
+    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={{ ...onScreen, version: 2 }} out={out} />)
+    const held = shown.container.querySelector('[data-held]')!
+    // The edit is written, so its cover names no file.
+    expect([held.getAttribute('data-waiting'), held.textContent]).toEqual([null, ''])
+    act(() => { advance(2100) })
+    expect(shown.container.querySelector('[data-held]')).toBeNull()
   })
 
   it('skips every animation of the artifact at once', async () => {

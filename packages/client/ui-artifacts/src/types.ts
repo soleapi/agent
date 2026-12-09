@@ -32,8 +32,14 @@ export interface ArtifactsUiConfig {
   buildCatchUpLimit: Volatile<number>
   /** Seconds of drawing waiting beyond which the build animation speeds up. */
   buildLagSeconds: Volatile<number>
-  /** Quiet time after a replayed page's last change before its replay starts, in milliseconds. */
+  /**
+   * Quiet time after a page's last change before its units are planned, in milliseconds; a live call's page starts
+   * settling once the call is written.
+   */
   buildSettleMs: Volatile<number>
-  /** Longest a replayed page stays hidden without showing any unit, in milliseconds. */
+  /**
+   * Longest a page waits for its first unit report before its units are planned, in milliseconds; a replayed page
+   * stays hidden meanwhile.
+   */
   buildHoldLimitMs: Volatile<number>
 }

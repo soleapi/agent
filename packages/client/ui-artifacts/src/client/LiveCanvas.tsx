@@ -170,9 +170,12 @@ function layerKey(call: LiveCall, board: string): string {
  * Show a view's live calls on its canvas. Each call's draft frames stay over the published frames until the call
  * finished drawing their board, its version or a later one shows, and the board's published frame loaded; they then
  * fade out over 250 ms. A later call's draft frame of a board waits hidden under the earlier call's until that call
- * finished drawing the board, so one board shows one call's drawing at a time. The camera follows the animation from
- * the start of each call until the user moves the view or works with the boards; the Follow button resumes it while
- * the animation plays, and the Skip animation button ends every animation of the artifact at once.
+ * finished drawing the board, so one board shows one call's drawing at a time. A draft frame whose units wait for its
+ * call to be written (see `build/session.ts`) never shows its page: it stays hidden while the board shows an earlier
+ * call's drawing or the published frame of an earlier version, and otherwise covers the board, naming the file being
+ * written while the call's arguments stream, so a creation's board never shows its unstyled draft. The camera follows
+ * the animation from the start of each call until the user moves the view or works with the boards; the Follow button
+ * resumes it while the animation plays, and the Skip animation button ends every animation of the artifact at once.
  * @param input - the registry, the calls, the version on screen, frame loads, hub, theme, canvas geometry, size
  *   handler, and copy.
  * @returns the drafts, the pending boards, the board layers, the overlay, the label extras, the camera, and the buttons.
@@ -190,9 +193,12 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   const defaults = input?.builds.boardDefaults()
   const drafts = new Map(calls.map(item => [item, defaults === undefined ? NO_DRAFT : draftOf(item.text, defaults, input?.base)]))
   const stages = [...new Set(calls.flatMap(item => item.active() ?? []))]
-  // Which board each call finished drawing, as the stages' frames reveal its units; a board's part belongs to the call's stream.
+  // Which board each call finished drawing, as the stages' frames reveal its units, and whose units still wait for the
+  // call to be written; a board's part belongs to the call's stream.
   const finished = (item: LiveCall, part: StreamBoard): boolean => (item.stream as BuildSession).drawn(part.board)
-  const readDrawn = (): string => calls.flatMap(item => [...item.streamBoards].filter(([, part]) => finished(item, part)).map(([board]) => layerKey(item, board))).join('\n')
+  const held = (item: LiveCall, part: StreamBoard): boolean => (item.stream as BuildSession).waiting(part.board)
+  const readDrawn = (): string => calls.flatMap(item => [...item.streamBoards].map(([board, part]) =>
+    `${layerKey(item, board)}\n${String(finished(item, part))}${String(held(item, part))}`)).join('\n')
   useStageValue(stages, readDrawn)
   const onScreen = (item: LiveCall): boolean =>
     item.published !== undefined && input?.version !== undefined && input.version >= item.published.version
@@ -267,24 +273,37 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
     for (const [canvas, box] of boxes) out.set(boardOf(canvas), box)
     return out
   }
+  // The layer a board shows: the oldest one not held. While every layer is held, the board keeps showing its published
+  // frame, unless it has none or the frame already shows a held call's version, in which case that call's layer shows,
+  // covered until its units are planned.
+  const shownLayer = (board: string, layers: readonly Layer[]): Layer | undefined =>
+    layers.find(item => !held(item.call, item.part)) ?? layers.find(item => !input.shown.has(board) || onScreen(item.call))
   const layer = (board: ArtifactBoard): ReactNode => {
     const layers = layersOf(board.id)
     if (layers.length === 0) return null
-    return layers.map(({ call: item, board: shown, part }, index) => {
-      const visible = index === 0
-      const streaming = item.stream !== undefined && !item.stream.finished
-      const writing = shown.scriptBuilt && streaming ? (drafts.get(item) as CallDraft).writing : undefined
+    const top = shownLayer(board.id, layers)
+    return layers.map((item) => {
+      const { call: owner, board: shown, part } = item
+      const visible = item === top
+      const streaming = owner.stream !== undefined && !owner.stream.finished
+      const draft = drafts.get(owner) as CallDraft
+      // A held layer is covered, so the page being written never shows before its units are planned.
+      const covered = held(owner, part)
+      const writing = (covered ? !owner.written : shown.scriptBuilt && streaming) ? draft.writing : undefined
       // Only the shown layer reports its page's size, until the published frame took over.
-      const sizes = !visible || (onScreen(item) && input.loaded.has(board.id))
+      const sizes = !visible || (onScreen(owner) && input.loaded.has(board.id))
         ? undefined
         : (size: PageSize) => { input.onPageSize(board.id, board.height, size) }
-      const key = layerKey(item, board.id)
+      const key = layerKey(owner, board.id)
       return (
-        <div key={key} className={css.draftLayer} data-fading={fading.has(key) || undefined} data-waiting={!visible || undefined}>
-          <DraftFrame artifact={item.callId} board={shown} files={(drafts.get(item) as CallDraft).files} hub={hub} handle={part.handle}
+        <div key={key} className={css.draftLayer} data-fading={fading.has(key) || undefined} data-waiting={!visible || undefined}
+          data-held={covered || undefined}>
+          <DraftFrame artifact={owner.callId} board={shown} files={draft.files} hub={hub} handle={part.handle}
             theme={theme} interval={settings.updateInterval} build={{ unitLimit: settings.unitLimit, minSize: MIN_UNIT_SIZE }}
             onPageSize={sizes} />
-          {writing !== undefined && <div className={css.draftWriting}>{t('buildWriting', { path: writing })}</div>}
+          {(covered || writing !== undefined) && (
+            <div className={css.draftWriting}>{writing === undefined ? null : t('buildWriting', { path: writing })}</div>
+          )}
         </div>
       )
     })

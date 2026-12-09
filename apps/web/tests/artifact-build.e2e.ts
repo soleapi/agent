@@ -1,7 +1,8 @@
 /**
  * The artifact build animation through the real Web composition, with the artifacts plugins added and a scripted model
- * stream: a streaming creation opens its canvas beside the conversation at once, named cursors of distinct colours
- * draw its boards while the tool card shows the team, the published boards replace the drafts without a blank frame,
+ * stream: a streaming creation opens its canvas beside the conversation at once, its boards stay covered while the call
+ * is written, named cursors of distinct colours then draw them while the tool card shows the team, the published
+ * boards replace the drafts without a blank frame,
  * a JSX page and an edit replay after publication (the edit only its changed units), a pan stops the camera until
  * Follow resumes it, Skip animation ends the drawing at once, turning the animation off plays none, and a reopened
  * artifact never animates.
@@ -100,6 +101,8 @@ interface Sample {
   readonly boards: Readonly<Record<string, { readonly drafts: number; readonly published: number }>>
   readonly cursors: readonly { readonly label: string; readonly color: string }[]
   readonly avatars: number
+  /** Covered draft layers on screen, whose call is still being written. */
+  readonly held: number
   /** Team progress rows in tool cards. */
   readonly workers: number
   readonly units: readonly string[]
@@ -163,6 +166,7 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: artifact build animati
             label: cursor.textContent ?? '', color: cursor.querySelector('path')?.getAttribute('fill') ?? '',
           })),
           avatars: document.querySelectorAll('[data-build-avatars] > span').length,
+          held: document.querySelectorAll('[data-held]:not([data-waiting])').length,
           workers: document.querySelectorAll('[data-build-progress] [data-role]').length,
           units: [...document.querySelectorAll('[data-build-unit]')].map(box => box.getAttribute('data-build-unit') ?? ''),
           transform: view?.style.transform ?? '',
@@ -206,6 +210,10 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: artifact build animati
       const firstPublished = samples.findIndex(sample => Object.values(sample.boards).some(board => board.published > 0))
       expect(firstDraft).toBeGreaterThanOrEqual(0)
       expect(firstPublished).toBeGreaterThan(firstDraft)
+      // The boards stayed covered while the call was written, and the cursors drew its page's units only after that.
+      const firstHeld = samples.findIndex(sample => sample.held > 0)
+      expect(firstHeld).toBeGreaterThanOrEqual(0)
+      expect(samples.findIndex(sample => sample.units.some(unit => unit !== '#board'))).toBeGreaterThan(firstHeld)
       // Named cursors of distinct colours drew, and avatars showed beside the board names.
       const cursors = new Map(samples.flatMap(sample => sample.cursors.map(cursor => [cursor.label, cursor.color] as const)))
       expect([...cursors.keys()].some(label => /^(Desktop|Phone|Orbit landing) · (Layout|Copy|Visual|Data)$/u.test(label))).toBe(true)

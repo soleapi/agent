@@ -32,7 +32,7 @@ function paragraphs(count: number, prefix = ''): ReturnType<typeof unit>[] {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('streams', () => {
-  it('draws units as they arrive, reveals them in their frame, and finishes once they show, before its stage fades out', () => {
+  it('draws the board while the call is written, then the settled page\'s units in document order, and finishes once they show', () => {
     const { built, frames, advance, pending } = session()
     const handle = built.board(HOME, { frame: true })
     expect(handle.board).toBe('home')
@@ -41,21 +41,35 @@ describe('streams', () => {
     expect(built.current).toBeUndefined()
     advance(100)
     expect(built.current?.boards.map(board => board.id)).toEqual(['home'])
-    handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40)], removed: [] })
+    // The unstyled page streams in; a unit that leaves and comes back keeps its place in the document.
+    handle.onUnits({ units: [unit('0:p', 0), unit('2:p', 80)], removed: [] })
+    handle.onUnits({ units: [], removed: ['0:p'] })
+    handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40), unit('0.1:span', 4)], removed: [] })
     advance(3000)
-    expect(revealed()).toEqual(['0:p', '1:p'])
-    expect([link.endBuild, built.finished, built.drawn('home')]).toEqual([link.endBuild, false, false])
-    expect(link.endBuild).not.toHaveBeenCalled()
+    expect([revealed(), built.waiting('home'), built.drawn('home')]).toEqual([[], true, false])
+    expect(built.current?.boards[0]?.total).toBe(1)
+    // The stylesheet arrives with the rest of the call and moves the units.
+    handle.onUnits({ units: [unit('1:p', 400), unit('2:p', 500)], removed: [] })
+    advance(1000)
     built.complete()
     built.complete()
-    expect(built.drawn('home')).toBe(true)
-    // A unit reported after the completion, as a draft's last update, is still drawn.
+    expect(built.waiting('home')).toBe(true)
+    // The last update of the draft restarts the settle time.
     advance(300)
-    handle.onUnits({ units: [unit('2:p', 80)], removed: [] })
+    handle.onUnits({ units: [unit('2:p', 520)], removed: [] })
     advance(300)
+    expect([built.waiting('home'), revealed()]).toEqual([true, []])
+    advance(200)
+    expect([built.waiting('home'), built.drawn('home')]).toEqual([false, false])
+    expect(link.reveal).not.toHaveBeenCalled()
+    // A unit reported after the page settled, as after a web font loaded, is drawn as it arrives.
+    handle.onUnits({ units: [unit('3:p', 600)], removed: [] })
     expect(built.finished).toBe(false)
     while (!built.finished) advance(16)
-    expect(revealed()).toEqual(['0:p', '1:p', '2:p'])
+    expect(revealed()).toEqual(['0:p', '0.1:span', '1:p', '2:p', '3:p'])
+    // Every unit was drawn at its place in the styled page.
+    const tops = new Map(frames.flatMap(frame => frame?.units ?? []).filter(view => view.phase === 'revealing').map(view => [view.id, view.rect.y]))
+    expect([tops.get('0/1:p'), tops.get('0/2:p')]).toEqual([400, 520])
     expect([built.current, frames.at(-1), frames.at(-2)?.done]).toEqual([undefined, undefined, false])
     expect(link.endBuild).toHaveBeenCalledTimes(1)
     // The stage goes on until its cursors faded out.
@@ -63,9 +77,47 @@ describe('streams', () => {
     advance(2000)
     expect([built.stage.finished, built.stage.current, pending()]).toEqual([true, undefined, 0])
     // Reports after the end change nothing.
-    handle.onUnits({ units: [unit('3:p', 120)], removed: [] })
+    const reveals = vi.mocked(link.reveal).mock.calls.length
+    handle.onUnits({ units: [unit('4:p', 120)], removed: [] })
     built.stop()
-    expect(link.reveal).toHaveBeenCalledTimes(3)
+    expect([vi.mocked(link.reveal).mock.calls.length, built.waiting('home')]).toEqual([reveals, false])
+  })
+
+  it('waits for a frame attached after the call is written, and plans a frame that never reports once the hold limit passes', () => {
+    const { built, advance } = session()
+    const home = built.board(HOME, { frame: false })
+    const phone = built.board({ ...HOME, id: 'phone' }, { frame: false })
+    built.complete()
+    advance(1000)
+    const { link, revealed } = fakeLink()
+    home.attach(link)
+    advance(900)
+    expect([built.waiting('home'), built.waiting('phone')]).toEqual([true, true])
+    home.onUnits({ units: [unit('0:p', 0)], removed: [] })
+    advance(200)
+    // The phone's frame never attached: its board is planned empty, and units it reports later are drawn as they arrive.
+    expect([built.waiting('home'), built.waiting('phone'), built.waiting('elsewhere')]).toEqual([true, false, false])
+    advance(200)
+    expect(built.waiting('home')).toBe(false)
+    const late = fakeLink()
+    phone.attach(late.link)
+    phone.onUnits({ units: [unit('0:p', 0)], removed: [] })
+    while (!built.finished) advance(100)
+    expect([revealed(), late.revealed()]).toEqual([['0:p'], ['0:p']])
+  })
+
+  it('completes at once when every frame ended before the call was written', () => {
+    const { built, advance } = session()
+    const handle = built.board(HOME, { frame: false })
+    const { link } = fakeLink()
+    handle.attach(link)
+    handle.onUnits({ units: [unit('0:p', 0)], removed: [] })
+    handle.onMalformed()
+    expect(built.waiting('home')).toBe(false)
+    built.complete()
+    advance(500)
+    expect(built.finished).toBe(true)
+    expect(link.reveal).not.toHaveBeenCalled()
   })
 
   it('keeps its pace after the call completes, so a large call draws long after it', () => {
@@ -86,9 +138,10 @@ describe('streams', () => {
     const handle = built.board(HOME, { frame: false })
     const first = fakeLink()
     handle.attach(first.link)
-    handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40), unit('2:p', 80)], removed: [] })
+    handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40), unit('2:p', 80), unit('3:p', 120)], removed: [] })
     handle.onUnits({ units: [], removed: ['2:p'] })
-    advance(3000)
+    built.complete()
+    while (first.revealed().length < 2) advance(16)
     expect(first.revealed()).toEqual(['0:p', '1:p'])
     handle.attach(undefined)
     const rebuilt = fakeLink()
@@ -239,7 +292,7 @@ describe('replays', () => {
 })
 
 describe('stages', () => {
-  it('lets a later call join the drawing: the same cursors draw its units after the earlier call\'s', () => {
+  it('lets a later call join the drawing: the same cursors draw its units once it is written, after the earlier call\'s', () => {
     const time = fakeClock()
     const first = new BuildSession(options(time))
     const stage = first.stage
@@ -257,19 +310,27 @@ describe('stages', () => {
     const b = fakeLink()
     const handleB = second.board(HOME, { frame: false })
     handleB.attach(b.link)
-    handleB.onUnits({ units: [...paragraphs(3), unit('x:img', 0)].map(item => item.id === 'x:img' ? { ...item, kind: 'image' as const } : item), removed: [] })
+    handleB.onUnits({ units: [...paragraphs(3), unit('9:img', 0)].map(item => item.id === '9:img' ? { ...item, kind: 'image' as const } : item), removed: [] })
     expect(second.drawn('home')).toBe(false)
+    // While the second call is written, the first keeps drawing, and the second's units wait even once it finished.
     let lastFirst = 0
+    while (a.revealed().length < 6) {
+      time.advance(100)
+      lastFirst = frames.length
+    }
+    time.advance(3000)
+    expect([first.finished, stage.finished, b.revealed(), second.waiting('home')]).toEqual([true, false, [], true])
+    second.complete()
+    const written = frames.length
     let firstSecond = Number.POSITIVE_INFINITY
     while (!stage.finished) {
       time.advance(100)
-      if (a.revealed().length < 6) lastFirst = frames.length
       if (b.revealed().length > 0) firstSecond = Math.min(firstSecond, frames.length)
-      if (frames.length > 2000) second.complete()
     }
     expect(a.revealed()).toEqual(paragraphs(6).map(item => item.id))
-    expect([...b.revealed()].sort()).toEqual(['0:p', '1:p', '2:p', 'x:img'])
-    expect(firstSecond).toBeGreaterThan(lastFirst)
+    expect([...b.revealed()].sort()).toEqual(['0:p', '1:p', '2:p', '9:img'])
+    expect(firstSecond).toBeGreaterThan(written)
+    expect(written).toBeGreaterThan(lastFirst)
     expect(first.finished && second.finished).toBe(true)
     // One cursor per board and role on every frame, and the copy cursor keeps its color across both calls.
     for (const frame of frames) {
@@ -283,7 +344,9 @@ describe('stages', () => {
     const time = fakeClock()
     const first = new BuildSession(options(time))
     const stage = first.stage
-    first.board(HOME, { frame: false }).onUnits({ units: paragraphs(1), removed: [] })
+    const handle = first.board(HOME, { frame: false })
+    handle.attach(fakeLink().link)
+    handle.onUnits({ units: paragraphs(1), removed: [] })
     time.advance(2000)
     // A call that joined and has written nothing keeps the cursor waiting after the first call completes.
     const waiting = new BuildSession(options(time, { stage }))
@@ -296,9 +359,9 @@ describe('stages', () => {
     // A replay that joins while the cursor fades takes the completion back.
     const replay = new BuildSession(options(time, { stage, mode: 'replay' }))
     expect(replay.stage).toBe(stage)
-    const handle = replay.board(HOME, { frame: false })
-    handle.attach(fakeLink().link)
-    handle.onUnits({ units: paragraphs(2, 'r'), removed: [] })
+    const replayed = replay.board(HOME, { frame: false })
+    replayed.attach(fakeLink().link)
+    replayed.onUnits({ units: paragraphs(2, 'r'), removed: [] })
     time.advance(1000)
     expect(stage.current?.cursors.map(cursor => [cursor.role, cursor.opacity])).toEqual([['copy', 1]])
     time.advance(5000)
@@ -325,7 +388,9 @@ describe('stages', () => {
     const other = second.board(HOME, { frame: false })
     other.attach(b.link)
     other.onUnits({ units: paragraphs(2), removed: [] })
-    time.advance(200)
+    first.complete()
+    second.complete()
+    time.advance(500)
     second.stop()
     time.advance(16)
     expect(b.link.endBuild).toHaveBeenCalledTimes(1)

@@ -244,7 +244,8 @@ function useLiveCallOf(builds: LiveBuilds | undefined, callId: string | undefine
  * unless its creation already opened its canvas; a card mounted on a settled call, such as a reloaded transcript, does
  * not.
  *
- * A card that watched its call run reports what the call wrote and how it ended to `builds` (see `build/live.ts`).
+ * A card that watched its call run reports what the call wrote, whether its arguments are complete, and how it ended to
+ * `builds` (see `build/live.ts`).
  * While the call's build animation plays, the card shows the team drawing each board (see {@link TeamProgress}) and
  * keeps the preview and the code tail behind the preview toggle, off until the user turns it on. The drawing may go on
  * after the result: until it ends, is skipped, or the animation is turned off, the card keeps the progress and its row
@@ -291,7 +292,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   useEffect(() => {
     if (builds === undefined || reported === undefined) return
     builds.report({
-      callId, sessionId, phase, text: reported,
+      callId, sessionId, phase, written: props.phase !== 'preparing', text: reported,
       ...meta === undefined ? {} : { published: { id: meta.id, version: meta.version } },
     })
   })

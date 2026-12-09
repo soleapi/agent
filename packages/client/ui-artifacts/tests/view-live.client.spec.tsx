@@ -51,7 +51,7 @@ function text(fields: Partial<CallText> = {}): CallText {
 }
 
 function report(callId: string, fields: Partial<CallReport> = {}): CallReport {
-  return { callId, sessionId: 's', phase: 'running', text: text(), ...fields }
+  return { callId, sessionId: 's', phase: 'running', written: false, text: text(), ...fields }
 }
 
 async function registry() {

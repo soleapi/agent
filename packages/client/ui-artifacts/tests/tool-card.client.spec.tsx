@@ -15,7 +15,7 @@ import { en } from '../src/client/locales.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createBuildAnimation, LiveBuilds } from '../src/client/build/live.ts'
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
-import { fakeClock, unit } from './build-fixture.client.ts'
+import { fakeClock, fakeLink, unit } from './build-fixture.client.ts'
 import { themeSource } from './view-fixture.client.ts'
 
 vi.mock('../src/client/frame/fonts/font-archivo.ts', () => ({ default: '@font-face{font-family:"Archivo"}' }))
@@ -431,8 +431,10 @@ describe('with live builds', () => {
     const call = builds.call('c')!
     expect(call.text.title).toBe('Site')
     expect(openCall).toHaveBeenCalledWith(call)
+    const { link } = fakeLink()
     act(() => {
       const handle = builds.session(call, 'stream').board({ id: 'main', name: 'Site', width: 1280, height: 800 }, { frame: true })
+      handle.attach(link)
       handle.onUnits({ units: Array.from({ length: 20 }, (_value, index) => unit(`${String(index)}:p`, index * 120)), removed: [] })
       tick(100)
     })
@@ -441,6 +443,15 @@ describe('with live builds', () => {
     expect(tail()).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.livePreview }))
     expect(tail()).not.toBeNull()
+    // Nothing is drawn while the call is written; once its arguments are complete, its units are planned.
+    act(() => { tick(2000) })
+    expect(call.written).toBe(false)
+    expect(link.reveal).not.toHaveBeenCalled()
+    view.rerender(live({ phase: 'start', block: { args } }, builds, open))
+    expect([call.written, call.phase]).toEqual([true, 'running'])
+    act(() => { tick(3000) })
+    expect(link.reveal).toHaveBeenCalled()
+    expect(screen.getByText(en.cardCreatingTitle.replace('{title}', 'Site'))).toBeTruthy()
     view.rerender(live({ phase: 'result', block: { isError: false, content: [], meta: { ...META, version: 1 } } }, builds, open))
     expect(call.published).toEqual({ id: META.id, version: 1 })
     expect(open).not.toHaveBeenCalled()

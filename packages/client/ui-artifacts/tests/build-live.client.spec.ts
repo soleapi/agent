@@ -25,7 +25,7 @@ function text(fields: Partial<CallText> = {}): CallText {
 }
 
 function report(callId: string, fields: Partial<CallReport> = {}): CallReport {
-  return { callId, sessionId: 's', phase: 'running', text: text(), ...fields }
+  return { callId, sessionId: 's', phase: 'running', written: false, text: text(), ...fields }
 }
 
 function registry(options: Partial<LiveBuildsOptions> = {}) {
@@ -97,6 +97,31 @@ describe('live calls', () => {
     expect([complete.mock.calls.length, stop.mock.calls.length, bad.phase]).toEqual([1, 1, 'failed'])
     expect(builds.creator('art_ok')).toBe(ok)
     expect(builds.creator('art_other')).toBeUndefined()
+  })
+
+  it('completes the stream session once the call\'s arguments are complete, before it publishes', () => {
+    const { builds, advance } = registry()
+    builds.report(report('c'))
+    const call = builds.call('c')!
+    const stream = builds.session(call, 'stream')
+    const complete = vi.spyOn(stream, 'complete')
+    const changed = vi.fn()
+    call.subscribe(changed)
+    builds.report(report('c', { written: true }))
+    expect([call.written, call.phase, complete.mock.calls.length, changed.mock.calls.length]).toEqual([true, 'running', 1, 1])
+    builds.report(report('c', { written: true }))
+    builds.report(report('c', { phase: 'published', written: true, published: { id: 'art_c', version: 1 } }))
+    expect([call.written, changed.mock.calls.length]).toEqual([true, 2])
+    // A call that enters with its arguments complete completes its stream as soon as it starts.
+    builds.report(report('d', { written: true }))
+    const d = builds.call('d')!
+    expect(d.written).toBe(true)
+    const late = builds.session(d, 'stream')
+    const board = late.board({ id: 'b', name: 'B', width: 100, height: 100 }, { frame: false })
+    board.attach(fakeLink().link)
+    expect(late.waiting('b')).toBe(true)
+    advance(2100)
+    expect(late.waiting('b')).toBe(false)
   })
 
   it('creates each session once, completes or stops a stream that starts after its call ended, and tells the call when one ends', () => {
