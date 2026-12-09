@@ -71,6 +71,7 @@ function Canvas({ builds, callId, id, view, out, published }: {
       {boards.map(board => <section key={board.id} data-board={board.id}>{live.labelExtra(board)}{live.layer(board)}</section>)}
       {live.overlay}
       {live.controls}
+      {live.placeholder}
     </div>
   )
 }
@@ -188,6 +189,33 @@ describe('creation', () => {
     expect(shown.container.querySelector('[data-fading]')).toBeNull()
     act(() => { advance(8000) })
     expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
+  })
+
+  it('says the call is being written until it names a board, then draws the named boards covered', async () => {
+    const { builds, advance } = await registry()
+    builds.report(report('c', { text: text({ written: new Map(), writing: undefined }) }))
+    const out: { current: LiveCanvas | undefined } = { current: undefined }
+    const shown = render(<Canvas builds={builds} callId="c" view={view()} out={out} />)
+    expect([out.current!.draft.boards, screen.getByRole('status').textContent]).toEqual([[], 'Writing…'])
+    act(() => { builds.report(report('c', { text: text({ written: new Map([['styles.css', 'h1{']]), writing: 'styles.css' }) })) })
+    expect(screen.getByRole('status').textContent).toBe('Writing styles.css…')
+    // Boards named before their entry is written show at once, each covered.
+    const boards = [{ id: 'desktop', entry: 'index.html' }, { id: 'phone', entry: 'phone.html', width: 390, height: 844 }]
+    act(() => { builds.report(report('c', { text: text({ written: new Map(), writing: undefined, boards }) })) })
+    act(() => { advance(3000) })
+    expect([screen.queryByRole('status'), [...builds.call('c')!.streamBoards.keys()], out.current!.pending.size]).toEqual([null, ['desktop', 'phone'], 0])
+    expect([...shown.container.querySelectorAll('[data-held]')].map(layer => layer.textContent)).toEqual(['Writing…', 'Writing…'])
+    act(() => { builds.report(report('c', { text: text({ written: new Map([['styles.css', 'h1{']]), writing: 'styles.css', boards }) })) })
+    expect([...shown.container.querySelectorAll('[data-held]')].map(layer => layer.textContent)).toEqual(['Writing styles.css…', 'Writing styles.css…'])
+    // No writing state once the call ended, or for an edit.
+    act(() => { builds.report(report('f', { text: text({ written: new Map(), writing: undefined }) })) })
+    shown.rerender(<Canvas builds={builds} callId="f" view={view()} out={out} />)
+    expect(screen.getByRole('status').textContent).toBe('Writing…')
+    act(() => { builds.report(report('f', { phase: 'failed' })) })
+    expect(screen.queryByRole('status')).toBeNull()
+    act(() => { builds.report(report('e', { text: text({ toolName: 'artifact_edit', artifact: 'art_e', written: new Map(), writing: undefined }) })) })
+    shown.rerender(<Canvas builds={builds} callId={undefined} id="art_e" view={view()} out={out} />)
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('draws nothing before the Host\'s board defaults arrive, and drafts no frame for a board the call has not written', async () => {

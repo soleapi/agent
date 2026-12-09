@@ -160,6 +160,72 @@ describe('live calls', () => {
     expect(late.waiting('b')).toBe(false)
   })
 
+  it('drops a running call whose cards all unmounted once another call of its session and turn enters', () => {
+    const { builds, openCall } = registry()
+    const unwatch = [builds.watch('broken'), builds.watch('broken')]
+    builds.report(report('broken', { turn: 3 }))
+    const broken = builds.call('broken')!
+    builds.streamBoard(broken, draft('desktop'), true)
+    const stream = broken.stream!
+    // A card that never watched its call, a published call, and calls of another session or turn are not abandoned.
+    builds.report(report('unwatched', { turn: 3 }))
+    const done = builds.watch('done')
+    builds.report(report('done', { turn: 3 }))
+    builds.report(report('done', { phase: 'published', published: { id: 'art_d', version: 1 } }))
+    done()
+    unwatch[0]!()
+    builds.report(report('mounted', { turn: 3 }))
+    expect(builds.call('broken')).toBe(broken)
+    unwatch[1]!()
+    builds.report(report('elsewhere', { sessionId: 't', turn: 3 }))
+    builds.report(report('next turn', { turn: 4 }))
+    expect(builds.call('broken')).toBe(broken)
+    const changed = vi.fn()
+    broken.subscribe(changed)
+    // The retried request's call takes over.
+    builds.report(report('retry', { turn: 3 }))
+    const retry = builds.call('retry')!
+    expect([builds.call('broken'), stream.finished, changed.mock.calls.length > 0]).toEqual([undefined, true, true])
+    expect([retry.turn, retry.supersedes, builds.call('unwatched')!.supersedes]).toEqual([3, ['broken'], []])
+    expect(openCall).toHaveBeenLastCalledWith(retry)
+    expect([builds.call('done')!.phase, builds.call('unwatched')!.phase]).toEqual(['published', 'running'])
+    // A dropped call's later reports, and a card that mounts on it again, change nothing.
+    const again = builds.watch('broken')
+    builds.report(report('broken', { turn: 3, written: true }))
+    builds.report(report('broken', { phase: 'failed' }))
+    again()
+    expect(builds.call('broken')).toBeUndefined()
+  })
+
+  it('drops an abandoned edit with its drawing on the stage it joined, and an abandoned call once its turn ends', () => {
+    const { builds } = registry()
+    builds.report(report('create', { turn: 1, written: true }))
+    const create = builds.call('create')!
+    builds.streamBoard(create, draft('main'), true)
+    builds.report(report('create', { phase: 'published', written: true, published: { id: 'art_a', version: 1 } }))
+    const edit = text({ toolName: 'artifact_edit', artifact: 'art_a' })
+    const unwatch = builds.watch('broken')
+    builds.report(report('broken', { turn: 1, text: edit }))
+    const broken = builds.call('broken')!
+    expect(broken.stream!.stage).toBe(create.stream!.stage)
+    unwatch()
+    builds.report(report('retry', { turn: 1, text: edit }))
+    const retry = builds.call('retry')!
+    expect([broken.stream!.finished, create.stream!.finished, builds.editOf('art_a'), builds.chain(retry)])
+      .toEqual([true, false, retry, [create, retry]])
+    // Without a successor, the abandoned call goes when its turn ends; a watched one stays.
+    const leave = builds.watch('retry')
+    leave()
+    builds.watch('other')
+    builds.report(report('other', { turn: 1, text: edit }))
+    expect(builds.call('retry')).toBeUndefined()
+    const last = builds.watch('last')
+    builds.report(report('last', { turn: 2 }))
+    last()
+    builds.endTurn('s')
+    expect([builds.call('last'), retry.stream!.finished, builds.call('other')!.turnOver]).toEqual([undefined, true, true])
+  })
+
   it('creates each session once, completes or stops a stream that starts after its call ended, and tells the call when one ends', () => {
     const { builds, advance } = registry()
     builds.report(report('done'))

@@ -12,6 +12,13 @@
  * the call and its turn, and the next call is written while the earlier one draws. When the turn ends, its calls stop
  * waiting for files that a later call of the turn would write (`endTurn`).
  *
+ * A card watches its call while it is mounted (`watch`). A model request that breaks while the model writes a call is
+ * retried with a new request, whose calls have new ids; the transcript then drops the broken attempt's call, so its card
+ * unmounts without reporting an end. A running call whose every card unmounted is abandoned: when another call of its
+ * session and turn enters, or when its turn ends, it is dropped, which stops its sessions, so its cursors and draft
+ * layers go, and its later reports are ignored. A call that enters names the abandoned calls it replaced
+ * (`supersedes`), so a creation retried after a broken one takes the broken one's canvas.
+ *
  * The sessions of one artifact's calls share the stage that still plays (see `session.ts`): a later call that starts
  * while an earlier call's drawing goes on joins its stage once its arguments name the artifact, and the same cursors
  * draw its units after the earlier call's. Turning the build animation off stops every session, which shows everything.
@@ -74,6 +81,8 @@ export interface CallReport {
   readonly written: boolean
   /** What the call has written so far. */
   readonly text: CallText
+  /** Session turn of a running call; absent once it ended, and where the reporter does not know it. */
+  readonly turn?: number | undefined
   /** The published artifact and version, once `phase` is `published`. */
   readonly published?: { readonly id: string; readonly version: number } | undefined
 }
@@ -116,8 +125,13 @@ export class LiveCall {
    * @param callId - the tool call id.
    * @param sessionId - the session the call runs in.
    * @param text - what the call has written when it enters.
+   * @param turn - the session turn of the call, undefined when its report named none.
+   * @param supersedes - ids of the abandoned calls of its session and turn that were dropped when it entered.
    */
-  constructor(readonly callId: string, readonly sessionId: string, text: CallText) {
+  constructor(
+    readonly callId: string, readonly sessionId: string, text: CallText, readonly turn?: number,
+    readonly supersedes: readonly string[] = [],
+  ) {
     this.text = text
   }
 
@@ -167,8 +181,9 @@ export class LiveCall {
 /** What the registry needs from the plugin instance. */
 export interface LiveBuildsOptions {
   /**
-   * Show a running call beside the conversation of its session: a creation's canvas when it enters, and an edit's
-   * artifact once its arguments name it, in the tab already showing that artifact.
+   * Show a running call beside the conversation of its session: a creation's canvas when it enters, in the canvas of a
+   * creation it supersedes if one shows, and an edit's artifact once its arguments name it, in the tab already showing
+   * that artifact.
    */
   readonly openCall: (call: LiveCall) => void
   /** Build animation Config values now. */
@@ -185,6 +200,12 @@ export interface LiveBuildsOptions {
 /** The live calls of one Client; see the module description. */
 export class LiveBuilds {
   private readonly calls = new Map<string, LiveCall>()
+  /** Mounted cards of each call id. */
+  private readonly watchers = new Map<string, number>()
+  /** Ids of the calls whose every card unmounted while they ran. */
+  private readonly unwatched = new Set<string>()
+  /** Ids of dropped calls, whose later reports are ignored. */
+  private readonly dropped = new Set<string>()
   private readonly listeners = new Set<() => void>()
   private revision = 0
   private loaded: BoardDefaults | undefined
@@ -207,16 +228,20 @@ export class LiveBuilds {
   }
 
   /**
-   * Take a card's report. A call enters only while running; a creation then opens its canvas, and an edit is shown
-   * once its arguments name its artifact. A call whose arguments are complete, or that published, completes its stream
-   * session; a failed one stops it.
-   * @param report - the call's id, session, phase, whether its arguments are complete, text, and publication.
+   * Take a card's report. A call enters only while running, and first drops the abandoned calls of its session and
+   * turn; a creation then opens its canvas, and an edit is shown once its arguments name its artifact. A call whose
+   * arguments are complete, or that published, completes its stream session; a failed one stops it. Reports of a
+   * dropped call are ignored.
+   * @param report - the call's id, session, turn, phase, whether its arguments are complete, text, and publication.
    */
   report(report: CallReport): void {
     let call = this.calls.get(report.callId)
     if (call === undefined) {
-      if (report.phase !== 'running') return
-      call = new LiveCall(report.callId, report.sessionId, report.text)
+      if (report.phase !== 'running' || this.dropped.has(report.callId)) return
+      const abandoned = [...this.calls.values()]
+        .filter(other => other.sessionId === report.sessionId && other.turn === report.turn && this.abandoned(other))
+      for (const other of abandoned) this.drop(other)
+      call = new LiveCall(report.callId, report.sessionId, report.text, report.turn, abandoned.map(other => other.callId))
       call.written = report.written
       this.calls.set(report.callId, call)
       this.changed()
@@ -244,6 +269,38 @@ export class LiveBuilds {
     call.published = report.published
     if (report.phase === 'published') this.markWritten(call)
     else call.stream?.stop()
+    this.changed()
+    call.changed()
+  }
+
+  /**
+   * Follow that a card of a call is mounted; see the module description.
+   * @param callId - the card's tool call id, whether or not the call entered.
+   * @returns the disposer to run when the card unmounts.
+   */
+  watch(callId: string): () => void {
+    this.watchers.set(callId, (this.watchers.get(callId) ?? 0) + 1)
+    this.unwatched.delete(callId)
+    return () => {
+      const left = (this.watchers.get(callId) as number) - 1
+      if (left > 0) { this.watchers.set(callId, left); return }
+      this.watchers.delete(callId)
+      if (this.calls.get(callId)?.phase === 'running') this.unwatched.add(callId)
+    }
+  }
+
+  /** Whether every card of a call unmounted while it ran; only a card reports its end, so it still runs. */
+  private abandoned(call: LiveCall): boolean {
+    return this.unwatched.has(call.callId)
+  }
+
+  /** Forget an abandoned call: its sessions stop, so its cursors and draft layers go, and its later reports are ignored. */
+  private drop(call: LiveCall): void {
+    this.calls.delete(call.callId)
+    this.dropped.add(call.callId)
+    this.unwatched.delete(call.callId)
+    call.stream?.stop()
+    call.replay?.stop()
     this.changed()
     call.changed()
   }
@@ -386,12 +443,14 @@ export class LiveBuilds {
 
   /**
    * End a turn of a session: no later call of the turn will bring the files the pages of its calls link, so their
-   * stream sessions stop waiting for them (see `session.ts`).
+   * stream sessions stop waiting for them (see `session.ts`), and its abandoned calls, which will never end, are
+   * dropped.
    * @param sessionId - the session whose turn ended.
    */
   endTurn(sessionId: string): void {
-    for (const call of this.calls.values()) {
+    for (const call of [...this.calls.values()]) {
       if (call.sessionId !== sessionId) continue
+      if (this.abandoned(call)) { this.drop(call); continue }
       call.turnOver = true
       call.stream?.release()
     }

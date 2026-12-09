@@ -14,7 +14,7 @@ function streaming(text: string): PartialArguments {
 }
 
 describe('creations', () => {
-  it('drafts the html boards the call names, laid out as the Host lays them out', () => {
+  it('drafts the html boards the call names, laid out as the Host lays them out, empty until their entry is written', () => {
     const args = streaming(JSON.stringify({
       title: 'Site',
       boards: [
@@ -33,7 +33,12 @@ describe('creations', () => {
       { id: 'home', name: 'Home', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0, text: '<h1>Hi</h1>', scriptBuilt: false },
       { id: 'phone', name: 'phone', kind: 'html', entry: 'phone.html', width: 390, height: 844, x: 1440, y: 0, text: '<p>Phone', scriptBuilt: false },
       { id: 'placed', name: 'placed', kind: 'html', entry: 'placed.htm', width: 1280, height: 800, x: 5000, y: 40, text: '', scriptBuilt: false },
+      { id: 'unwritten', name: 'unwritten', kind: 'html', entry: 'later.html', width: 1280, height: 800, x: 6440, y: 0, text: '', scriptBuilt: false },
     ])
+    // Boards named before any file show at once; a JSX entry counts as script-built before it is written.
+    const early = streaming('{"title":"Site","boards":[{"id":"desktop","entry":"index.html"},{"id":"app","entry":"app.jsx","kind":"html"}],"files":[')
+    expect(callDraft('artifact_create', early, DEFAULTS).boards.map(board => [board.id, board.text, board.scriptBuilt]))
+      .toEqual([['desktop', '', false], ['app', '', true]])
     expect([...draft.files.keys()]).toEqual(['index.html', 'phone.html', 'placed.htm'])
     expect(draft.writing).toBe('placed.htm')
   })

@@ -114,12 +114,14 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   const builds: LiveBuilds = new LiveBuilds({
     openCall: (call) => {
       if (call.text.toolName === 'artifact_create') {
-        // A creation retried after a failed one takes the failed one's canvas.
-        const failed = tabsOfSession().find((tab) => {
+        // A creation retried after a failed one, or after one whose model request broke and was retried, takes the
+        // earlier one's canvas.
+        const replaced = tabsOfSession().find((tab) => {
+          if (call.supersedes.some(callId => tab.contentId === callAddress(callId))) return true
           const earlier = liveOf(tab.contentId)
           return earlier?.phase === 'failed' && earlier.text.toolName === 'artifact_create'
         })
-        ctx.sidebarRight.openResource(callAddress(call.callId), failed === undefined ? {} : { replaceTab: failed.tabId })
+        ctx.sidebarRight.openResource(callAddress(call.callId), replaced === undefined ? {} : { replaceTab: replaced.tabId })
         return
       }
       const shown = tabOf(call.artifact as string)

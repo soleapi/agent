@@ -984,6 +984,17 @@
   pointer-events: none;
 }
 
+/* A running creation that has named no board yet, centred on its canvas. */
+.liveWriting {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 14px;
+  pointer-events: none;
+}
+
 .liveTitle {
   min-width: 0;
   overflow: hidden;

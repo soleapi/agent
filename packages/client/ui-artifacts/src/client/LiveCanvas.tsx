@@ -134,6 +134,11 @@ export interface LiveCanvasInput extends PropsLocale<typeof NS> {
 export interface LiveCanvas {
   /** The view's call's draft boards; empty before the Host's board defaults load. */
   readonly draft: CallDraft
+  /**
+   * While the view's call is a running creation without a draft board, a writing state to centre on the canvas: it
+   * names the file being written, if any; null otherwise.
+   */
+  readonly placeholder: ReactNode
   /** Boards of a creation still waiting for their frame to be drawn. */
   readonly pending: ReadonlySet<string>
   /**
@@ -178,12 +183,15 @@ function layerKey(call: LiveCall, board: string): string {
  * finished drawing the board, so one board shows one call's drawing at a time. A draft frame whose units wait for its
  * call to be written (see `build/session.ts`) never shows its page: it stays hidden while the board shows an earlier
  * call's drawing or the published frame of an earlier version, and otherwise covers the board, naming the file being
- * written while the call's arguments stream, so a creation's board never shows its unstyled draft. The camera follows
+ * written while the call's arguments stream, or only that the call is being written before it reaches a file, so a
+ * creation's board never shows its unstyled draft. A creation's board shows from the moment the call names it; before
+ * that, the canvas shows a centred writing state instead of no board (`placeholder`). The camera follows
  * the animation from the start of each call until the user moves the view or works with the boards; the Follow button
  * resumes it while the animation plays, and the Skip animation button ends every animation of the artifact at once.
  * @param input - the registry, the calls, the version on screen, frame loads, hub, theme, canvas geometry, size
  *   handler, and copy.
- * @returns the drafts, the pending boards, the board layers, the overlay, the label extras, the camera, and the buttons.
+ * @returns the drafts, the writing state, the pending boards, the board layers, the overlay, the label extras, the
+ *   camera, and the buttons.
  */
 export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | undefined {
   const call = input?.live.call
@@ -305,6 +313,13 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   const shownLayer = (board: string, layers: readonly Layer[]): Layer | undefined =>
     layers.find(item => !held(item.call, item.part)) ?? layers.find(item => !input.shown.has(board) || onScreen(item.call))
   const writer = calls.findLast(item => item.phase === 'running' && !item.written)
+  // A cover names the file being written, else, while a call is being written, says only that.
+  const writingLabel = (path: string | undefined, writes: boolean): string | null =>
+    path !== undefined ? t('buildWriting', { path }) : writes ? t('buildWritingStart') : null
+  const draft = drafts.get(call) as CallDraft
+  const placeholder = call.text.toolName === 'artifact_create' && call.phase === 'running' && draft.boards.length === 0
+    ? <div className={css.liveWriting} role="status">{writingLabel(call.text.writing, true)}</div>
+    : null
   const layer = (board: ArtifactBoard): ReactNode => {
     const layers = layersOf(board.id)
     if (layers.length === 0) return null
@@ -330,7 +345,7 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
             theme={theme} interval={settings.updateInterval} build={{ unitLimit: settings.unitLimit, minSize: MIN_UNIT_SIZE }}
             onPageSize={sizes} />
           {(covered || writing !== undefined) && (
-            <div className={css.draftWriting}>{writing === undefined ? null : t('buildWriting', { path: writing })}</div>
+            <div className={css.draftWriting}>{writingLabel(writing, covered && writer !== undefined)}</div>
           )}
         </div>
       )
@@ -341,7 +356,8 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       onClick={() => { for (const item of stages) item.stop() }}>{t('buildSkip')}</Button>
   )
   return {
-    draft: drafts.get(call) as CallDraft,
+    draft,
+    placeholder,
     pending,
     layer,
     overlay: playing ? <BuildOverlay sessions={stages} boards={boardsOf} zoom={input.zoom} t={t} /> : null,

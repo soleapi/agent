@@ -123,7 +123,8 @@ interface PendingAsk {
  *
  * A live call of `builds` plays its build animation in the view (see `LiveCanvas.tsx`): the call the view's `callId`
  * names, or the newest live edit of its artifact, after the earlier calls of the artifact whose drawing still plays.
- * Before a creating call's artifact exists, the view is its canvas alone, with its draft boards; the same canvas then
+ * Before a creating call's artifact exists, the view is its canvas alone, with its draft boards, or a centred writing
+ * state while the call has named none; the same canvas then
  * shows the published boards, so nothing reloads. The version a live call published replays the boards its drafts
  * could not show: boards that build themselves by script and, for an edit by text replacement, every html board whose
  * entry the call did not write whole, comparing against the units the page had before.
@@ -518,6 +519,7 @@ export function ArtifactView(
                     zoom={{ value: zoom, run }} onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
                 )}
                 {...liveCanvasProps} t={t} />
+              {shownLive.placeholder}
             </div>
           </div>
           {null}

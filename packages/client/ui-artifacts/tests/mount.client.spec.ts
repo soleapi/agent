@@ -254,6 +254,15 @@ it('shows a creation and every later edit of its artifact, in this turn or a lat
     builds.report({ callId: 'broken', sessionId: 's', phase: 'failed', written: false, text: text('artifact_create') })
     builds.report({ callId: 'retry', sessionId: 's', phase: 'running', written: false, text: text('artifact_create') })
     expect(b.openResource).toHaveBeenLastCalledWith(callAddress('retry'), { replaceTab: 'failed' })
+    // A creation of a retried model request takes the canvas of the call the broken request left, whose card unmounted.
+    b.openTabs.set([{ sessionId: 's', tabId: 'cut', kind: 'artifact', contentId: callAddress('cut') }])
+    const unwatch = builds.watch('cut')
+    builds.report({ callId: 'cut', sessionId: 's', turn: 5, phase: 'running', written: false, text: text('artifact_create') })
+    unwatch()
+    builds.report({ callId: 'again', sessionId: 's', turn: 5, phase: 'running', written: false, text: text('artifact_create') })
+    expect(b.openResource).toHaveBeenLastCalledWith(callAddress('again'), { replaceTab: 'cut' })
+    expect(builds.call('cut')).toBeUndefined()
+    expect(b.openTabs.getSnapshot().map(tab => tab.contentId)).toEqual([callAddress('again')])
   } finally {
     vi.unstubAllGlobals()
     await b.ctx.fiber.dispose()

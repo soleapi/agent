@@ -513,4 +513,15 @@ describe('with live builds', () => {
     render(live({ phase: 'result', block: { isError: false, content: [], meta: META } }, builds, open, 'old'))
     expect(builds.call('old')).toBeUndefined()
   })
+
+  it('reports its call\'s turn, and leaves the call abandoned when it unmounts before the call ends', () => {
+    const { builds, openCall } = registry()
+    const broken = render(live({ phase: 'preparing', block: { args: PartialArguments.EMPTY, turn: 2 } }, builds, vi.fn(), 'broken'))
+    expect(builds.call('broken')!.turn).toBe(2)
+    // The transcript drops the call of the broken request; the retried request's call takes over.
+    broken.unmount()
+    render(live({ phase: 'preparing', block: { args: PartialArguments.EMPTY, turn: 2 } }, builds, vi.fn(), 'retry'))
+    expect([builds.call('broken'), builds.call('retry')!.supersedes]).toEqual([undefined, ['broken']])
+    expect(openCall).toHaveBeenLastCalledWith(builds.call('retry'))
+  })
 })

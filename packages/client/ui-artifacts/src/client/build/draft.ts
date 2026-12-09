@@ -1,7 +1,8 @@
 /**
  * Draft boards of a running call: the html boards whose entry the call is writing whole, laid out as the published
  * version will lay them out, each with the text written so far. An `artifact_create` call drafts every html board it
- * names, or, before it names boards, the board the Host makes for an artifact without boards; an `artifact_edit` call
+ * names as soon as it names it, with an empty page until it reaches the board's entry, or, before it names boards, the
+ * board the Host makes for an artifact without boards once it writes that board's entry; an `artifact_edit` call
  * drafts each html board whose entry it writes whole with `write`, at the board's place in the version it edits. Edits by
  * `old_text` and `new_text` draft nothing; their changes are replayed once the version is published.
  */
@@ -271,8 +272,10 @@ export function draftOf(
     boards = fallback === undefined ? [] : [fallback]
   }
   const drafts = boards.flatMap((board): DraftBoard[] => {
+    if (board.kind !== 'html') return []
     const html = written.get(board.entry)
-    if (board.kind !== 'html' || html === undefined) return []
+    // A board a creation names shows from then on, empty until the call reaches its entry.
+    if (html === undefined) return editing ? [] : [{ ...board, text: '', scriptBuilt: scriptBuilt(board.entry, '', false) }]
     // The entry is complete once another file follows it, or the argument after the files began.
     const complete = writing !== board.entry || call.filesEnded
     return [{ ...board, text: html, scriptBuilt: scriptBuilt(board.entry, html, complete) }]
