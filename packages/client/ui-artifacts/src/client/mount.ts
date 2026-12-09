@@ -158,7 +158,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     inject: (): ArtifactTabInjected => ({ hooks: { ...hooks, pageHeightLimit: config.pageHeightLimit }, data, builds, discuss: ctx.get('conversation') === undefined ? undefined : discuss }),
   }, ArtifactTab))
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks, builds }),
+    name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks, data, builds }),
   }, ArtifactTabTitle))
 
   // An artifact shows in the tab already showing it, else in the canvas its live creation opened.

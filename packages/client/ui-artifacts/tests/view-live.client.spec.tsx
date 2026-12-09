@@ -233,14 +233,35 @@ describe('a call canvas tab', () => {
     expect(title()).toBe('Published')
   })
 
+  it('keeps the artifact\'s title while the call runs, after it publishes, and once the call is no longer live', async () => {
+    const { builds } = await registry()
+    builds.report(report('c', { text: text({ title: 'Tidewell 落地页' }) }))
+    const { data } = fakeData({ 1: by('c', 1, { 'index.html': SCRIPTED }) })
+    const titled = (artifacts: LibrarySnapshot['artifacts'], live: LiveBuilds | undefined) => {
+      const props = { useTabInfo: tabInfo(CALL), useLibrary: library(artifacts), data, builds: live, sessionId: 's' as SessionId }
+      return <h6><ArtifactTabTitle {...props as Partial<ArtifactTabTitleProps> as ArtifactTabTitleProps} /></h6>
+    }
+    const shown = render(titled(null, builds))
+    expect(title()).toBe('Tidewell 落地页')
+    // Published before the library lists it, then listed.
+    act(() => { builds.report(report('c', { phase: 'published', written: true, text: text({ title: 'Tidewell 落地页' }), published: { id: ID, version: 1 } })) })
+    expect(title()).toBe('Tidewell 落地页')
+    const listed = [{ ...snapshot(1, [], {}, 'agent', 'Tidewell 落地页').artifact, sessionId: 's' }]
+    shown.rerender(titled(listed, builds))
+    expect(title()).toBe('Tidewell 落地页')
+    // A Client that no longer knows the call, as after a reload, finds the artifact the call created.
+    shown.rerender(titled(listed, undefined))
+    await vi.waitFor(() => { expect(title()).toBe('Tidewell 落地页') })
+  })
+
   it('finds the artifact a call no longer live created among the session\'s artifacts', async () => {
     const { data } = fakeData({ 1: by('c', 1, { 'index.html': '<h1>Hi</h1>' }) })
     const failing = vi.fn(async () => { throw new Error('offline') })
     const record = (id: string, sessionId = 's') => ({ ...snapshot(1, [], {}).artifact, id: id as typeof ID, sessionId })
     tab(CALL, [record('art_k1_broken00'), record('art_k1_other000', 'other'), record(ID)], { ...data, versions: async (id: string) => id === ID ? await data.versions(id) : await failing() })
     await screen.findByTitle('Home')
-    // The title names only an artifact the call published live; otherwise it keeps the tab's own.
-    expect(title()).toBe('Artifact')
+    // The title names the artifact the call created, as the body found it.
+    expect(title()).toBe('Todo')
     cleanup()
     tab('dsh-resource://artifact/call/unknown', [record(ID)], data)
     expect(await screen.findByText(en.missing)).toBeTruthy()

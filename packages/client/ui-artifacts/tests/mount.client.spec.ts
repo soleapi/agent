@@ -136,7 +136,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     data.openLink('https://example.com/')
     data.openLink('javascript:alert(1)')
     expect(opened.mock.calls).toEqual([['https://example.com/', '_blank', 'noopener,noreferrer']])
-    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object, builds: expect.any(LiveBuilds) as object })
+    expect(entry(b.ctx, 'sidebar.right.pane.tab.title', ArtifactTabTitle)!.inject!()).toEqual({ hooks: expect.objectContaining({ library: expect.anything() as object }) as object, data: expect.anything() as object, builds: expect.any(LiveBuilds) as object })
     const channel = { port: undefined as MessagePort | undefined }
     const target = { postMessage: (_message: object, _origin: string, transfer: MessagePort[]) => { channel.port = transfer[0] } }
     const link = data.hub.connect('a', target as Pick<Window, 'postMessage'> as Window, 'n', { mode: 'interactive', handlers: { onDiagnostic: vi.fn(), onOpenLink: vi.fn(), onAsk: vi.fn(), onPageSize: vi.fn(), onInput: vi.fn() } })

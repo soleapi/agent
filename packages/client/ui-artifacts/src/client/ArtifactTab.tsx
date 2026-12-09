@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { parseArtifactAddress, parseCallAddress } from './address.ts'
 import { ArtifactView } from './ArtifactView.tsx'
-import type { LiveBuilds } from './build/live.ts'
+import type { LiveBuilds, LiveCall } from './build/live.ts'
 import type { ArtifactData } from './data.ts'
 import type { LibrarySnapshot } from './library-source.ts'
 import { useLiveCall } from './LiveCanvas.tsx'
@@ -64,6 +64,38 @@ function useCallArtifact(
   return found !== undefined && found.callId === callId ? found.id : undefined
 }
 
+/** What a tab's address shows: the call a call canvas names, its live call, and the artifact. */
+interface TabArtifact {
+  /** The call a call canvas address names; undefined for an artifact address. */
+  readonly callId: string | undefined
+  readonly live: LiveCall | undefined
+  /** The artifact the call created when the call is not live: undefined while searching, null when none. */
+  readonly created: string | null | undefined
+  /** The artifact the tab shows, once known. */
+  readonly id: string | undefined
+}
+
+/**
+ * Resolve the artifact a tab shows: the one an artifact address names, or for a call canvas the one its live call
+ * published, else the one the call created; the tab's body and title share this resolution.
+ * @param address - the tab's address.
+ * @param builds - the live calls; absent where no build plays.
+ * @param sessionId - the tab's session.
+ * @param artifacts - the library listing, or null before it arrives.
+ * @param data - data access.
+ * @returns the call, its live call, and the artifact.
+ */
+function useTabArtifact(
+  address: string, builds: LiveBuilds | undefined, sessionId: string, artifacts: readonly ArtifactRecord[] | null | undefined,
+  data: ArtifactData,
+): TabArtifact {
+  const callId = parseCallAddress(address)
+  const live = useLiveCall(builds, callId, undefined)
+  const created = useCallArtifact(callId, live !== undefined, sessionId, artifacts, data)
+  const id = callId === undefined ? parseArtifactAddress(address) : live?.published?.id ?? created ?? undefined
+  return { callId, live, created, id }
+}
+
 /** Registration shares of the tab body. */
 export type ArtifactTabProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<typeof NS> & InjectFace<ArtifactTabInjected>
 
@@ -83,11 +115,8 @@ export function ArtifactTab(
   const theme = useTheme(snapshot => snapshot.active.colorScheme)
   const { tab, panel } = useTabInfo()
   const { actions, navigation: { address } } = tab
-  const callId = parseCallAddress(address)
-  const live = useLiveCall(builds, callId, undefined)
   const artifacts = useLibrary(snapshot => snapshot.artifacts)
-  const created = useCallArtifact(callId, live !== undefined, sessionId, artifacts, data)
-  const id = callId === undefined ? parseArtifactAddress(address) : live?.published?.id ?? created ?? undefined
+  const { callId, live, created, id } = useTabArtifact(address, builds, sessionId, artifacts, data)
   const head = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.head)
   const openComments = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.openComments)
   const layoutRevision = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.layoutRevision)
@@ -109,18 +138,19 @@ export function ArtifactTab(
 
 /** Registration shares of the tab title. */
 export type ArtifactTabTitleProps = PropsRuntime<'sidebar.right.pane.tab.title'>
-  & InjectFace<{ readonly hooks: Pick<ArtifactTabInjected['hooks'], 'library'>; readonly builds?: LiveBuilds | undefined }>
+  & InjectFace<Pick<ArtifactTabInjected, 'data' | 'builds'> & { readonly hooks: Pick<ArtifactTabInjected['hooks'], 'library'> }>
 
 /**
- * Title the tab with the artifact's newest title; a call canvas takes its call's title while the call runs.
- * @param props - tab navigation, the library mirror, and live calls.
+ * Title the tab with the artifact's newest title. A call canvas takes its call's title until the library lists the
+ * artifact the call published, and resolves its artifact as the tab's body does, so it keeps the artifact's title once
+ * the call is no longer live.
+ * @param props - tab navigation, the session, the library mirror, data access, and live calls.
  * @returns the title text.
  */
-export function ArtifactTabTitle({ useTabInfo, useLibrary, builds }: ArtifactTabTitleProps) {
+export function ArtifactTabTitle({ useTabInfo, useLibrary, data, builds, sessionId }: ArtifactTabTitleProps) {
   const tab = useTabInfo().tab
-  const callId = parseCallAddress(tab.navigation.address)
-  const live = useLiveCall(builds, callId, undefined)
-  const id = callId === undefined ? parseArtifactAddress(tab.navigation.address) : live?.published?.id
-  const title = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.title)
+  const artifacts = useLibrary(snapshot => snapshot.artifacts)
+  const { live, id } = useTabArtifact(tab.navigation.address, builds, sessionId, artifacts, data)
+  const title = artifacts?.find(artifact => artifact.id === id)?.title
   return <>{title ?? live?.text.title ?? tab.title}</>
 }
