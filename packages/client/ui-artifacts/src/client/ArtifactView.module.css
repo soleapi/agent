@@ -980,7 +980,8 @@
   display: grid;
   place-items: center;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 14px;
+  /* Readable at every canvas zoom, as the selection outlines are. */
+  font-size: calc(14px / var(--artifact-zoom, 1));
   pointer-events: none;
 }
 
