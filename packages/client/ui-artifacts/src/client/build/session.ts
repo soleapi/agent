@@ -21,7 +21,9 @@
  * arrive, the session is released, or the link wait passes after its call was written, so its unstyled page is never
  * drawn. A replayed board settles
  * from its first report; it then shows the units that did not change at once, which also ends the page's hold, and
- * replays the others. Once every board settled, the session expects no more units.
+ * replays the others. A streamed board given the units its page had before the call (see
+ * {@link BuildBoardHandle.compare}) also shows its unchanged units at once when it settles and draws only the others.
+ * Once every board settled, the session expects no more units.
  */
 import type { FrameBuildHandlers, FrameLink } from '../frame/bridge.ts'
 import { BuildScheduler, type BuildBoard, type BuildFrame, type BuildPalette, type BuildTiming } from './scheduler.ts'
@@ -329,11 +331,20 @@ export interface BuildBoardHandle extends FrameBuildHandlers {
    * @param lacking - whether files are missing.
    */
   readonly lacking: (lacking: boolean) => void
+  /**
+   * Give the board the units its page had before the call, such as the published page an edit rewrites whole: once the
+   * board settles, units that did not change against them show at once and only the others are drawn. Units given
+   * after the board settled are ignored, so its units are then all drawn.
+   * @param units - the earlier units, or undefined when they could not be read, which draws every unit.
+   */
+  readonly compare: (units: readonly BuildUnit[] | undefined) => void
 }
 
 interface BoardState {
   readonly spec: BuildBoard
   readonly options: BuildBoardOptions
+  /** Units of the page before the call or edit; only units that changed against them are drawn. */
+  previous: readonly BuildUnit[] | undefined
   link: FrameLink | undefined
   /** Units reported before the board settled. */
   readonly pending: Map<string, BuildUnit>
@@ -425,7 +436,7 @@ export class BuildSession implements BuildFrames {
     const id = this.stage.board(board.id)
     const spec = { ...board, id }
     const state: BoardState = {
-      spec, options, link: undefined, pending: new Map(), settled: this.over,
+      spec, options, previous: options.previous, link: undefined, pending: new Map(), settled: this.over,
       replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), drawn: new Set(),
       lacking: false,
     }
@@ -458,6 +469,9 @@ export class BuildSession implements BuildFrames {
         state.cancelSettle?.()
         state.cancelSettle = undefined
         this.watchLinks()
+      },
+      compare: (units) => {
+        if (!state.settled) state.previous = units
       },
     }
   }
@@ -595,14 +609,17 @@ export class BuildSession implements BuildFrames {
   private settle(state: BoardState): void {
     state.settled = true
     const units = [...state.pending.values()].sort(documentOrder)
-    const changed = state.options.previous === undefined ? new Set(units.map(unit => unit.id)) : changedUnits(state.options.previous, units)
+    const changed = state.previous === undefined ? new Set(units.map(unit => unit.id)) : changedUnits(state.previous, units)
     state.replayed = changed
     const replayed = units.filter(unit => changed.has(unit.id))
     for (const unit of replayed) state.drawn.add(unit.id)
+    const unchanged = units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 }))
     if (this.options.mode === 'replay') {
       // The first reveal also ends the page's hold, so it is sent even when every unit replays.
-      this.reveal(state, units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
+      this.reveal(state, unchanged)
       this.seat.board(state.spec, state.options.frame, this.options.zoom())
+    } else if (unchanged.length > 0) {
+      this.reveal(state, unchanged)
     }
     this.seat.units(state.spec.id, replayed, [], this.options.zoom())
     this.completeSettled()

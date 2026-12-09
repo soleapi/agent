@@ -11,6 +11,7 @@ import { ArtifactView } from '../src/client/ArtifactView.tsx'
 import type { LibrarySnapshot } from '../src/client/library-source.ts'
 import type { CallText } from '../src/client/build/draft.ts'
 import { createBuildAnimation, LiveBuilds, type CallReport } from '../src/client/build/live.ts'
+import type { BuildSession } from '../src/client/build/session.ts'
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
 import type { DraftFrameProps } from '../src/client/DraftFrame.tsx'
 import type { FrameLink } from '../src/client/frame/bridge.ts'
@@ -160,6 +161,19 @@ describe('a published version', () => {
     expect(builds.animation.enabled()).toBe(false)
   })
 
+  it('compares an edit that rewrites a page whole with the page on screen', async () => {
+    const { builds } = await registry()
+    const { data, connect: hubConnect } = fakeData({ 1: by('c', 1, { 'index.html': '<h1>Hi</h1>' }) })
+    render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} builds={builds} data={data} t={t} />)
+    await connect('Home')
+    const link = hubConnect.mock.results.at(-1)!.value as FrameLink
+    act(() => {
+      builds.report(report('e', { text: text({ toolName: 'artifact_edit', artifact: ID, written: new Map([['index.html', '<h1>Hello</h1>']]) }) }))
+    })
+    expect(document.querySelector('[data-draft="home"]')).not.toBeNull()
+    expect(link.scan).toHaveBeenCalled()
+  })
+
   it('replays the units an edit changed, against the units the frame showed before', async () => {
     const { builds } = await registry()
     const { data, connect: hubConnect } = fakeData({
@@ -201,6 +215,96 @@ describe('a published version', () => {
     await act(async () => { answer(undefined) })
     await screen.findByTitle('Home')
     expect(builds.call('e')!.replayed).toBe(false)
+  })
+})
+
+describe('replaying the build', () => {
+  const PAGE = '<h1>Hi</h1><p>Body</p>'
+  const unit = (id: string, y: number) => ({ id, kind: 'paragraph' as const, x: 0, y, width: 400, height: 30, text: 20, digest: '00000000' })
+
+  it('replays every unit of the version on screen from a blank board, with the cursors, the camera, and Skip animation', async () => {
+    const { builds, advance } = await registry()
+    const { data, connect: hubConnect } = fakeData({ 1: by('x', 1, { 'index.html': PAGE }) })
+    render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} builds={builds} data={data} t={t} />)
+    await connect('Home')
+    // The overflow menu offers it as well as the tools bar.
+    fireEvent.click(screen.getByRole('button', { name: en.more }))
+    expect(screen.getByRole('menuitem', { name: en.replayBuild })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    const replay = screen.getByRole('button', { name: en.replayBuild })
+    fireEvent.mouseDown(replay)
+    fireEvent.click(replay)
+    // The page is rebuilt held for the replay, while the page shown so far stays over it.
+    expect(screen.queryByRole('button', { name: en.replayBuild })).toBeNull()
+    expect(screen.getByRole('button', { name: en.buildSkip })).toBeTruthy()
+    await connect('Home')
+    const call = hubConnect.mock.calls.at(-1)!
+    const handlers = call[4]!
+    const link = hubConnect.mock.results.at(-1)!.value as FrameLink
+    act(() => {
+      handlers.onUnits({ units: [unit('0:h1', 0), unit('1:p', 40)], removed: [] })
+      advance(500)
+    })
+    // Every unit is drawn: none shows at once, so the first reveal only ends the page's hold.
+    expect(vi.mocked(link.reveal).mock.calls[0]![0]).toEqual([])
+    expect(document.querySelector('[data-build-overlay]')).not.toBeNull()
+    act(() => { advance(1000) })
+    // Moving the view stops the camera; Follow resumes it.
+    fireEvent.pointerDown(screen.getByRole('group', { name: en.canvasLabel }), { button: 1, clientX: 10, clientY: 10, pointerId: 1 })
+    fireEvent.pointerMove(screen.getByRole('group', { name: en.canvasLabel }), { buttons: 4, clientX: 40, clientY: 40, pointerId: 1 })
+    fireEvent.pointerUp(screen.getByRole('group', { name: en.canvasLabel }), { button: 1, clientX: 40, clientY: 40, pointerId: 1 })
+    const follow = screen.queryByRole('button', { name: en.buildFollow })
+    if (follow !== null) fireEvent.click(follow)
+    fireEvent.click(screen.getByRole('button', { name: en.buildSkip }))
+    expect(link.endBuild).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: en.buildSkip })).toBeNull()
+    expect(screen.getByRole('button', { name: en.replayBuild })).toBeTruthy()
+    // Replayed again from the overflow menu.
+    fireEvent.click(screen.getByRole('button', { name: en.more }))
+    fireEvent.click(screen.getByRole('menuitem', { name: en.replayBuild }))
+    expect(screen.getByRole('button', { name: en.buildSkip })).toBeTruthy()
+    // Turning the animation off ends the replay and takes the button away.
+    act(() => { builds.setAnimation(false) })
+    expect(screen.queryByRole('button', { name: en.buildSkip })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.replayBuild })).toBeNull()
+  })
+
+  it('offers no replay where no build animates, on a version without pages, or outside the canvas', async () => {
+    const { builds } = await registry()
+    const { data } = fakeData({ 1: by('x', 1, { 'index.html': PAGE }) })
+    const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} data={data} t={t} />)
+    await screen.findByTitle('Home')
+    expect(screen.queryByRole('button', { name: en.replayBuild })).toBeNull()
+    view.rerender(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} builds={builds} data={data} t={t} />)
+    expect(screen.getByRole('button', { name: en.replayBuild })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.viewFill }))
+    expect(screen.queryByRole('button', { name: en.replayBuild })).toBeNull()
+    cleanup()
+    const reduced = new LiveBuilds({
+      openCall: vi.fn(), settings: () => ABSENT_BUILD_SETTINGS, animation: createBuildAnimation(createSnapshotStore<unknown>(true)),
+      defaults: async () => ({ width: 1280, height: 800, gap: 80 }), clock: fakeClock().clock, reducedMotion: () => true,
+      palette: BUILD_PALETTE,
+    })
+    render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} builds={reduced} data={data} t={t} />)
+    await screen.findByTitle('Home')
+    expect(screen.queryByRole('button', { name: en.replayBuild })).toBeNull()
+  })
+
+  it('ends a replay when the view closes', async () => {
+    const { builds } = await registry()
+    const { data } = fakeData({ 1: by('x', 1, { 'index.html': PAGE }) })
+    const view = render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={1} builds={builds} data={data} t={t} />)
+    await connect('Home')
+    const started: BuildSession[] = []
+    const rebuild = builds.rebuild.bind(builds)
+    builds.rebuild = (zoom) => {
+      const session = rebuild(zoom)
+      started.push(session)
+      return session
+    }
+    fireEvent.click(screen.getByRole('button', { name: en.replayBuild }))
+    view.unmount()
+    expect(started.map(session => session.finished)).toEqual([true])
   })
 })
 

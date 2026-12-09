@@ -80,7 +80,7 @@ function view(fields: Partial<ViewInput> = {}): ViewInput {
   return {
     base: undefined, version: undefined, shown: new Set(), loaded: new Set(), hub: {} as FrameHub, theme: 'light',
     boxes: () => new Map([['main', { x: 0, y: 0, width: 1280, height: 800 }]]), zoom: () => 0.5, onPageSize: vi.fn(),
-    fit: vi.fn(), ...fields,
+    fit: vi.fn(), scan: vi.fn(async () => undefined), ...fields,
   }
 }
 
@@ -255,7 +255,7 @@ describe('calls in a row', () => {
   const main: ArtifactBoard = { id: 'main', name: 'Site', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0 }
 
   /** A creation drawing six units, published as version 1, then an edit that writes the same page whole. */
-  async function twoCalls() {
+  async function twoCalls(scan: LiveCanvasInput['scan'] = vi.fn(async () => undefined)) {
     const { builds, advance } = await registry()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     builds.report(report('a'))
@@ -269,7 +269,7 @@ describe('calls in a row', () => {
       advance(1000)
       builds.report(report('a', { phase: 'published', published: { id: 'art_a', version: 1 } }))
     })
-    const onScreen = view({ base, version: 1, shown: new Set(['main']), loaded: new Set(['main']) })
+    const onScreen = view({ base, version: 1, shown: new Set(['main']), loaded: new Set(['main']), scan })
     shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={onScreen} out={out} />)
     act(() => { advance(500) })
     act(() => {
@@ -299,14 +299,17 @@ describe('calls in a row', () => {
     expect(screen.getByRole('button', { name: 'Skip animation' })).toBeDefined()
     while (!a.stream!.finished) act(() => { advance(100) })
     expect(first.revealed()).toHaveLength(6)
-    // The board keeps showing the published version while the edit is still written.
+    // The board keeps showing the creation's drawing while the edit is still written; the edit's draft stays hidden.
     act(() => { advance(2000) })
-    expect([layers(), second.revealed()]).toEqual([[['true', 'true']], []])
+    expect([layers(), second.revealed()]).toEqual([[[null, null], ['true', 'true']], []])
     act(() => {
       builds.report(report('b', { written: true, text: b.text }))
       advance(500)
     })
-    // Once written, the edit's draft shows, and the same cursors draw its units.
+    // Once written and planned, the edit's draft paints under the creation's drawing for two display frames, then
+    // shows, and the same cursors draw its units.
+    expect(layers()).toEqual([[null, null], [null, null]])
+    act(() => { advance(50) })
     expect(layers()).toEqual([[null, null]])
     act(() => {
       builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 }, text: b.text }))
@@ -317,19 +320,55 @@ describe('calls in a row', () => {
     expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
   })
 
-  it('covers a held draft whose version the published frame already shows, until its units are planned', async () => {
+  it('never covers a board that showed a page with a held draft, and keeps its published page until the draft is ready', async () => {
     const { builds, advance, shown, out, onScreen } = await twoCalls()
     const b = builds.call('b')!
     while (!builds.call('a')!.stream!.finished) act(() => { advance(100) })
     act(() => {
       builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 }, text: b.text }))
     })
-    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={{ ...onScreen, version: 2 }} out={out} />)
+    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={{ ...onScreen, version: 2, loaded: new Set() }} out={out} />)
+    // The held draft stays hidden, with no white cover over the page the board showed, and the published frame keeps
+    // the page it showed before its next document.
     const held = shown.container.querySelector('[data-held]')!
-    // The edit is written, so its cover names no file.
-    expect([held.getAttribute('data-waiting'), held.textContent]).toEqual([null, ''])
+    expect(held.getAttribute('data-waiting')).toBe('true')
+    expect(out.current!.defer('main')).toBe(true)
     act(() => { advance(2100) })
+    // Planned, the draft paints for two display frames before the published frame may take the new document.
     expect(shown.container.querySelector('[data-held]')).toBeNull()
+    act(() => { advance(100) })
+    expect(out.current!.defer('main')).toBe(false)
+  })
+
+  it('keeps the earlier call\'s drawing on the board until the later call\'s draft painted the unchanged parts', async () => {
+    const scan = vi.fn(async () => [unit('0:p', 0)])
+    const { builds, advance, shown } = await twoCalls(scan)
+    await act(async () => {})
+    // The edit rewrites the published page whole, so it compares its draft with that page.
+    expect(scan).toHaveBeenCalledWith('main')
+    const a = builds.call('a')!
+    const b = builds.call('b')!
+    const second = fakeLink()
+    act(() => {
+      frames.findLast(props => props.artifact === 'b')!.handle.attach(second.link)
+      frames.findLast(props => props.artifact === 'b')!.handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40)], removed: [] })
+    })
+    while (!a.stream!.finished) act(() => { advance(100) })
+    const layers = (): (string | null)[][] => [...shown.container.querySelectorAll('[data-board="main"] > div')]
+      .map(layer => [layer.getAttribute('data-waiting'), layer.getAttribute('data-under')])
+    // The creation finished drawing, yet its drawing stays shown over the edit's hidden, held draft.
+    expect(layers()).toEqual([[null, null], ['true', null]])
+    act(() => {
+      builds.report(report('b', { written: true, text: b.text }))
+      advance(416)
+    })
+    // Planned, the edit's draft shows the unchanged part at once and paints under the creation's drawing.
+    expect([layers(), second.revealed()]).toEqual([[[null, null], [null, 'true']], ['0:p']])
+    act(() => { advance(50) })
+    // Painted, it takes the board over, and the cursors draw only the changed part.
+    expect(layers()).toEqual([[null, null]])
+    act(() => { advance(10_000) })
+    expect(second.revealed()).toEqual(['0:p', '1:p'])
   })
 
   it('holds a page that links a stylesheet the artifact lacks until a later call writes it, then draws its styled units', async () => {

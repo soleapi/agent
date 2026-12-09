@@ -185,6 +185,19 @@
   background: #fff;
 }
 
+/* The document a board showed before its new one, kept over the new one until that one shows its page. */
+.frameOutgoing {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+  pointer-events: none;
+}
+
 .frameStopped {
   display: grid;
   place-items: center;
@@ -417,6 +430,14 @@
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: var(--dsw-elevation-panel);
   transform: translateX(-50%);
+}
+
+/* Replay build: its icon and label, as tall as the bar's other controls. */
+.replayButton {
+  flex: none;
+  gap: 4px;
+  padding: 0 8px 0 6px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .toolButton {
@@ -939,13 +960,16 @@
 /* A draft board's frame over the published one, faded out once the published page has rendered. */
 .boardLayers {
   position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
 }
 
+/* The shown draft layer is over every other layer and over the published frames. */
 .draftLayer {
   position: absolute;
   inset: 0;
+  z-index: 3;
   transition: opacity 0.25s ease;
 }
 
@@ -959,8 +983,14 @@
   visibility: hidden;
 }
 
-/* A call's draft whose units wait for the call to be written stays covered, frame and all, on the board's white, so
-   the page being written never shows before it is drawn. */
+/* A later call's draft that is ready to draw paints under the earlier call's shown draft, whose opaque frame covers
+   it, so it already shows its page when the earlier draft goes. */
+.draftLayer[data-under] {
+  z-index: 2;
+}
+
+/* A call's draft whose units wait for the call to be written, on a board with nothing drawn yet, stays covered, frame
+   and all, on the board's white, so the page being written never shows before it is drawn. */
 .draftLayer[data-held] {
   background: #fff;
 }

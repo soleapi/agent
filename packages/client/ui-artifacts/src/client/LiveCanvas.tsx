@@ -1,7 +1,8 @@
 /**
  * How an artifact view shows its live calls (see `build/live.ts`): which calls it shows, their draft boards and their
- * frames over the published ones, the boards still waiting for their frame to be drawn, the cursors over the canvas,
- * the camera that follows them, and the Follow and Skip animation buttons.
+ * frames over the published ones, the boards still waiting for their frame to be drawn, and the deferral of the next
+ * published page while a draft is not ready; and how a canvas plays build animations, of live calls or of a replay the
+ * user started: the cursors over the canvas, the camera that follows them, and the Follow and Skip animation buttons.
  *
  * Each call's draft carries the files of the later written calls of its chain. A written call's board whose page links a
  * stylesheet, or a module script that builds the page, that its draft lacks is held (`BuildBoardHandle.lacking`) until
@@ -20,7 +21,7 @@ import { draftOf, missingFiles, type CallDraft, type DraftBoard } from './build/
 import type { LiveBuilds, LiveCall, StreamBoard } from './build/live.ts'
 import type { BuildFrames, BuildSession, BuildStage } from './build/session.ts'
 import { MIN_UNIT_SIZE } from './build/settings.ts'
-import { BOARD_UNIT } from './build/units.ts'
+import { BOARD_UNIT, type BuildUnit } from './build/units.ts'
 import { DraftFrame } from './DraftFrame.tsx'
 import type { FrameHub } from './frame/bridge.ts'
 import type { FrameTheme } from './frame/runtime.ts'
@@ -126,6 +127,12 @@ export interface LiveCanvasInput extends PropsLocale<typeof NS> {
   readonly zoom: () => number
   /** A draft page's size report. */
   readonly onPageSize: (board: string, base: number, size: PageSize | undefined) => void
+  /**
+   * The units of a board's published page now, which an edit that rewrites the page whole compares its draft with.
+   * @param board - the canvas board id.
+   * @returns the units in document order, or undefined when the page does not answer.
+   */
+  readonly scan: (board: string) => Promise<readonly BuildUnit[] | undefined>
   /** Show every board, as the camera does once an animation it followed ends. */
   readonly fit: () => void
 }
@@ -147,6 +154,15 @@ export interface LiveCanvas {
    * @returns the layers.
    */
   readonly layer: (board: ArtifactBoard) => ReactNode
+  /**
+   * Whether a board's published frame defers its next document (see `ArtifactFrame.tsx`): while a draft layer of the
+   * board is not ready to show its page, the board keeps the published page it showed before.
+   * @param board - the canvas board id.
+   * @returns whether to defer.
+   */
+  readonly defer: (board: string) => boolean
+  /** Whether the calls' animation plays. */
+  readonly playing: boolean
   readonly overlay: ReactNode
   readonly labelExtra: (board: ArtifactBoard) => ReactNode
   /** The camera to follow, while the user has not taken the view over and an animation plays. */
@@ -176,31 +192,135 @@ function layerKey(call: LiveCall, board: string): string {
   return `${call.callId}\n${board}`
 }
 
+/** What a view needs to play build animations on its canvas. */
+export interface PlaybackInput extends PropsLocale<typeof NS> {
+  /** The stages that play, in drawing order; empty while none plays. */
+  readonly stages: readonly BuildStage[]
+  /** What the stages play for, such as the view's call; the camera follows anew whenever it changes. */
+  readonly owner: object
+  /** Canvas rectangle of each board on the canvas, by canvas board id. */
+  readonly boxes: () => ReadonlyMap<string, Box>
+  /** The canvas zoom now. */
+  readonly zoom: () => number
+  /** Show every board, as the camera does once an animation it followed ends. */
+  readonly fit: () => void
+  /**
+   * The id a canvas board has in the stages' frames.
+   * @param board - a canvas board id.
+   * @returns its id in the frames.
+   */
+  readonly board: (board: string) => string
+}
+
+/** Build animations as a canvas plays them. */
+export interface Playback {
+  /** Whether an animation plays. */
+  readonly playing: boolean
+  /** The cursors and boxes over the boards while an animation plays. */
+  readonly overlay: ReactNode
+  /** The avatars of the cursors drawing a board while an animation plays. */
+  readonly labelExtra: (board: ArtifactBoard) => ReactNode
+  /** The camera to follow, while the user has not taken the view over and an animation plays. */
+  readonly follow: CanvasFollow | undefined
+  /** While an animation plays: Skip animation, and Follow once the user took the view over; null otherwise. */
+  readonly controls: ReactNode
+}
+
+/** Playback while no animation plays. */
+const IDLE: Playback = { playing: false, overlay: null, labelExtra: () => null, follow: undefined, controls: null }
+
+/**
+ * Play build animations on a canvas: the cursors over the boards, the avatars after their names, and the camera that
+ * follows the drawing from the start of each owner until the user moves the view or works with the boards; the Follow
+ * button resumes it while the animation plays, and the Skip animation button ends every stage at once. An animation the
+ * camera followed to its end leaves every board in view.
+ * @param input - the stages, their owner, canvas geometry, the fit, the board ids in the frames, and copy; undefined
+ *   where nothing plays.
+ * @returns the overlay, label extras, camera, and buttons.
+ */
+export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
+  const owner = input?.owner
+  const stages = input?.stages ?? []
+  const [following, setFollowing] = useState({ owner, on: true })
+  // Each new owner starts followed.
+  const follows = following.owner === owner ? following.on : true
+  const playing = stages.length > 0
+  const fit = input?.fit
+  // An animation the camera followed to its end leaves every board in view.
+  const followedEnd = useRef(false)
+  useEffect(() => {
+    if (playing) { followedEnd.current = follows; return }
+    if (!followedEnd.current) return
+    followedEnd.current = false
+    fit?.()
+  }, [playing, follows, fit])
+  if (input === undefined || !playing) return IDLE
+  const { t } = input
+  const stage = stages.at(-1) as BuildStage
+  const boardsOf = (): Map<string, Box> => {
+    const boxes = input.boxes()
+    const out = new Map(boxes)
+    for (const [canvas, box] of boxes) out.set(input.board(canvas), box)
+    return out
+  }
+  return {
+    playing,
+    overlay: <BuildOverlay sessions={stages} boards={boardsOf} zoom={input.zoom} t={t} />,
+    labelExtra: board => <BoardAvatars sessions={stages} board={input.board(board.id)} t={t} />,
+    follow: follows
+      ? {
+        goal: (viewport) => {
+          const frame = stage.current
+          return frame === undefined ? undefined : cameraGoal(frame, boardsOf(), viewport, fitView)
+        },
+        release: () => { setFollowing({ owner, on: false }) },
+      }
+      : undefined,
+    controls: (
+      <>
+        {!follows && <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setFollowing({ owner, on: true }) }}>{t('buildFollow')}</Button>}
+        <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }}
+          onClick={() => { for (const item of stages) item.stop() }}>{t('buildSkip')}</Button>
+      </>
+    ),
+  }
+}
+
 /**
  * Show a view's live calls on its canvas. Each call's draft frames stay over the published frames until the call
- * finished drawing their board, its version or a later one shows, and the board's published frame loaded; they then
- * fade out over 250 ms. A later call's draft frame of a board waits hidden under the earlier call's until that call
- * finished drawing the board, so one board shows one call's drawing at a time. A draft frame whose units wait for its
- * call to be written (see `build/session.ts`) never shows its page: it stays hidden while the board shows an earlier
- * call's drawing or the published frame of an earlier version, and otherwise covers the board, naming the file being
- * written while the call's arguments stream, or only that the call is being written before it reaches a file, so a
- * creation's board never shows its unstyled draft. A creation's board shows from the moment the call names it; before
- * that, the canvas shows a centred writing state instead of no board (`placeholder`). The camera follows
- * the animation from the start of each call until the user moves the view or works with the boards; the Follow button
- * resumes it while the animation plays, and the Skip animation button ends every animation of the artifact at once.
- * @param input - the registry, the calls, the version on screen, frame loads, hub, theme, canvas geometry, size
+ * finished drawing their board, its version or a later one shows, and the board's published frame shows its page; they
+ * then fade out over 250 ms. A later call's draft frame of a board waits under the earlier call's: hidden while its
+ * units wait for its call to be written, then painting its page under the earlier call's opaque frame; it takes the
+ * board over only once the earlier call finished drawing the board and the later frame had two display frames to paint
+ * its page, so one board shows one call's drawing at a time and never a blank page between two. An edit that rewrites a
+ * published page whole compares its draft with that page (see `scan`), so its draft shows the unchanged parts at once
+ * and draws only the others. A draft frame whose units wait for its call to be written (see `build/session.ts`) never
+ * shows its page. On a board with nothing drawn yet it covers the board, naming the file being written while the call's
+ * arguments stream, or only that the call is being written before it reaches a file, so a creation's board never shows
+ * its unstyled draft; on a board that has shown a drawing or a published page it stays hidden, and the board keeps what
+ * it shows: the earlier call's drawing, or the published page shown before, since the board's published frame defers
+ * its next document while a draft layer of the board is not ready (`defer`). A creation's board shows from the moment
+ * the call names it; before that, the canvas shows a centred writing state instead of no board (`placeholder`). The
+ * animation plays as {@link useBuildPlayback} describes, from the start of each call.
+ * @param input - the registry, the calls, the version on screen, frame loads, hub, theme, canvas geometry, scans, size
  *   handler, and copy.
- * @returns the drafts, the writing state, the pending boards, the board layers, the overlay, the label extras, the
- *   camera, and the buttons.
+ * @returns the drafts, the writing state, the pending boards, the board layers, the deferral of published frames, the
+ *   overlay, the label extras, the camera, and the buttons.
  */
 export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | undefined {
   const call = input?.live.call
-  const calls = input?.live.calls ?? []
-  const [following, setFollowing] = useState({ call, on: true })
-  // Each new call starts followed.
-  const follows = following.call === call ? following.on : true
+  // An earlier call leaves the chain once its drawing ended; unless it failed or was dropped, it keeps its layers until
+  // they fade out or give way to a later call's ready layer.
+  const kept = useRef<readonly LiveCall[]>([])
+  const chained = input?.live.calls ?? []
+  const calls = [...kept.current.filter(item => !chained.includes(item) && item.phase !== 'failed'
+    && input?.builds.call(item.callId) === item), ...chained]
   const [retired, setRetired] = useState<Retired>({ fading: NONE, gone: NONE })
   const { fading, gone } = retired
+  // Layers whose units no longer wait and that had two display frames to paint their page, by `<call>\n<board>`.
+  const [painted, setPainted] = useState<ReadonlySet<string>>(NONE)
+  // Boards that showed a drawing or a published page, which a held draft never covers again.
+  const seen = useRef(new Set<string>())
   const creator = calls.find(item => item.text.toolName === 'artifact_create')
   const drawn = useDrawnBoards(creator?.stream?.stage)
   const defaults = input?.builds.boardDefaults()
@@ -222,23 +342,25 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   useStageValue(stages, readDrawn)
   const onScreen = (item: LiveCall): boolean =>
     item.published !== undefined && input?.version !== undefined && input.version >= item.published.version
-  // The draft layers of each board, oldest first, without those an earlier call's layer still covers or that are gone.
+  // A layer is ready to take its board over once its units no longer wait and it had time to paint its page.
+  const ready = (layer: Layer): boolean => !held(layer.call, layer.part) && painted.has(layerKey(layer.call, layer.board.id))
+  // The draft layers of each board, oldest first, without those that are gone or that gave way to a later ready layer.
   const layersOf = (board: string): Layer[] => {
     const stack = calls.flatMap((item): Layer[] => {
       const shown = drafts.get(item)?.boards.find(draft => draft.id === board)
       const part = item.streamBoards.get(board)
       return shown === undefined || part === undefined || gone.has(layerKey(item, board)) ? [] : [{ call: item, board: shown, part }]
     })
-    // A layer whose call finished drawing the board gives way to a later call's layer of it.
-    return stack.filter((layer, index) => index === stack.length - 1 || !finished(layer.call, layer.part))
+    // A layer whose call finished drawing the board gives way to a later call's layer once that one is ready.
+    return stack.filter((layer, index) => !finished(layer.call, layer.part) || !stack.slice(index + 1).some(ready))
   }
   const retiring = input === undefined
     ? []
     : calls.flatMap(item => (drafts.get(item) as CallDraft).boards.flatMap((board) => {
       const top = layersOf(board.id).at(-1)
-      const ready = top?.call === item && onScreen(item) && finished(item, top.part) && !fading.has(layerKey(item, board.id))
+      const due = top?.call === item && onScreen(item) && finished(item, top.part) && !fading.has(layerKey(item, board.id))
         && (!input.shown.has(board.id) || input.loaded.has(board.id))
-      return ready ? [layerKey(item, board.id)] : []
+      return due ? [layerKey(item, board.id)] : []
     }))
   const retiringKey = retiring.join('\t')
   useEffect(() => {
@@ -253,16 +375,33 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
     }, CROSSFADE_MS)
     return () => { clearTimeout(timer) }
   }, [fadingKey])
-  // Each draft board takes its part in its call's stream session after the render that shows it first.
+  // Each draft board takes its part in its call's stream session after the render that shows it first; an edit's board
+  // also compares its page with the published page it rewrites.
   const unjoined = calls.flatMap(item => (drafts.get(item) as CallDraft).boards.filter(board => !item.streamBoards.has(board.id))
     .map(board => layerKey(item, board.id))).join('\t')
   useLayoutEffect(() => {
     if (input === undefined || unjoined === '') return
     for (const item of calls) {
       const creating = item.text.toolName === 'artifact_create'
-      for (const board of (drafts.get(item) as CallDraft).boards) input.builds.streamBoard(item, board, creating)
+      for (const board of (drafts.get(item) as CallDraft).boards) {
+        const joined = item.streamBoards.has(board.id)
+        const part = input.builds.streamBoard(item, board, creating)
+        if (joined || creating || !input.shown.has(board.id)) continue
+        void input.scan(board.id).then((units) => { part.handle.compare(units) })
+      }
     }
   }, [unjoined])
+  // A layer whose units no longer wait paints its page for two display frames before it may take its board over.
+  const unpainted = calls.flatMap(item => [...item.streamBoards].flatMap(([board, part]) =>
+    held(item, part) || painted.has(layerKey(item, board)) ? [] : [layerKey(item, board)])).join('\t')
+  useEffect(() => {
+    if (input === undefined || unpainted === '') return undefined
+    const { clock } = input.builds
+    let cancel = clock.frame(() => {
+      cancel = clock.frame(() => { setPainted(current => new Set([...current, ...unpainted.split('\t')])) })
+    })
+    return () => { cancel() }
+  }, [unpainted])
   // A written call's board whose page links files the artifact does not have yet waits for them; only boards whose
   // units still wait are read.
   const waits = calls.flatMap(item => item.written
@@ -277,20 +416,19 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   useLayoutEffect(() => {
     for (const wait of waits) wait.part.handle.lacking(wait.lacking)
   }, [waitsKey])
-  const playing = stages.length > 0
-  const fit = input?.fit
-  // An animation the camera followed to its end leaves every board in view.
-  const followedEnd = useRef(false)
-  useEffect(() => {
-    if (playing) { followedEnd.current = follows; return }
-    if (!followedEnd.current) return
-    followedEnd.current = false
-    fit?.()
-  }, [playing, follows, fit])
+  const stage: BuildStage | undefined = stages.at(-1)
+  // Cursors draw on the canvas board that took their board over; only a playing view, which has a stage, asks.
+  const boardOf = (board: string): string => calls.findLast(item => item.streamBoards.has(board))?.streamBoards.get(board)?.board
+    ?? (stage as BuildStage).board(board)
+  const playback = useBuildPlayback(input === undefined || call === undefined
+    ? undefined
+    : { stages, owner: call, boxes: input.boxes, zoom: input.zoom, fit: input.fit, board: boardOf, t: input.t })
   if (input === undefined || call === undefined) return undefined
   const { builds, hub, theme, t } = input
   const settings = builds.settings()
-  const stage: BuildStage | undefined = stages.at(-1)
+  for (const board of input.loaded) seen.current.add(board)
+  kept.current = calls.filter(item => item !== call
+    && (drafts.get(item) as CallDraft).boards.some(board => layersOf(board.id).some(layer => layer.call === item)))
   const creatorDraft = creator === undefined ? NO_DRAFT : drafts.get(creator) as CallDraft
   const pending = new Set(creator?.stream !== undefined && !creator.stream.finished
     ? creatorDraft.boards.flatMap((board) => {
@@ -298,20 +436,12 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       return part === undefined || !drawn.has(part.board) ? [board.id] : []
     })
     : [])
-  // Cursors draw on the canvas board that took their board over; only a playing view, which has a stage, asks.
-  const boardOf = (board: string): string => calls.findLast(item => item.streamBoards.has(board))?.streamBoards.get(board)?.board
-    ?? (stage as BuildStage).board(board)
-  const boardsOf = (): Map<string, Box> => {
-    const boxes = input.boxes()
-    const out = new Map(boxes)
-    for (const [canvas, box] of boxes) out.set(boardOf(canvas), box)
-    return out
-  }
-  // The layer a board shows: the oldest one not held. While every layer is held, the board keeps showing its published
-  // frame, unless it has none or the frame already shows a held call's version, in which case that call's layer shows,
-  // covered until its units are planned.
+  // The layer a board shows: the oldest one not held. While every layer is held, a board that showed a drawing or a
+  // published page keeps showing it; otherwise a held layer covers the board, the one of a call whose version already
+  // shows where the board has a published frame.
   const shownLayer = (board: string, layers: readonly Layer[]): Layer | undefined =>
-    layers.find(item => !held(item.call, item.part)) ?? layers.find(item => !input.shown.has(board) || onScreen(item.call))
+    layers.find(item => !held(item.call, item.part))
+    ?? (seen.current.has(board) ? undefined : layers.find(item => !input.shown.has(board) || onScreen(item.call)))
   const writer = calls.findLast(item => item.phase === 'running' && !item.written)
   // A cover names the file being written, else, while a call is being written, says only that.
   const writingLabel = (path: string | undefined, writes: boolean): string | null =>
@@ -324,6 +454,7 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
     const layers = layersOf(board.id)
     if (layers.length === 0) return null
     const top = shownLayer(board.id, layers)
+    if (top !== undefined && !held(top.call, top.part)) seen.current.add(board.id)
     return layers.map((item) => {
       const { call: owner, board: shown, part } = item
       const visible = item === top
@@ -331,6 +462,8 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       const draft = drafts.get(owner) as CallDraft
       // A held layer is covered, so the page being written never shows before its units are planned.
       const covered = held(owner, part)
+      // A layer whose units no longer wait paints under the shown layer, so it is ready when that one goes.
+      const under = !visible && !covered && top !== undefined
       // A covered board names the file being written by the call it waits for: its own, or a later one's.
       const writing = covered ? writer?.text.writing : shown.scriptBuilt && streaming ? draft.writing : undefined
       // Only the shown layer reports its page's size, until the published frame took over.
@@ -339,8 +472,8 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
         : (size: PageSize) => { input.onPageSize(board.id, board.height, size) }
       const key = layerKey(owner, board.id)
       return (
-        <div key={key} className={css.draftLayer} data-fading={fading.has(key) || undefined} data-waiting={!visible || undefined}
-          data-held={covered || undefined}>
+        <div key={key} className={css.draftLayer} data-fading={fading.has(key) || undefined}
+          data-waiting={(!visible && !under) || undefined} data-under={under || undefined} data-held={covered || undefined}>
           <DraftFrame artifact={owner.callId} board={shown} files={draft.files} hub={hub} handle={part.handle}
             theme={theme} interval={settings.updateInterval} build={{ unitLimit: settings.unitLimit, minSize: MIN_UNIT_SIZE }}
             onPageSize={sizes} />
@@ -351,33 +484,16 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       )
     })
   }
-  const skip = (
-    <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }}
-      onClick={() => { for (const item of stages) item.stop() }}>{t('buildSkip')}</Button>
-  )
   return {
     draft,
     placeholder,
     pending,
     layer,
-    overlay: playing ? <BuildOverlay sessions={stages} boards={boardsOf} zoom={input.zoom} t={t} /> : null,
-    labelExtra: board => playing ? <BoardAvatars sessions={stages} board={boardOf(board.id)} t={t} /> : null,
-    follow: playing && follows
-      ? {
-        goal: (viewport) => {
-          const frame = stage?.current
-          return frame === undefined ? undefined : cameraGoal(frame, boardsOf(), viewport, fitView)
-        },
-        release: () => { setFollowing({ call, on: false }) },
-      }
-      : undefined,
-    controls: playing
-      ? (
-        <>
-          {!follows && <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setFollowing({ call, on: true }) }}>{t('buildFollow')}</Button>}
-          {skip}
-        </>
-      )
-      : null,
+    defer: board => layersOf(board).some(item => !ready(item)),
+    playing: playback.playing,
+    overlay: playback.overlay,
+    labelExtra: playback.labelExtra,
+    follow: playback.follow,
+    controls: playback.controls,
   }
 }

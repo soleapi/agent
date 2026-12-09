@@ -2,8 +2,8 @@
 import { useState } from 'react'
 import type { ArtifactAuthor, ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import {
-  Button, IconClockOutlineRegular, IconDownloadOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular,
-  IconRightUpOutlineRegular, Menu, MenuItemButton, Tag, Tooltip, relativeTime,
+  Button, IconClockOutlineRegular, IconDownloadOutlineRegular, IconEllipsisOutlineRegular, IconPlayOutlineRegular,
+  IconRefreshOutlineRegular, IconRightUpOutlineRegular, Menu, MenuItemButton, Tag, Tooltip, relativeTime,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { entryOf, historyEntries } from './history.ts'
@@ -190,16 +190,18 @@ export interface MoreMenuProps extends PropsLocale<typeof NS> {
   readonly onDownload: () => void
   /** Move the view to a floating window; absent where the view cannot move. */
   readonly onPopOut: (() => void) | undefined
+  /** Replay the build of the version on screen; absent where no replay can start now. */
+  readonly onReplay?: (() => void) | undefined
 }
 
 /**
- * Collect the view's less frequent actions, reloading the pages, downloading the version, and popping the view out,
- * behind one icon button, whose tooltip is hidden while the menu is open and after a keyboard close, as
+ * Collect the view's less frequent actions, replaying the build, reloading the pages, downloading the version, and
+ * popping the view out, behind one icon button, whose tooltip is hidden while the menu is open and after a keyboard close, as
  * `useMenuTooltip` describes.
  * @param props - the actions and copy.
  * @returns the menu with its button.
  */
-export function MoreMenu({ onReload, onDownload, onPopOut, t }: MoreMenuProps) {
+export function MoreMenu({ onReload, onDownload, onPopOut, onReplay, t }: MoreMenuProps) {
   const [open, setOpen] = useState(false)
   const tooltip = useMenuTooltip(open)
   const run = (action: () => void) => (): void => { setOpen(false); action() }
@@ -213,6 +215,9 @@ export function MoreMenu({ onReload, onDownload, onPopOut, t }: MoreMenuProps) {
         </Button>
       </Tooltip>
     )}>
+      {onReplay !== undefined && (
+        <MenuItemButton icon={<IconPlayOutlineRegular size={14} />} onSelect={run(onReplay)}>{t('replayBuild')}</MenuItemButton>
+      )}
       <MenuItemButton icon={<IconRefreshOutlineRegular size={14} />} onSelect={run(onReload)}>{t('reload')}</MenuItemButton>
       <MenuItemButton icon={<IconDownloadOutlineRegular size={14} />} onSelect={run(onDownload)}>{t('download')}</MenuItemButton>
       {onPopOut !== undefined && (

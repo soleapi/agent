@@ -8,7 +8,9 @@ import { strToU8, zipSync } from 'fflate/browser'
 import type {
   ArtifactBoard, ArtifactBoardLayout, ArtifactComment, ArtifactFileContent, ArtifactSnapshot, ArtifactVersionSummary, CommentAnchor,
 } from '@deepseek-ai/dsh-artifacts/types'
-import { Button, MarkdownText, SegmentedControl, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  Button, IconPlayOutlineRegular, MarkdownText, SegmentedControl, SegmentedTabs, StateDot,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ArtifactFrame, type ArtifactFrameBuild } from './ArtifactFrame.tsx'
 import { BoardCanvas, type BoardCanvasHandle } from './BoardCanvas.tsx'
@@ -16,7 +18,7 @@ import { replaceEntries, type Box } from './board-arrange.ts'
 import type { BoardView } from './board-views.ts'
 import { scriptBuilt } from './build/draft.ts'
 import type { LiveBuilds } from './build/live.ts'
-import type { BuildBoardHandle } from './build/session.ts'
+import type { BuildBoardHandle, BuildSession } from './build/session.ts'
 import { MIN_UNIT_SIZE } from './build/settings.ts'
 import type { BuildUnit } from './build/units.ts'
 import {
@@ -31,7 +33,7 @@ import type { FrameDiagnostic, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
 import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
-import { useLiveCalls, useLiveCanvas } from './LiveCanvas.tsx'
+import { useBuildPlayback, useLiveCalls, useLiveCanvas } from './LiveCanvas.tsx'
 import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
 import { authorLabel, CommentButton, HistoryMenu, MoreMenu, problemSummary, timeAgo } from './Toolbar.tsx'
@@ -93,6 +95,13 @@ type Loaded =
     readonly replay: ReadonlyMap<string, BuildBoardHandle>
   }
 
+/** A replay of a version's whole build the user started: its session and its boards' handles, by board id. */
+interface Rebuild {
+  readonly version: number
+  readonly session: BuildSession
+  readonly handles: ReadonlyMap<string, BuildBoardHandle>
+}
+
 /** A page's model request waiting for the user's answer. */
 interface PendingAsk {
   readonly prompt: string
@@ -127,7 +136,14 @@ interface PendingAsk {
  * state while the call has named none; the same canvas then
  * shows the published boards, so nothing reloads. The version a live call published replays the boards its drafts
  * could not show: boards that build themselves by script and, for an edit by text replacement, every html board whose
- * entry the call did not write whole, comparing against the units the page had before.
+ * entry the call did not write whole, comparing against the units the page had before. A board's published frame keeps
+ * the page it showed until the next version's page is ready to show, and while a draft of the board is not ready to
+ * show its page (see `LiveCanvas.tsx`), so a board that showed a page never shows a blank one during a build.
+ *
+ * While no build plays and the build animation is on without reduced motion, **Replay build** in the canvas tools bar
+ * and in the overflow menu replays the whole build of the version on screen: every html board's page is rebuilt held,
+ * then drawn from a blank board, frame first and every unit at the normal pace, with the cursors, the camera, and Skip
+ * animation of a live build; a page that builds itself by script replays as it runs.
  * @param props - artifact id, live calls and the view's call, library counters, data access, the board height limit,
  *   conversation and window actions, the application theme, and copy.
  * @returns the view.
@@ -168,6 +184,11 @@ export function ArtifactView(
   const [draft, setDraft] = useState<{ readonly board: ArtifactBoard; readonly anchor: CommentAnchor; readonly text: string } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  const [rebuild, setRebuild] = useState<Rebuild | undefined>(undefined)
+  const rebuilding = useSyncExternalStore(
+    useCallback((listener: () => void) => rebuild?.session.subscribe(listener) ?? (() => {}), [rebuild]),
+    () => rebuild !== undefined && !rebuild.session.finished,
+  )
   const boardView = useSyncExternalStore(data.boardViews.subscribe, () => id === undefined ? 'canvas' : data.boardViews.read(id))
   // Board shown while filling the panel; the first board when unset or gone.
   const [fillBoard, setFillBoard] = useState<string | undefined>(undefined)
@@ -341,28 +362,46 @@ export function ArtifactView(
   const fitCanvas = useCallback(() => { canvas.current?.run('fit') }, [])
   // The boards on the canvas, read by the build overlay and camera after this render.
   const canvasBoards = useRef<readonly ArtifactBoard[]>([])
+  // Canvas rectangle of each board on the canvas, read by the build overlay and camera after this render.
+  const canvasBoxes = (): ReadonlyMap<string, Box> => new Map(canvasBoards.current.map(board => [board.id, {
+    x: board.x, y: board.y, width: board.width, height: heights.get(board.id)?.shown ?? board.height,
+  }]))
+  const canvasZoom = (): number => canvas.current?.zoom() ?? 1
   const liveInput = lives === undefined || builds === undefined ? undefined : {
     builds, live: lives, hub: data.hub, theme, t, onPageSize,
     base: ready === undefined ? undefined : { boards, files: ready.texts },
     version: ready?.snapshot.version.version,
     shown: new Set(boards.map(board => board.id)),
     loaded: new Set(boards.flatMap(board => framesLoaded.has(`${String(frames)}\n${board.id}`) ? [board.id] : [])),
-    boxes: (): ReadonlyMap<string, Box> => new Map(canvasBoards.current.map(board => [board.id, {
-      x: board.x, y: board.y, width: board.width, height: heights.get(board.id)?.shown ?? board.height,
-    }])),
-    zoom: () => canvas.current?.zoom() ?? 1,
-    fit: fitCanvas,
+    boxes: canvasBoxes, zoom: canvasZoom, fit: fitCanvas,
+    scan: async (board: string) => await links.current.get(board)?.scan(),
   }
   const shownLive = useLiveCanvas(liveInput)
+  // A replay the user started plays only while no live call's animation plays, on the version it replays.
+  const livePlays = shownLive?.playing === true
+  const replaying = !livePlays && rebuilding && rebuild?.version === ready?.snapshot.version.version
+  const rerun = useBuildPlayback(rebuild === undefined ? undefined : {
+    stages: replaying ? [rebuild.session.stage] : [], owner: rebuild, t, fit: fitCanvas, board: board => board,
+    boxes: canvasBoxes, zoom: canvasZoom,
+  })
+  // A live call, a new version, turning the animation off, or closing the view ends the replay.
+  const rebuildSession = rebuild?.session
+  useEffect(() => {
+    if (rebuildSession === undefined) return undefined
+    if (!replaying || !animated) rebuildSession.stop()
+    return () => { rebuildSession.stop() }
+  }, [rebuildSession, replaying, animated])
   // Every call the view shows measures its units at this canvas's zoom.
   useEffect(() => {
-    for (const call of lives?.calls ?? []) call.zoom = () => canvas.current?.zoom() ?? 1
+    for (const call of lives?.calls ?? []) call.zoom = canvasZoom
   })
   // The boards on the canvas: a creating call's drafts until its artifact loads.
   const shownBoards = ready === undefined ? shownLive?.draft.boards ?? [] : boards
   canvasBoards.current = shownBoards
+  // The live calls' animation while it plays, else the replay's.
+  const played = shownLive?.playing === true ? shownLive : rerun
   const liveCanvasProps = {
-    overlay: shownLive?.overlay, labelExtra: shownLive?.labelExtra, pending: shownLive?.pending, follow: shownLive?.follow,
+    overlay: played.overlay, labelExtra: played.labelExtra, pending: shownLive?.pending, follow: played.follow,
     animation: builds === undefined ? undefined : { enabled: animated, onChange: (enabled: boolean) => { builds.setAnimation(enabled) } },
   }
   // A call's canvas keeps its view from its drafts to its published boards.
@@ -635,18 +674,22 @@ export function ArtifactView(
             <div className={css.boardLayers}>
               <ArtifactFrame key={`${board.id}:${String(generation)}`} artifact={id} board={{ ...board, kind: board.kind }} files={texts}
                 hub={data.hub} access={{ mode: 'interactive', onDiagnostics, onOpenLink, onAsk, onLink, onInput, onLoaded, onPageSize: grows && board.kind === 'html' ? onPageSize : keepHeight }}
-                inert={inert || commenting} theme={theme} viewport={grows ? 'board' : 'frame'} t={t} build={frameBuild(board.id)} />
+                inert={inert || commenting} theme={theme} viewport={grows ? 'board' : 'frame'} t={t} build={frameBuild(board.id)}
+                defer={onCanvas && board.kind === 'html' && shownLive?.defer(board.id) === true} />
               {onCanvas && board.kind === 'html' ? shownLive?.layer(board) : null}
             </div>
           )}
       </BoardSurface>
     )
   }
-  /** A published page's part in the build: replayed by the live call that published it, else answering scans. */
+  /**
+   * A published page's part in the build: replayed by the replay the user started on this version, else by the live call
+   * that published it, else answering scans.
+   */
   const frameBuild = (board: string): ArtifactFrameBuild | undefined => {
     if (builds === undefined) return undefined
     const limits = { unitLimit: builds.settings().unitLimit, minSize: MIN_UNIT_SIZE }
-    const handle = replay.get(board)
+    const handle = (rebuild?.version === version ? rebuild.handles : replay).get(board)
     return handle === undefined ? { mode: 'scan', ...limits } : { mode: 'page', handle, ...limits }
   }
   const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
@@ -669,6 +712,24 @@ export function ArtifactView(
     if (showComments) leaveComments()
     else setShowComments(true)
   }
+  // Replaying the build is offered on the canvas while no build plays and builds animate.
+  const htmlBoards = boards.filter(board => board.kind === 'html')
+  const replayBuild = builds !== undefined && animated && builds.animates() && mode === 'preview' && boardView === 'canvas'
+    && htmlBoards.length > 0 && !played.playing
+    ? (): void => {
+      const session = builds.rebuild(canvasZoom)
+      const handles = new Map(htmlBoards.map(board => [board.id, session.board(
+        { id: board.id, name: board.name, width: board.width, height: board.height }, { frame: true },
+      )]))
+      setRebuild({ version, session, handles })
+    }
+    : undefined
+  const replayButton = replayBuild === undefined ? null : (
+    <Button size="sm" variant="ghost" className={css.replayButton} onMouseDown={(event) => { event.preventDefault() }} onClick={replayBuild}>
+      <IconPlayOutlineRegular size={16} />
+      {t('replayBuild')}
+    </Button>
+  )
   const toolbar = (tools: readonly CanvasTool[], extra?: ReactNode, zoom?: ToolbarZoom) => (
     <CanvasToolbar tools={tools} tool={tools.includes(tool) ? tool : 'move'} onTool={pickTool} view={switchView} extra={extra} zoom={zoom}
       onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
@@ -686,7 +747,8 @@ export function ArtifactView(
         <HistoryMenu history={history} version={version} head={head} disabled={editing} onPick={setPicked} onRestore={restore} t={t} />
         <div className={css.toolbarEnd}>
           <CommentButton active={commentMode} open={open.length} onToggle={toggleComments} t={t} />
-          <MoreMenu onReload={() => { setReloads(count => count + 1) }} onDownload={download} onPopOut={popOut} t={t} />
+          <MoreMenu onReload={() => { setReloads(count => count + 1) }} onDownload={download} onPopOut={popOut} onReplay={replayBuild}
+            t={t} />
         </div>
       </header>
       {restore !== undefined && (
@@ -736,7 +798,8 @@ export function ArtifactView(
                     onComment={(board, x, y) => { setShowComments(true); pick(board, x, y) }}
                     onFill={(board) => { setFillBoard(board.id); data.boardViews.write(id, 'fill') }}
                     onShortcuts={() => { setSheet(true) }}
-                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, shownLive?.controls, { value: zoom, run })} {...liveCanvasProps} t={t} />
+                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, played.controls ?? replayButton, { value: zoom, run })}
+                    {...liveCanvasProps} t={t} />
                 </div>
               )
               : (

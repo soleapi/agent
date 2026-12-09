@@ -44,7 +44,10 @@ export interface InteractiveFrameAccess {
    * @param input - the validated input.
    */
   readonly onInput: (board: string, input: FrameInput) => void
-  /** The document finished its first load, so its page is laid out; called once per document. */
+  /**
+   * The document shows its page: it loaded, a held page's hold ended, it painted, and it took the place of the
+   * document shown before it (see {@link ArtifactFrameProps.defer}); called once per document.
+   */
   readonly onLoaded?: ((board: string) => void) | undefined
 }
 
@@ -93,6 +96,12 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
    * so the owner keeps it for the version's life.
    */
   readonly build?: ArtifactFrameBuild | undefined
+  /**
+   * While true, a new document of an interactive frame does not take the place of the one shown before it, which stays
+   * on screen; a new document with none before it stays hidden. Once false, a new document shows as soon as it is
+   * ready. A document already shown stays shown.
+   */
+  readonly defer?: boolean | undefined
 }
 
 /** Channel state of the frame built for one document. */
@@ -103,6 +112,39 @@ interface FrameConnection {
   link?: FrameLink | undefined
   stopped: boolean
   timer?: ReturnType<typeof setTimeout> | undefined
+  /** Whether the page shows: a held page once its build first revealed units or ended, any other page at once. */
+  released: boolean
+  /** Whether the wait for the document's first paint started. */
+  painting: boolean
+  /** Cancels the display frame the paint wait waits for. */
+  cancelPaint?: (() => void) | undefined
+  /** Start the paint wait once the document loaded and shows. */
+  paint?: (() => void) | undefined
+}
+
+/** One document built for a frame. */
+interface FrameDocument {
+  readonly nonce: string
+  readonly url: string
+  readonly missing: readonly string[]
+}
+
+/**
+ * The documents of an interactive frame: the newest, whether it painted its page and whether it shows, and the
+ * document shown before it, kept over it until it shows.
+ */
+interface FrameDocuments {
+  readonly current: FrameDocument
+  readonly painted: boolean
+  readonly shown: boolean
+  readonly outgoing: FrameDocument | undefined
+}
+
+/** Files, sources, and build of a document whose sources are ready. */
+interface ReadyDocument {
+  readonly files: ReadonlyMap<string, string>
+  readonly sources: PreparedSources
+  readonly build: ArtifactFrameBuild | undefined
 }
 
 /**
@@ -151,12 +193,14 @@ export function helloSource(frame: HTMLIFrameElement | null, event: MessageEvent
  * Prepare the board's files, which loads the import lexer for module scripts, the JSX compiler, and the libraries and
  * fonts the board uses, then show the board's frame. A board without module scripts that names no library and no font
  * renders its frame at once; a chunk that fails to load leaves the files as written and reports the failure. A read-only
- * frame shows nothing while its files are prepared.
+ * frame shows nothing while its files are prepared; an interactive frame shows a loading notice while its first files
+ * are prepared, and keeps showing its document, with the files and build it was built from, while later files are.
  * @param props - board, version files, the frame hub, access, and copy.
  * @returns a loading notice, the frame, the navigation notice, or nothing.
  */
 export function ArtifactFrame(props: ArtifactFrameProps) {
-  const { board, files, t } = props
+  const { board, files, t, build } = props
+  const kept = useRef<ReadyDocument | undefined>(undefined)
   const prepared = useMemo(() => {
     const sources = prepareFrameSources({ kind: board.kind, entry: board.entry, files })
     // A chunk can fail before the effect below runs, or for a render React discards; turning the failure into a value
@@ -175,8 +219,11 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     return () => { current = false }
   }, [prepared])
   const sources = prepared instanceof Promise ? settled?.from === prepared ? settled.sources : undefined : prepared
-  if (sources === undefined) return props.access.mode === 'read-only' ? null : <ViewStatus state="loading" t={t} />
-  return <PreparedFrame {...props} sources={sources} />
+  if (props.access.mode === 'read-only') return sources === undefined ? null : <PreparedFrame {...props} sources={sources} />
+  if (sources !== undefined) kept.current = { files, sources, build }
+  const ready = kept.current
+  if (ready === undefined) return <ViewStatus state="loading" t={t} />
+  return <PreparedFrame {...props} files={ready.files} sources={ready.sources} build={ready.build} />
 }
 
 /**
@@ -193,9 +240,14 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  *
  * The browser's resolution error for a bare import that preparing the files already reported as unsupported is
  * dropped, so the problem is listed once.
+ *
+ * An interactive frame never shows a blank board between two documents: a new document, such as the next version's,
+ * loads under the one shown so far, which stays over it until the new one is ready, that is, loaded, released from
+ * its hold if its page is held for a build (see `frame/build.ts`), and painted, and until `defer` is false; the
+ * earlier document then goes.
  */
 function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedSources }) {
-  const { artifact, board, files, hub, access, inert, theme, viewport, t, sources, build } = props
+  const { artifact, board, files, hub, access, inert, theme, viewport, t, sources, build, defer = false } = props
   const { mode } = access
   const [navigated, setNavigated] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
@@ -217,6 +269,16 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     return { nonce, url: URL.createObjectURL(new Blob([document.html], { type: 'text/html' })), missing: document.missing }
   }, [artifact, board.kind, board.entry, files, hub, sources, build?.mode, build?.mode === 'page' ? build.handle : undefined])
   const handle = build?.mode === 'page' ? build.handle : undefined
+  const [documents, setDocuments] = useState<FrameDocuments>({ current: built, painted: false, shown: false, outgoing: undefined })
+  let shownDocuments = documents
+  if (documents.current !== built) {
+    // The document shown so far stays over the new one; an earlier one still waiting keeps its place.
+    shownDocuments = {
+      current: built, painted: false, shown: false,
+      outgoing: mode === 'interactive' && documents.shown ? documents.current : documents.outgoing,
+    }
+    setDocuments(shownDocuments)
+  }
   // Callbacks change identity with their owner's renders; the channel reads the newest through this ref.
   const latest = useRef(access)
   latest.current = access
@@ -245,14 +307,33 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     latest.current.onLink(board.id, link)
     if (link === undefined) latest.current.onPageSize(board.id, board.height, undefined)
   }
-  const connection = useRef<FrameConnection>({ loads: 0, problems: [], stopped: false })
+  const connection = useRef<FrameConnection>({ loads: 0, problems: [], stopped: false, released: true, painting: false })
 
   // The frame's document asks for its channel as soon as it parses, which can happen before React runs passive effects,
   // and no later request follows. A layout effect runs in the commit that inserts the frame, before the browser can
   // deliver any message from it, so the listener and the connection state exist before the first request and load.
   useLayoutEffect(() => {
-    const current: FrameConnection = { loads: 0, problems: [], stopped: false }
+    const current: FrameConnection = { loads: 0, problems: [], stopped: false, released: handle === undefined, painting: false }
     connection.current = current
+    // Once loaded and released, two display frames let the page paint before it may replace the document shown so far.
+    const paint = (): void => {
+      if (current.loads === 0 || !current.released || current.painting) return
+      current.painting = true
+      const next = (then: () => void): void => {
+        const id = requestAnimationFrame(then)
+        current.cancelPaint = () => { cancelAnimationFrame(id) }
+      }
+      next(() => {
+        next(() => {
+          current.cancelPaint = undefined
+          setDocuments(shown => ({ ...shown, painted: true }))
+        })
+      })
+    }
+    const release = (): void => {
+      current.released = true
+      paint()
+    }
     const onMessage = (event: MessageEvent): void => {
       if (current.link !== undefined || current.stopped) return
       const target = helloSource(frame.current, event, built.nonce)
@@ -280,19 +361,27 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
           },
         },
       }
-      current.link = handle === undefined
+      const link = handle === undefined
         ? hub.connect(artifact, target, built.nonce, channel)
         : hub.connect(artifact, target, built.nonce, channel, handle)
-      handle?.attach(current.link)
+      current.link = link
+      // A held page shows once its build first reveals units or ends.
+      handle?.attach({
+        ...link,
+        reveal: (units) => { link.reveal(units); release() },
+        endBuild: () => { link.endBuild(); release() },
+      })
       // The theme and the viewport may have changed between the build and the connection.
       current.link.theme(shownTheme.current)
       current.link.viewport(shownViewport.current())
       announce(current.link)
     }
     window.addEventListener('message', onMessage)
+    current.paint = paint
     return () => {
       window.removeEventListener('message', onMessage)
       clearTimeout(current.timer)
+      current.cancelPaint?.()
       URL.revokeObjectURL(built.url)
       if (current.link !== undefined) {
         current.link.disconnect()
@@ -305,6 +394,13 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
   useEffect(() => { connection.current.link?.viewport(shownViewport.current()) }, [viewport, board.width, board.height])
   // The page can report problems before this effect runs; they stay after the document's own problems.
   useEffect(() => { report(connection.current.problems) }, [board.id, found])
+  // A painted document takes the place of the one shown before it once nothing defers it.
+  const { painted, shown } = shownDocuments
+  useLayoutEffect(() => {
+    if (!painted || shown || defer) return
+    setDocuments(current => ({ ...current, shown: true, outgoing: undefined }))
+    if (latest.current.mode === 'interactive') latest.current.onLoaded?.(board.id)
+  }, [built, painted, shown, defer])
 
   if (navigated) return mode === 'read-only' ? null : <div className={css.frameStopped} role="alert">{t('navigated')}</div>
   const stop = (current: FrameConnection): void => {
@@ -321,35 +417,46 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     setNavigated(true)
     if (latest.current.mode === 'read-only') latest.current.onStopped()
   }
+  const { outgoing } = shownDocuments
+  // A new document with nothing shown before it waits hidden while deferred.
+  const hidden = mode === 'interactive' && !shown && outgoing === undefined && defer
   return (
-    <iframe
-      key={built.url}
-      ref={frame}
-      className={css.frame}
-      src={built.url}
-      // Without allow-forms the browser drops a submission before its submit event, so page handlers never run; the
-      // frame policy's form-action 'none' still stops every submission a handler does not cancel.
-      sandbox="allow-scripts allow-forms"
-      allow=""
-      referrerPolicy="no-referrer"
-      title={board.name}
-      // The desktop application recognizes artifact frames by this name and cancels their navigations to the network.
-      name="dsh-artifact"
-      style={{ pointerEvents: inert ? 'none' : undefined, colorScheme: theme }}
-      tabIndex={mode === 'read-only' ? -1 : undefined}
-      data-artifact-board={board.id}
-      data-read-only={mode === 'read-only' || undefined}
-      // React attaches this listener before the frame is inserted, so the first load is never missed.
-      onLoad={() => {
-        const current = connection.current
-        current.loads += 1
-        if (current.loads > 1) { stop(current); return }
-        if (latest.current.mode === 'read-only') latest.current.onLoaded()
-        else latest.current.onLoaded?.(board.id)
-        // The runtime asks for the port while the document parses, so the request normally arrives before this load.
-        // A request arriving later clears this timer.
-        if (current.link === undefined) current.timer = setTimeout(() => { stop(current) }, HELLO_TIMEOUT_MS)
-      }}
-    />
+    <>
+      {/* The earlier document comes first, so adding the new one after it never moves, and so reloads, its frame. */}
+      {outgoing !== undefined && (
+        <iframe key={outgoing.url} className={css.frameOutgoing} src={outgoing.url} sandbox="allow-scripts allow-forms" allow=""
+          referrerPolicy="no-referrer" name="dsh-artifact" tabIndex={-1} aria-hidden="true"
+          style={{ colorScheme: theme }} data-outgoing="" />
+      )}
+      <iframe
+        key={built.url}
+        ref={frame}
+        className={css.frame}
+        src={built.url}
+        // Without allow-forms the browser drops a submission before its submit event, so page handlers never run; the
+        // frame policy's form-action 'none' still stops every submission a handler does not cancel.
+        sandbox="allow-scripts allow-forms"
+        allow=""
+        referrerPolicy="no-referrer"
+        title={board.name}
+        // The desktop application recognizes artifact frames by this name and cancels their navigations to the network.
+        name="dsh-artifact"
+        style={{ pointerEvents: inert ? 'none' : undefined, colorScheme: theme, visibility: hidden ? 'hidden' : undefined }}
+        tabIndex={mode === 'read-only' ? -1 : undefined}
+        data-artifact-board={board.id}
+        data-read-only={mode === 'read-only' || undefined}
+        // React attaches this listener before the frame is inserted, so the first load is never missed.
+        onLoad={() => {
+          const current = connection.current
+          current.loads += 1
+          if (current.loads > 1) { stop(current); return }
+          if (latest.current.mode === 'read-only') latest.current.onLoaded()
+          current.paint?.()
+          // The runtime asks for the port while the document parses, so the request normally arrives before this load.
+          // A request arriving later clears this timer.
+          if (current.link === undefined) current.timer = setTimeout(() => { stop(current) }, HELLO_TIMEOUT_MS)
+        }}
+      />
+    </>
   )
 }

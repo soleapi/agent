@@ -252,6 +252,24 @@ describe('streams', () => {
     expect(pending()).toBe(0)
   })
 
+  it('shows the units a rewritten page kept at once and draws only the others, once given the page before the call', () => {
+    const { built, advance } = session()
+    const handle = built.board(HOME, { frame: false })
+    const { link, revealed } = fakeLink()
+    handle.attach(link)
+    handle.compare([unit('0:p', 0)])
+    handle.onUnits({ units: paragraphs(2), removed: [] })
+    built.complete()
+    advance(416)
+    // The kept unit shows as the board settles; the new one waits for its cursor.
+    expect(revealed()).toEqual(['0:p'])
+    // Units given after the board settled change nothing.
+    handle.compare(undefined)
+    advance(10_000)
+    expect(revealed()).toEqual(['0:p', '1:p'])
+    expect(built.finished).toBe(true)
+  })
+
   it('shows every unit without cursors under reduced motion', () => {
     const { built, frames, advance } = session({ reducedMotion: true })
     // Nothing follows a session that does not animate, so a tool card keeps its preview.

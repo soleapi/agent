@@ -22,6 +22,7 @@
  * The sessions of one artifact's calls share the stage that still plays (see `session.ts`): a later call that starts
  * while an earlier call's drawing goes on joins its stage once its arguments name the artifact, and the same cursors
  * draw its units after the earlier call's. Turning the build animation off stops every session, which shows everything.
+ * A view may also replay a published version's whole build on demand (`rebuild`), on a stage of its own.
  */
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { BoardDefaults, CallText, DraftBoard } from './draft.ts'
@@ -219,12 +220,39 @@ export class LiveBuilds {
     return this.options.animation
   }
 
+  /** The clock the build animations run on, whose display frames views wait for. */
+  get clock(): BuildClock {
+    return this.options.clock
+  }
+
   /**
    * The build animation's Config values now.
    * @returns the settings.
    */
   settings(): BuildSettings {
     return this.options.settings()
+  }
+
+  /**
+   * Whether builds animate now: the animation is on and the system does not ask for reduced motion.
+   * @returns whether a new session would draw with cursors.
+   */
+  animates(): boolean {
+    return this.options.animation.enabled() && !this.options.reducedMotion()
+  }
+
+  /**
+   * Start replaying the whole build of a published version on demand, on a stage of its own: the caller adds each
+   * board with its frame drawn first and no earlier units, so every unit is drawn at the normal pace. Without the
+   * animation, or with reduced motion, the session is over from the start.
+   * @param zoom - the canvas scale of the view that replays, read when units arrive.
+   * @returns the replay session.
+   */
+  rebuild(zoom: () => number): BuildSession {
+    return new BuildSession({
+      ...this.options.settings(), mode: 'replay', palette: this.options.palette, clock: this.options.clock, zoom,
+      reducedMotion: !this.animates(), stage: undefined,
+    })
   }
 
   /**
