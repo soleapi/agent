@@ -131,7 +131,8 @@ export interface LiveCanvasInput extends PropsLocale<typeof NS> {
   /** A draft page's size report. */
   readonly onPageSize: (board: string, base: number, size: PageSize | undefined) => void
   /**
-   * The units of a board's published page now, which an edit that rewrites the page whole compares its draft with.
+   * The units of a board's published page, which an edit that rewrites the page whole compares its draft with: at once
+   * when its frame is connected, else once it connects, as in a view mounted while the call draws.
    * @param board - the canvas board id.
    * @returns the units in document order, or undefined when the page does not answer.
    */

@@ -23,7 +23,9 @@
  * from its first report; it then shows the units that did not change at once, which also ends the page's hold, and
  * replays the others. A streamed board given the units its page had before the call (see
  * {@link BuildBoardHandle.compare}) also shows its unchanged units at once when it settles and draws only the others.
- * Once every board settled, the session expects no more units.
+ * Once every board settled, the session expects no more units; a board added to a written call's session after that,
+ * as when a view first shows the drafts of a call written before it mounted, makes it expect units again until that
+ * board settles.
  */
 import type { FrameBuildHandlers, FrameLink } from '../frame/bridge.ts'
 import { BuildScheduler, type BuildBoard, type BuildFrame, type BuildPalette, type BuildTiming } from './scheduler.ts'
@@ -201,10 +203,7 @@ export class BuildStage implements BuildFrames {
   join(member: Member): Seat {
     const group = this.members.length
     this.members.push(member)
-    if (this.completed && !this.over) {
-      this.completed = false
-      this.scheduler.reopen(this.options.clock.now())
-    }
+    this.reopen()
     return {
       group,
       // A session's own end comes with the stage's, so its seat is used only while the stage plays.
@@ -227,13 +226,24 @@ export class BuildStage implements BuildFrames {
     }
   }
 
-  /** Complete the scheduler once every session expects no more units. */
+  /**
+   * Complete the scheduler once every session expects no more units, and take the completion back once one expects
+   * units again.
+   */
   private evaluate(): void {
-    if (this.over || this.completed) return
-    if (!this.members.every(member => member === undefined || member.complete())) return
+    if (this.over) return
+    if (!this.members.every(member => member === undefined || member.complete())) { this.reopen(); return }
+    if (this.completed) return
     this.completed = true
     this.scheduler.complete(this.options.clock.now())
     this.run()
+  }
+
+  /** Take back a completion of a stage that still plays, so its cursors stay for the units to come. */
+  private reopen(): void {
+    if (!this.completed || this.over) return
+    this.completed = false
+    this.scheduler.reopen(this.options.clock.now())
   }
 
   /** Keep the frame loop running while the animation lasts. */
@@ -444,6 +454,15 @@ export class BuildSession implements BuildFrames {
     }
     this.boards.set(id, state)
     if (!this.over && this.options.mode === 'stream') {
+      // A board added once the call was written, as when a view first shows the drafts of a call written before it
+      // mounted, waits for its page as the boards that `complete` found do, and the session expects units again.
+      if (this.written) {
+        this.startSettle(state, this.options.holdLimitMs)
+        if (this.completed) {
+          this.completed = false
+          this.seat.changed()
+        }
+      }
       this.seat.board(spec, options.frame, this.options.zoom())
       if (options.frame) state.drawn.add(BOARD_UNIT)
     }

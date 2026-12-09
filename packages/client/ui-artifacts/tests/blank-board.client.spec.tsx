@@ -285,3 +285,99 @@ it('keeps a finished call\'s draft over its board until the version it published
   step(100)
   expect(pages()).toEqual(['page', 'page'])
 })
+
+it('shows a view opened after an edit by text replacement published the version it changed, under the edit\'s replay', async () => {
+  const { builds, data, step, open, report: units, pages, connected } = await setup({
+    4: by('e4', 4, PAGE),
+    5: by('e5', 5, `${PAGE}<p>Features</p>`),
+  })
+  // After a reload, the edit's card reports the call running, then published, before a view of its artifact mounts.
+  act(() => { builds.report(report('e5', { text: REPLACE })) })
+  act(() => { builds.report(report('e5', { text: REPLACE, written: true, phase: 'published', published: { id: ID, version: 5 } })) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={5} builds={builds} data={data} t={t} />)
+  await screen.findAllByTitle('Desktop')
+  expect(vi.mocked(data.snapshot).mock.calls.map(([, version]) => version)).toEqual([4])
+  // The version the edit changed shows as the base of the drawing, not as an older version to restore.
+  expect(screen.queryByText(en.olderVersion)).toBeNull()
+  open()
+  for (const item of connected) vi.mocked(item.link.scan).mockResolvedValue(HERO)
+  expect(pages()).toEqual(['page', 'page'])
+  step(100)
+  await vi.waitFor(() => { expect(document.querySelectorAll('iframe[data-outgoing]')).toHaveLength(2) })
+  expect(vi.mocked(data.snapshot).mock.calls.map(([, version]) => version)).toEqual([4, 5])
+  expect(pages()).toEqual(['page', 'page'])
+  open()
+  units(false, FEATURES)
+  step(500)
+  // Each replayed page shows the parts the edit kept at once; only the new paragraph is drawn.
+  const replayed = connected.filter(item => item.held)
+  expect(replayed).toHaveLength(2)
+  for (const item of replayed) expect(vi.mocked(item.link.reveal).mock.calls[0]![0].map(reveal => reveal.id)).toEqual(['0:h1', '1:p'])
+  expect(pages()).toEqual(['page', 'page'])
+  step(20_000)
+  expect(pages()).toEqual(['page', 'page'])
+})
+
+it('compares a rewriting edit\'s drafts with the published pages of a view whose frames connect after the drafts joined', async () => {
+  const { builds, data, step, open, report: units, pages, connected } = await setup({ 4: by('e4', 4, PAGE) })
+  const edit = rewrite(`${PAGE}<p>Features</p>`)
+  act(() => { builds.report(report('e5', { text: edit })) })
+  act(() => { builds.report(report('e5', { text: edit, written: true })) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={4} builds={builds} data={data} t={t} />)
+  await screen.findAllByTitle('Desktop')
+  // Both boards' drafts joined the drawing in the commit that showed the published version, before its frames connected.
+  expect([...builds.call('e5')!.streamBoards.keys()]).toEqual(['desktop', 'phone'])
+  open()
+  const published = connected.filter(item => !item.draft)
+  for (const item of published) vi.mocked(item.link.scan).mockResolvedValue(HERO)
+  await act(async () => {})
+  for (const item of published) expect(item.link.scan).toHaveBeenCalledTimes(1)
+  expect(pages()).toEqual(['page', 'page'])
+  units(true, FEATURES)
+  step(500)
+  // The call was written before its session started; its drafts still draw, showing the parts the edit kept at once.
+  const drafts = connected.filter(item => item.draft)
+  expect(drafts).toHaveLength(2)
+  for (const item of drafts) expect(vi.mocked(item.link.reveal).mock.calls[0]![0].map(reveal => reveal.id)).toEqual(['0:h1', '1:p'])
+  expect(screen.getByRole('button', { name: en.buildSkip })).toBeTruthy()
+  expect(pages()).toEqual(['draft', 'draft'])
+  step(20_000)
+  for (const item of drafts) expect(vi.mocked(item.link.reveal).mock.calls.flatMap(([batch]) => batch.map(reveal => reveal.id))).toContain('2:p')
+  expect(builds.call('e5')!.stream!.finished).toBe(true)
+})
+
+it('goes on to the published version when the version an edit changed cannot be read', async () => {
+  const { builds, data } = await setup({ 5: by('e5', 5, `${PAGE}<p>Features</p>`) })
+  act(() => { builds.report(report('e5', { text: REPLACE })) })
+  act(() => { builds.report(report('e5', { text: REPLACE, written: true, phase: 'published', published: { id: ID, version: 5 } })) })
+  render(<ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={5} builds={builds} data={data} t={t} />)
+  await screen.findAllByTitle('Desktop')
+  expect(vi.mocked(data.snapshot).mock.calls.map(([, version]) => version)).toEqual([4, 5])
+  expect(screen.queryByText(en.missing)).toBeNull()
+})
+
+it('replays an edit in one of two views of its artifact, the other showing its version whole', async () => {
+  const { builds, data, connect, step, open, connected } = await setup({
+    4: by('e4', 4, PAGE),
+    5: by('e5', 5, `${PAGE}<p>Features</p>`),
+  })
+  const view = (head: number) => <ArtifactView theme="light" pageHeightLimit={LIMIT} id={ID} head={head} builds={builds} data={data} t={t} />
+  const views = [render(view(4)), render(view(4))]
+  await vi.waitFor(() => { expect(screen.getAllByTitle('Desktop')).toHaveLength(2) })
+  open()
+  step(100)
+  // Both views scan their pages before either starts the replay.
+  const answers: (() => void)[] = []
+  for (const item of connected) {
+    vi.mocked(item.link.scan).mockImplementation(() => new Promise((resolve) => { answers.push(() => { resolve(HERO) }) }))
+  }
+  act(() => { builds.report(report('e5', { text: REPLACE })) })
+  act(() => { builds.report(report('e5', { text: REPLACE, written: true, phase: 'published', published: { id: ID, version: 5 } })) })
+  for (const shown of views) shown.rerender(view(5))
+  await vi.waitFor(() => { expect(answers).toHaveLength(4) })
+  await act(async () => { for (const answer of answers) answer() })
+  await vi.waitFor(() => { expect(document.querySelectorAll('iframe[data-outgoing]')).toHaveLength(4) })
+  open()
+  // Only one view's pages report to the replay.
+  expect(connect.mock.calls.filter(call => call[4] !== undefined)).toHaveLength(2)
+})

@@ -100,7 +100,8 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     },
   }
   const hooks = { library: library.state }
-  // One tab shows each artifact: every call of it, in this turn or a later one, shows in the tab already showing it.
+  // One tab shows each artifact: every call of it, in this turn or a later one, shows in the tab already showing it,
+  // also in a canvas restored after a reload.
   const tabsOfSession = (): readonly SidebarRightOpenTab[] => {
     const session = ctx.sidebarRight.mounted.getSnapshot()
     return ctx.sidebarRight.openTabs.getSnapshot().filter(tab => tab.sessionId === session && tab.kind === TAB_KIND)
@@ -111,6 +112,36 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   }
   const tabOf = (id: string): string | undefined =>
     tabsOfSession().find(tab => (parseArtifactAddress(tab.contentId) ?? liveOf(tab.contentId)?.artifact) === id)?.contentId
+  // The canvas address of the call that created each artifact, as the artifact's first version names it, read once.
+  const creators = new Map<string, Promise<string | undefined>>()
+  const creatorOf = (id: string): Promise<string | undefined> => {
+    const known = creators.get(id)
+    if (known !== undefined) return known
+    const read = data.versions(id).then(
+      (versions) => {
+        const author = versions.find(entry => entry.version === 1)?.author
+        return author?.kind === 'agent' ? callAddress(author.callId) : undefined
+      },
+      (_error: unknown) => {
+        // An unreadable history leaves the tab unfound this time; the next search reads it again.
+        creators.delete(id)
+        return undefined
+      },
+    )
+    creators.set(id, read)
+    return read
+  }
+  /**
+   * Find the tab of the session showing an artifact, then act on it. A canvas of a call this Client no longer knows, as
+   * one restored after a reload, shows the artifact its call created, which the artifact's history names; the search
+   * reads it only while the session has such a canvas and no other tab shows the artifact.
+   */
+  const withTab = (id: string, found: (address: string | undefined) => void): void => {
+    const shown = tabOf(id)
+    const unknown = tabsOfSession().some(tab => parseCallAddress(tab.contentId) !== undefined && liveOf(tab.contentId) === undefined)
+    if (shown !== undefined || !unknown) { found(shown); return }
+    void creatorOf(id).then((creator) => { found(tabsOfSession().find(tab => tab.contentId === creator)?.contentId) })
+  }
   const builds: LiveBuilds = new LiveBuilds({
     openCall: (call) => {
       if (call.text.toolName === 'artifact_create') {
@@ -124,8 +155,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
         ctx.sidebarRight.openResource(callAddress(call.callId), replaced === undefined ? {} : { replaceTab: replaced.tabId })
         return
       }
-      const shown = tabOf(call.artifact as string)
-      if (shown !== undefined) ctx.sidebarRight.openResource(shown)
+      withTab(call.artifact as string, (shown) => { if (shown !== undefined) ctx.sidebarRight.openResource(shown) })
     },
     settings: () => buildSettings(config),
     animation: createBuildAnimation(createSnapshotStore<unknown>(true, { persist: { name: BUILD_ANIMATION_KEY } })),
@@ -163,8 +193,10 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
 
   // An artifact shows in the tab already showing it, else in the canvas its live creation opened.
   const openArtifact = (id: string): void => {
-    const creator = builds.creator(id)
-    ctx.sidebarRight.openResource(tabOf(id) ?? (creator === undefined ? artifactAddress(id) : callAddress(creator.callId)))
+    withTab(id, (shown) => {
+      const creator = builds.creator(id)
+      ctx.sidebarRight.openResource(shown ?? (creator === undefined ? artifactAddress(id) : callAddress(creator.callId)))
+    })
   }
   // Both tools' cards of one Session share its turn groups, for the registration's lifetime.
   const turnCards = new Map<SessionId, TurnCards>()

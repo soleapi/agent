@@ -17,7 +17,7 @@ import { BoardCanvas, type BoardCanvasHandle } from './BoardCanvas.tsx'
 import { replaceEntries, type Box } from './board-arrange.ts'
 import type { BoardView } from './board-views.ts'
 import { scriptBuilt } from './build/draft.ts'
-import type { LiveBuilds } from './build/live.ts'
+import type { LiveBuilds, LiveCall } from './build/live.ts'
 import type { BuildBoardHandle, BuildSession } from './build/session.ts'
 import { MIN_UNIT_SIZE } from './build/settings.ts'
 import type { BuildUnit } from './build/units.ts'
@@ -136,9 +136,12 @@ interface PendingAsk {
  * state while the call has named none; the same canvas then
  * shows the published boards, so nothing reloads. The version a live call published replays the boards its drafts
  * could not show: boards that build themselves by script and, for an edit by text replacement, every html board whose
- * entry the call did not write whole, comparing against the units the page had before. A board's published frame keeps
- * the page it showed until the next version's page is ready to show, and while a draft of the board is not ready to
- * show its page (see `LiveCanvas.tsx`), so a board that showed a page never shows a blank one during a build.
+ * entry the call did not write whole, comparing against the units the page had before. A canvas that does not show the
+ * version such an edit changed yet, as one opened while the edit draws or after a reload, shows that version first and
+ * the published one once its pages loaded (see {@link replayBase}); a draft compares with a board's published page once
+ * that page's frame connects. A board's published frame keeps the page it showed until the next version's page is
+ * ready to show, and while a draft of the board is not ready to show its page (see `LiveCanvas.tsx`), so a board that
+ * showed a page never shows a blank one during a build.
  *
  * While no build plays and the build animation is on without reduced motion, **Replay build** in the canvas tools bar
  * and in the overflow menu replays the whole build of the version on screen: every html board's page is rebuilt held,
@@ -214,6 +217,8 @@ export function ArtifactView(
     setLayout(current => JSON.stringify(current) === JSON.stringify(entries) ? current : entries)
   }, [])
   const links = useRef(new Map<string, FrameLink>())
+  // Scans of boards whose frame has not connected yet, resumed once one connects.
+  const linkWaits = useRef<readonly { readonly board: string; readonly resume: (link: FrameLink) => void }[]>([])
   // "Allow for this view" covers the version the user saw when allowing it; a newer version asks again.
   const allowedVersion = useRef<number | undefined>(undefined)
   const shownVersion = useRef<number | undefined>(undefined)
@@ -227,7 +232,21 @@ export function ArtifactView(
   const moves = useRef({ started: 0, saving: 0 })
   // Sends the problems waiting for the report delay at once; undefined when none are waiting.
   const sendReport = useRef<(() => void) | undefined>(undefined)
-  const target = picked ?? head
+  const frames = loaded.state === 'ready' ? `${String(loaded.snapshot.version.version)}:${String(loaded.generation)}` : undefined
+  // Published frames that finished their first load, by `<frames>\n<board>`.
+  const [framesLoaded, setFramesLoaded] = useState<ReadonlySet<string>>(new Set())
+  // A version the view showed first that could not be read; the view goes on to the version it follows.
+  const [unreadable, setUnreadable] = useState<number | undefined>(undefined)
+  const onScreen = loaded.state === 'ready'
+    ? {
+      version: loaded.snapshot.version.version,
+      loaded: loaded.snapshot.version.boards.every(board => board.kind !== 'html' || framesLoaded.has(`${String(frames)}\n${board.id}`)),
+    }
+    : undefined
+  const edited = picked === undefined && mode === 'preview' && boardView === 'canvas' ? replayBase(live, onScreen) : undefined
+  // While `before`, the canvas shows the version a live edit edits before the version it follows (see `replayBase`).
+  const before = edited !== undefined && edited !== unreadable
+  const target = before ? edited : picked ?? head
 
   useEffect(() => id === undefined ? undefined : data.hub.retain(id), [data.hub, id])
   useEffect(() => {
@@ -245,7 +264,8 @@ export function ArtifactView(
         const [first, ...rest] = snapshot.files
         if (first === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no files`)
         if (isStale()) return
-        const replay = await replayOf(snapshot, builds, links.current, stale.signal)
+        // The version shown first only lies under the replay that follows it.
+        const replay = await replayOf(snapshot, before ? undefined : builds, links.current, stale.signal)
         if (isStale()) return
         data.hub.seed(id, storage)
         setHistory(versions)
@@ -259,14 +279,14 @@ export function ArtifactView(
       } catch (_error) {
         // A deleted artifact or an unreadable version renders the missing state; the library stays authoritative.
         if (stale.signal.aborted) return
+        if (before) { setUnreadable(target); return }
         lastLoad.current = undefined
         setLoaded({ state: 'missing' })
       }
     })()
     return () => { stale.abort() }
-  }, [data, id, target, reloads, keepLayout, builds])
+  }, [data, id, target, before, reloads, keepLayout, builds])
 
-  const frames = loaded.state === 'ready' ? `${String(loaded.snapshot.version.version)}:${String(loaded.generation)}` : undefined
   // A layout effect drops the requests in the commit that replaces the frames, before a new frame can make one.
   useLayoutEffect(() => () => {
     // Requests from frames that are being replaced cannot be answered to them.
@@ -325,9 +345,15 @@ export function ArtifactView(
   }, [])
   const onOpenLink = useCallback((url: string) => { setLink(url) }, [])
   const onLink = useCallback((board: string, frame: FrameLink | undefined) => {
-    if (frame === undefined) links.current.delete(board)
-    else links.current.set(board, frame)
+    if (frame === undefined) { links.current.delete(board); return }
+    links.current.set(board, frame)
+    const resumed = linkWaits.current.filter(wait => wait.board === board)
+    linkWaits.current = linkWaits.current.filter(wait => wait.board !== board)
+    for (const wait of resumed) wait.resume(frame)
   }, [])
+  /** The link of a board's frame that connects next, as the frame of a view opened while a call draws. */
+  const connection = (board: string): Promise<FrameLink> =>
+    new Promise((resume) => { linkWaits.current = [...linkWaits.current, { board, resume }] })
   const onAsk = useCallback(async (prompt: string): Promise<string> => {
     /* v8 ignore next -- only a published page asks, and a view renders published pages only once its artifact is known. */
     if (id === undefined) throw new Error('The artifact is not published yet.')
@@ -335,8 +361,6 @@ export function ArtifactView(
     return await new Promise<string>((resolve, reject) => { setAsks(queue => [...queue, { prompt, resolve, reject }]) })
   }, [data, id])
 
-  // Published frames that finished their first load, by `<frames>\n<board>`.
-  const [framesLoaded, setFramesLoaded] = useState<ReadonlySet<string>>(new Set())
   const onLoaded = useCallback((board: string) => {
     setFramesLoaded(current => new Set(current).add(`${String(frames)}\n${board}`))
   }, [frames])
@@ -374,7 +398,8 @@ export function ArtifactView(
     shown: new Set(boards.map(board => board.id)),
     loaded: new Set(boards.flatMap(board => framesLoaded.has(`${String(frames)}\n${board.id}`) ? [board.id] : [])),
     boxes: canvasBoxes, zoom: canvasZoom, fit: fitCanvas,
-    scan: async (board: string) => await links.current.get(board)?.scan(),
+    // A draft compares with the published page once its frame connects, as in a view opened while the call draws.
+    scan: async (board: string) => await (links.current.get(board) ?? await connection(board)).scan(),
   }
   const shownLive = useLiveCanvas(liveInput)
   // A replay the user started plays only while no live call's animation plays, on the version it replays.
@@ -705,7 +730,7 @@ export function ArtifactView(
     setPicked(active ? version : undefined)
   }
   const [ask] = asks
-  const restore = !latest && !editing && head !== undefined
+  const restore = !latest && !editing && head !== undefined && !before
     ? (): void => { attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason })) }
     : undefined
   const toggleComments = (): void => {
@@ -883,11 +908,31 @@ function ignore(): void {}
 const DRAFT_TOOLS: readonly CanvasTool[] = ['move', 'hand']
 
 /**
- * Start the replay of a version a live call of this Client published, once: the boards that build themselves by script
- * and, for an edit by text replacement, the html boards whose entry the call did not write whole, against the units
- * their pages had before. Pages that do not answer the scan replay every unit.
+ * The version a canvas shows before the version it follows, so that the replay of a live edit by text replacement draws
+ * over the pages the edit changed: once the edit published a version whose replay no view started, a view that does not
+ * show the version the edit changed yet, such as one opened while the edit draws or after a reload, shows that version
+ * until the pages of its html boards loaded, and only then the version it follows, whose replay compares with them
+ * (see {@link replayOf}).
+ * @param live - the view's live call.
+ * @param shown - the version on screen and whether the pages of its html boards loaded; undefined before any.
+ * @returns the changed version while the view shows it first, else undefined.
+ */
+function replayBase(
+  live: LiveCall | undefined, shown: { readonly version: number; readonly loaded: boolean } | undefined,
+): number | undefined {
+  const published = live?.text.edits === true && !live.replayed ? live.published : undefined
+  if (published === undefined) return undefined
+  const changed = published.version - 1
+  if (shown === undefined || shown.version < changed) return changed
+  return shown.version === changed && !shown.loaded ? changed : undefined
+}
+
+/**
+ * Start the replay of a version a live call of this Client published, once across the views of the call: the boards
+ * that build themselves by script and, for an edit by text replacement, the html boards whose entry the call did not
+ * write whole, against the units their pages had before. Pages that do not answer the scan replay every unit.
  * @param snapshot - the version being loaded.
- * @param builds - the live calls.
+ * @param builds - the live calls; undefined where none plays and for a version shown only under a later one's replay.
  * @param links - links of the frames on screen, by board id.
  * @param signal - aborted when the load is superseded, which leaves the replay to the next load.
  * @returns the replayed boards' handles, by board id.
@@ -901,13 +946,15 @@ async function replayOf(
   const { author, boards } = snapshot.version
   const call = author.kind === 'agent' ? builds?.call(author.callId) : undefined
   if (builds === undefined || call === undefined || call.replayed) return NO_REPLAY
+  // Another view of the call may start its replay while this one scans.
+  const taken = (): boolean => call.replayed
   const texts = new Map(snapshot.files.map(file => [file.path, file.text]))
   const chosen = boards.filter(board => board.kind === 'html' && (
     scriptBuilt(board.entry, texts.get(board.entry) ?? '', true) || (call.text.edits && !call.text.written.has(board.entry))))
   const scans = await Promise.all(chosen.map(async board => [
     board.id, call.text.edits ? await links.get(board.id)?.scan() : undefined,
   ] as const))
-  if (signal.aborted) return NO_REPLAY
+  if (signal.aborted || taken()) return NO_REPLAY
   call.replayed = true
   call.changed()
   if (chosen.length === 0) return NO_REPLAY

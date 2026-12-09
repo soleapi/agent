@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 /** The artifact tab type, its body and title, the tool cards, and the library page follow Client plugin disposal. */
+import { act, cleanup, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
+import { makeTranslate, syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { expect, it, vi } from 'vitest'
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from '../src/client/ArtifactTab.tsx'
-import { ArtifactToolCard, type ArtifactToolCardInjected } from '../src/client/ArtifactToolCard.tsx'
+import { ArtifactToolCard, type ArtifactToolCardInjected, type ArtifactToolCardProps } from '../src/client/ArtifactToolCard.tsx'
+import { en } from '../src/client/locales.ts'
+import { themeSource } from './view-fixture.client.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
@@ -263,6 +268,79 @@ it('shows a creation and every later edit of its artifact, in this turn or a lat
     expect(b.openResource).toHaveBeenLastCalledWith(callAddress('again'), { replaceTab: 'cut' })
     expect(builds.call('cut')).toBeUndefined()
     expect(b.openTabs.getSnapshot().map(tab => tab.contentId)).toEqual([callAddress('again')])
+  } finally {
+    vi.unstubAllGlobals()
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('shows a call that runs across a reload in the canvas tab restored for its artifact, opening no second tab', async () => {
+  const b = await fixture()
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2, liveThumbnails: 6, pageHeightLimit: 5000 }))
+    const injected: Partial<ArtifactToolCardInjected> = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)!.inject!()
+    const id = 'art_k1_0123abcd'
+    // The sidebar keeps the tab each open settles on.
+    b.openResource.mockImplementation((address: string) => {
+      const tabs = b.openTabs.getSnapshot()
+      if (!tabs.some(tab => tab.contentId === address)) b.openTabs.set([...tabs, { sessionId: 's', tabId: `t${String(tabs.length)}`, kind: 'artifact', contentId: address }])
+    })
+    // The page reloaded: the sidebar restored the canvas the artifact's creation opened, a call this Client no longer knows.
+    const restored = { sessionId: 's', tabId: 'restored', kind: 'artifact', contentId: callAddress('create') }
+    b.openTabs.set([restored])
+    b.remote.versions.mockResolvedValue({ ok: true, value: [
+      { version: 1, author: { kind: 'agent', sessionId: 's', callId: 'create' }, createdAt: 1 },
+      { version: 4, author: { kind: 'agent', sessionId: 's', callId: 'edit_4' }, createdAt: 4 },
+    ] })
+    // The transcript shows the edit still being written; its card reports it, naming the artifact.
+    const args = new PartialArguments()
+    args.append(`{"id":"${id}","base_version":4,"edits":[{"path":"index.html","old_text":"Hero","new_text":"Hero!"}`)
+    const card = (stage: object) => createElement(ArtifactToolCard, {
+      t: makeTranslate(en), useTheme: themeSource('light'), ...injected, toolName: 'artifact_edit', callId: 'edit_5', sessionId: 's', ...stage,
+    } as Partial<ArtifactToolCardProps> as ArtifactToolCardProps)
+    const shown = render(card({ phase: 'preparing', block: { seq: 1, args, turn: 3 } }))
+    await vi.waitFor(() => { expect(b.openResource).toHaveBeenCalledTimes(1) })
+    expect(b.openResource).toHaveBeenLastCalledWith(callAddress('create'))
+    // The edit publishes; the card opens its artifact once, in the restored tab.
+    const meta = { id, version: 5, title: 'Quillmoor', boards: [{ id: 'desktop', name: 'Desktop', kind: 'html' }], turn: 3 }
+    shown.rerender(card({ phase: 'result', block: { seq: 2, isError: false, content: [], meta } }))
+    await vi.waitFor(() => { expect(b.openResource).toHaveBeenCalledTimes(2) })
+    expect(b.openResource).toHaveBeenLastCalledWith(callAddress('create'))
+    expect(b.openTabs.getSnapshot()).toEqual([restored])
+    // The artifact's history was read once for both.
+    expect(b.remote.versions).toHaveBeenCalledTimes(1)
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('opens an artifact whose creator no restored canvas shows at its own address, reading an unreadable history again', async () => {
+  const b = await fixture()
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2, liveThumbnails: 6, pageHeightLimit: 5000 }))
+    const card: Partial<ArtifactToolCardInjected> | undefined = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)?.inject?.()
+    const id = 'art_k1_0123abcd'
+    const restored = [{ sessionId: 's', tabId: 'restored', kind: 'artifact', contentId: callAddress('create') }]
+    b.openTabs.set(restored)
+    // A history that cannot be read finds no tab, so the artifact opens at its own address.
+    b.remote.versions.mockResolvedValueOnce({ ok: false, error: { message: 'offline' } })
+    card!.open!(id)
+    await vi.waitFor(() => { expect(b.openResource).toHaveBeenCalledWith(artifactAddress(id)) })
+    // The next search reads the history again; a first version the agent did not write names no canvas.
+    b.remote.versions.mockResolvedValueOnce({ ok: true, value: [{ version: 1, author: { kind: 'user' }, createdAt: 1 }] })
+    card!.open!(id)
+    await vi.waitFor(() => { expect(b.openResource).toHaveBeenCalledTimes(2) })
+    expect(b.openResource).toHaveBeenLastCalledWith(artifactAddress(id))
+    expect(b.remote.versions).toHaveBeenCalledTimes(2)
+    // A running edit of an artifact no tab shows opens nothing.
+    const text = { toolName: 'artifact_edit', title: undefined, artifact: id, written: new Map(), writing: undefined, boards: [], filesEnded: false, edits: true }
+    card!.builds!.report({ callId: 'edit_5', sessionId: 's', phase: 'running', written: false, text })
+    await act(async () => {})
+    expect(b.openResource).toHaveBeenCalledTimes(2)
   } finally {
     vi.unstubAllGlobals()
     await b.ctx.fiber.dispose()
