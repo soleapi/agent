@@ -135,17 +135,16 @@ it('keeps the shown page over a held page until its build first reveals units, o
   expect(outgoing()).toBeNull()
 })
 
-it('keeps the shown page while deferred, and hides a first page while deferred', () => {
+it('keeps the shown page while deferred, and keeps a first page on screen while deferred', () => {
   const { props, onLoaded } = setup()
   const view = render(<ArtifactFrame {...props} defer />)
   open()
   paint()
   paint()
-  // Nothing was shown before it, so the deferred page stays hidden and does not count as shown.
-  expect(current().style.visibility).toBe('hidden')
+  // Nothing was shown before it, as in a frame mounted again, so the deferred page is on screen, uncounted.
+  expect(current().style.visibility).toBe('')
   expect(onLoaded).not.toHaveBeenCalled()
   view.rerender(<ArtifactFrame {...props} />)
-  expect(current().style.visibility).toBe('')
   expect(onLoaded).toHaveBeenCalledTimes(1)
   view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<h1>Two</h1>']])} defer />)
   open()
@@ -163,6 +162,32 @@ it('keeps the shown page while deferred, and hides a first page while deferred',
   view.rerender(<ArtifactFrame {...props} files={third} />)
   expect(outgoing()).toBeNull()
   expect(onLoaded).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a first page on screen while deferred over a held next version until that one shows', () => {
+  const { props, onLoaded } = setup()
+  const view = render(<ArtifactFrame {...props} defer />)
+  const first = open()
+  paint()
+  paint()
+  const next = { ...props, files: new Map([['index.html', '<h1>Two</h1>']]), build: { mode: 'page', handle: handle(), unitLimit: 400, minSize: 8 } } as const
+  view.rerender(<ArtifactFrame {...next} defer />)
+  expect(outgoing()).toBe(first)
+  open()
+  act(() => { next.build.handle.attached()!.endBuild() })
+  paint()
+  paint()
+  expect(outgoing()).toBe(first)
+  view.rerender(<ArtifactFrame {...next} />)
+  expect(outgoing()).toBeNull()
+  expect(onLoaded).toHaveBeenCalledTimes(1)
+})
+
+it('replaces a first page that is still loading with the next one', () => {
+  const { props } = setup()
+  const view = render(<ArtifactFrame {...props} defer />)
+  view.rerender(<ArtifactFrame {...props} files={new Map([['index.html', '<h1>Two</h1>']])} defer />)
+  expect(outgoing()).toBeNull()
 })
 
 it('keeps showing its page while the next version\'s files are prepared', async () => {

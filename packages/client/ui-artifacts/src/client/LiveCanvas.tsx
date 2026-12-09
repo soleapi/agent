@@ -109,8 +109,11 @@ function useStageValue(stages: readonly BuildFrames[], read: () => string): void
 /** What a view needs to show its live calls' drafts and animation. */
 export interface LiveCanvasInput extends PropsLocale<typeof NS> {
   readonly builds: LiveBuilds
-  /** The view's live calls. */
-  readonly live: LiveCalls
+  /**
+   * The view's live calls; undefined once none is live, as after an edit's drawing ended and its version loaded, when
+   * the calls the view showed keep their draft layers until those go.
+   */
+  readonly live: LiveCalls | undefined
   /** The boards and files of the version on screen, which an edit's drafts start from. */
   readonly base: { readonly boards: readonly ArtifactBoard[]; readonly files: ReadonlyMap<string, string> } | undefined
   /** Number of the version on screen; a call's drafts give way to its published boards once it or a later one shows. */
@@ -288,33 +291,39 @@ export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
 
 /**
  * Show a view's live calls on its canvas. Each call's draft frames stay over the published frames until the call
- * finished drawing their board, its version or a later one shows, and the board's published frame shows its page; they
- * then fade out over 250 ms. A later call's draft frame of a board waits under the earlier call's: hidden while its
- * units wait for its call to be written, then painting its page under the earlier call's opaque frame; it takes the
- * board over only once the earlier call finished drawing the board and the later frame had two display frames to paint
- * its page, so one board shows one call's drawing at a time and never a blank page between two. An edit that rewrites a
- * published page whole compares its draft with that page (see `scan`), so its draft shows the unchanged parts at once
- * and draws only the others. A draft frame whose units wait for its call to be written (see `build/session.ts`) never
- * shows its page. On a board with nothing drawn yet it covers the board, naming the file being written while the call's
- * arguments stream, or only that the call is being written before it reaches a file, so a creation's board never shows
- * its unstyled draft; on a board that has shown a drawing or a published page it stays hidden, and the board keeps what
- * it shows: the earlier call's drawing, or the published page shown before, since the board's published frame defers
- * its next document while a draft layer of the board is not ready (`defer`). A creation's board shows from the moment
- * the call names it; before that, the canvas shows a centred writing state instead of no board (`placeholder`). The
- * animation plays as {@link useBuildPlayback} describes, from the start of each call.
+ * finished drawing their board, its version or a later one shows, and the board's published frame shows its page, also
+ * once a later call is the view's call or no call is live any more; they then fade out over 250 ms. A later call's
+ * draft frame of a board waits under the earlier call's: hidden while its units wait for its call to be written, then
+ * painting its page under the earlier call's opaque frame; it takes the board over only once the earlier call finished
+ * drawing the board and the later frame had two display frames to paint its page, so one board shows one call's drawing
+ * at a time and never a blank page between two. An edit that rewrites a published page whole compares its draft with
+ * that page (see `scan`), so its draft shows the unchanged parts at once and draws only the others. A draft frame whose
+ * units wait for its call to be written (see `build/session.ts`) never shows its page. On a board with nothing drawn
+ * yet it covers the board, naming the file being written while the call's arguments stream, or only that the call is
+ * being written before it reaches a file, so a creation's board never shows its unstyled draft; on a board that has
+ * shown a drawing or a published page it stays hidden, and the board keeps what it shows: the earlier call's drawing,
+ * or the published page shown before, since the board's published frame defers its next document while a draft layer of
+ * the board is not ready (`defer`). A creation's board shows from the moment the call names it; before that, the canvas
+ * shows a centred writing state instead of no board (`placeholder`). The animation plays as {@link useBuildPlayback}
+ * describes, from the start of each call.
  * @param input - the registry, the calls, the version on screen, frame loads, hub, theme, canvas geometry, scans, size
  *   handler, and copy.
  * @returns the drafts, the writing state, the pending boards, the board layers, the deferral of published frames, the
- *   overlay, the label extras, the camera, and the buttons.
+ *   overlay, the label extras, the camera, and the buttons; undefined while the view shows no call.
  */
 export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | undefined {
-  const call = input?.live.call
-  // An earlier call leaves the chain once its drawing ended; unless it failed or was dropped, it keeps its layers until
-  // they fade out or give way to a later call's ready layer.
+  // An earlier call leaves the chain once its drawing ended, and the view's call leaves it once a later call of its
+  // artifact becomes the view's call or none is live; unless it failed or was dropped, it keeps its layers until they
+  // fade out or give way to a later call's ready layer.
   const kept = useRef<readonly LiveCall[]>([])
-  const chained = input?.live.calls ?? []
-  const calls = [...kept.current.filter(item => !chained.includes(item) && item.phase !== 'failed'
-    && input?.builds.call(item.callId) === item), ...chained]
+  const chained = input?.live?.calls ?? []
+  const artifact = input?.live?.call.artifact
+  const calls = input === undefined
+    ? []
+    : [...kept.current.filter(item => !chained.includes(item) && item.phase !== 'failed' && input.builds.call(item.callId) === item
+      && (artifact === undefined || item.artifact === artifact)), ...chained]
+  // Without a live call, the newest call whose layers remain stands in for the view's call.
+  const call = input?.live?.call ?? calls.at(-1)
   const [retired, setRetired] = useState<Retired>({ fading: NONE, gone: NONE })
   const { fading, gone } = retired
   // Layers whose units no longer wait and that had two display frames to paint their page, by `<call>\n<board>`.
@@ -427,8 +436,8 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   const { builds, hub, theme, t } = input
   const settings = builds.settings()
   for (const board of input.loaded) seen.current.add(board)
-  kept.current = calls.filter(item => item !== call
-    && (drafts.get(item) as CallDraft).boards.some(board => layersOf(board.id).some(layer => layer.call === item)))
+  kept.current = calls.filter(item =>
+    (drafts.get(item) as CallDraft).boards.some(board => layersOf(board.id).some(layer => layer.call === item)))
   const creatorDraft = creator === undefined ? NO_DRAFT : drafts.get(creator) as CallDraft
   const pending = new Set(creator?.stream !== undefined && !creator.stream.finished
     ? creatorDraft.boards.flatMap((board) => {

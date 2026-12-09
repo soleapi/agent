@@ -361,6 +361,35 @@ describe('replays', () => {
     expect(built.finished).toBe(true)
   })
 
+  it('ends the hold of a page mounted again after its board settled, even before anything was revealed', () => {
+    const { built, advance } = session({ mode: 'replay' })
+    const handle = built.board(HOME, { frame: false })
+    const first = fakeLink()
+    handle.attach(first.link)
+    handle.onUnits({ units: paragraphs(2), removed: [] })
+    advance(416)
+    expect(vi.mocked(first.link.reveal).mock.calls).toEqual([[[]]])
+    handle.attach(undefined)
+    const again = fakeLink()
+    handle.attach(again.link)
+    expect(vi.mocked(again.link.reveal).mock.calls).toEqual([[[]]])
+    built.stop()
+  })
+
+  it('ends the build of a page mounted again after the build ended', () => {
+    const { built } = session({ mode: 'replay' })
+    const handle = built.board(HOME, { frame: false })
+    const first = fakeLink()
+    handle.attach(first.link)
+    built.stop()
+    expect(first.link.endBuild).toHaveBeenCalledTimes(1)
+    handle.attach(undefined)
+    const again = fakeLink()
+    handle.attach(again.link)
+    expect(again.link.endBuild).toHaveBeenCalledTimes(1)
+    expect(first.link.endBuild).toHaveBeenCalledTimes(1)
+  })
+
   it('completes a reduced-motion replay once its frames attach', () => {
     const { built, advance } = session({ mode: 'replay', reducedMotion: true })
     const { link } = fakeLink()

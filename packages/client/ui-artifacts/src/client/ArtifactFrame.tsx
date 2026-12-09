@@ -97,9 +97,10 @@ export interface ArtifactFrameProps extends PropsLocale<typeof NS> {
    */
   readonly build?: ArtifactFrameBuild | undefined
   /**
-   * While true, a new document of an interactive frame does not take the place of the one shown before it, which stays
-   * on screen; a new document with none before it stays hidden. Once false, a new document shows as soon as it is
-   * ready. A document already shown stays shown.
+   * While true, a new document of an interactive frame does not take the place of the document on screen before it,
+   * which stays over it, and does not count as shown (see {@link InteractiveFrameAccess.onLoaded}); a new document with
+   * none before it, as in a frame mounted again, is on screen as it loads, since nothing else could show the board.
+   * Once false, a new document takes over as soon as it is ready. A document already shown stays shown.
    */
   readonly defer?: boolean | undefined
 }
@@ -130,8 +131,8 @@ interface FrameDocument {
 }
 
 /**
- * The documents of an interactive frame: the newest, whether it painted its page and whether it shows, and the
- * document shown before it, kept over it until it shows.
+ * The documents of an interactive frame: the newest, whether it painted its page and whether it took over, and the
+ * document on screen before it, kept over it until it takes over.
  */
 interface FrameDocuments {
   readonly current: FrameDocument
@@ -242,9 +243,11 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
  * dropped, so the problem is listed once.
  *
  * An interactive frame never shows a blank board between two documents: a new document, such as the next version's,
- * loads under the one shown so far, which stays over it until the new one is ready, that is, loaded, released from
+ * loads under the one on screen so far, which stays over it until the new one is ready, that is, loaded, released from
  * its hold if its page is held for a build (see `frame/build.ts`), and painted, and until `defer` is false; the
- * earlier document then goes.
+ * earlier document then goes. A frame mounted again, as when the canvas returns from filling the panel, has no earlier
+ * document, so its first document is on screen as it loads; the build's handle releases a held page as soon as it
+ * attaches when the board's build settled or ended (see `BuildBoardHandle.attach`).
  */
 function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedSources }) {
   const { artifact, board, files, hub, access, inert, theme, viewport, t, sources, build, defer = false } = props
@@ -272,10 +275,12 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
   const [documents, setDocuments] = useState<FrameDocuments>({ current: built, painted: false, shown: false, outgoing: undefined })
   let shownDocuments = documents
   if (documents.current !== built) {
-    // The document shown so far stays over the new one; an earlier one still waiting keeps its place.
+    // The document on screen so far stays over the new one: the one that took over, or one that painted its page with
+    // nothing over it while deferred; an earlier one still on screen keeps its place.
+    const onScreen = documents.shown || (documents.painted && documents.outgoing === undefined)
     shownDocuments = {
       current: built, painted: false, shown: false,
-      outgoing: mode === 'interactive' && documents.shown ? documents.current : documents.outgoing,
+      outgoing: mode === 'interactive' && onScreen ? documents.current : documents.outgoing,
     }
     setDocuments(shownDocuments)
   }
@@ -418,8 +423,6 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
     if (latest.current.mode === 'read-only') latest.current.onStopped()
   }
   const { outgoing } = shownDocuments
-  // A new document with nothing shown before it waits hidden while deferred.
-  const hidden = mode === 'interactive' && !shown && outgoing === undefined && defer
   return (
     <>
       {/* The earlier document comes first, so adding the new one after it never moves, and so reloads, its frame. */}
@@ -441,7 +444,7 @@ function PreparedFrame(props: ArtifactFrameProps & { readonly sources: PreparedS
         title={board.name}
         // The desktop application recognizes artifact frames by this name and cancels their navigations to the network.
         name="dsh-artifact"
-        style={{ pointerEvents: inert ? 'none' : undefined, colorScheme: theme, visibility: hidden ? 'hidden' : undefined }}
+        style={{ pointerEvents: inert ? 'none' : undefined, colorScheme: theme }}
         tabIndex={mode === 'read-only' ? -1 : undefined}
         data-artifact-board={board.id}
         data-read-only={mode === 'read-only' || undefined}

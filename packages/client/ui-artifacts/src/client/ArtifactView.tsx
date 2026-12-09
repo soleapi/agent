@@ -367,7 +367,7 @@ export function ArtifactView(
     x: board.x, y: board.y, width: board.width, height: heights.get(board.id)?.shown ?? board.height,
   }]))
   const canvasZoom = (): number => canvas.current?.zoom() ?? 1
-  const liveInput = lives === undefined || builds === undefined ? undefined : {
+  const liveInput = builds === undefined ? undefined : {
     builds, live: lives, hub: data.hub, theme, t, onPageSize,
     base: ready === undefined ? undefined : { boards, files: ready.texts },
     version: ready?.snapshot.version.version,

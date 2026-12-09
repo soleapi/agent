@@ -320,8 +320,9 @@ export interface BuildBoardHandle extends FrameBuildHandlers {
   readonly board: string
   /**
    * Attach the board's frame link once connected, or detach it with undefined; reveals and the build's end go to the
-   * attached link. A link attached after units were revealed, such as a rebuilt frame's, first receives those units
-   * to show at once.
+   * attached link. A link attached after the board settled, such as a rebuilt or remounted frame's, first receives the
+   * units revealed so far to show at once, in a reveal sent even when there are none, which ends a held page's hold; a
+   * link attached after the board's build ended receives the build's end.
    */
   readonly attach: (link: FrameLink | undefined) => void
   /**
@@ -352,6 +353,7 @@ interface BoardState {
   /** Units a settled replay draws; later reports of others show at once. */
   replayed: ReadonlySet<string>
   cancelSettle: (() => void) | undefined
+  /** Whether the board's build ended, so each frame attached to it shows every unit. */
   ended: boolean
   /** Whether the page links files the artifact does not have yet. */
   lacking: boolean
@@ -450,12 +452,15 @@ export class BuildSession implements BuildFrames {
       attach: (link) => {
         state.link = link
         if (link === undefined) return
+        // A frame attached after the board's build ended, such as one mounted again, shows everything too.
+        if (state.ended) { link.endBuild(); return }
         if (this.over) { this.endBoard(state); return }
         if (!state.settled) {
           this.startSettle(state, this.options.holdLimitMs)
           return
         }
-        if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
+        // The first reveal ends a held page's hold, so it is sent even when nothing was revealed yet.
+        link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
       onMalformed: () => {
@@ -644,14 +649,17 @@ export class BuildSession implements BuildFrames {
     state.link?.reveal(units)
   }
 
-  /** End a board's build: its frame shows every unit, and a replay no longer waits for it. */
+  /**
+   * End a board's build, once: its frame shows every unit, as does every frame attached later, and a replay no longer
+   * waits for it.
+   */
   private endBoard(state: BoardState): void {
     state.cancelSettle?.()
     state.cancelSettle = undefined
     state.settled = true
-    if (!state.ended && state.link !== undefined) {
+    if (!state.ended) {
       state.ended = true
-      state.link.endBuild()
+      state.link?.endBuild()
     }
     this.completeSettled()
   }
