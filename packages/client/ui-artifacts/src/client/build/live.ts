@@ -416,7 +416,8 @@ export class LiveBuilds {
   /**
    * A draft board's part in its call's stream session, added on first use. A creation drafts the Host's default board
    * until the call names its boards; the first named board with the same entry takes that board over, with its name
-   * and width, so the cursors already drawing it continue on the named board.
+   * and width, so the cursors already drawing it continue on the named board. Each board an edit drafts has a part of
+   * its own, also where boards share one entry.
    * @param call - the call.
    * @param board - the draft board.
    * @param frame - whether the Layout cursor first draws the board's frame, as for a board the call creates.
@@ -425,8 +426,12 @@ export class LiveBuilds {
   streamBoard(call: LiveCall, board: DraftBoard, frame: boolean): StreamBoard {
     const known = call.streamBoards.get(board.id)
     if (known !== undefined) return known
+    // Only a creation drafts a default board; the boards an edit drafts are the edited version's, each its own, even
+    // where several share one entry.
     const named = new Set(call.text.boards.map(item => item.id))
-    const orphan = [...call.streamBoards].find(([id, item]) => item.entry === board.entry && !named.has(id))
+    const orphan = call.text.toolName !== 'artifact_create'
+      ? undefined
+      : [...call.streamBoards].find(([id, item]) => item.entry === board.entry && !named.has(id))
     if (orphan !== undefined) {
       call.streamBoards.delete(orphan[0])
       call.streamBoards.set(board.id, orphan[1])

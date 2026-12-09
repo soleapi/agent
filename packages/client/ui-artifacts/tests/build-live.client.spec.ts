@@ -331,6 +331,10 @@ describe('live calls', () => {
     builds.report(report('c', { phase: 'published', published: { id: 'art_c', version: 1 } }))
     builds.report(report('edit', { text: text({ toolName: 'artifact_edit', artifact: 'art_c' }) }))
     expect(builds.streamBoard(builds.call('edit')!, draft('desktop'), false).board).toBe('main')
+    // Every board an edit drafts keeps a part of its own where boards share one entry.
+    const shared = builds.call('edit')!
+    expect(builds.streamBoard(shared, draft('phone'), false).board).toBe('phone')
+    expect([...shared.streamBoards.keys()]).toEqual(['desktop', 'phone'])
   })
 
   it('lets a later call of the artifact join the drawing, so one team draws both calls in arrival order', () => {
