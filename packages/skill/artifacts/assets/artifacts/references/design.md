@@ -132,4 +132,10 @@ Software, business, money, data, and office work bring no colours or lettering o
 
 ## Write in parts
 
-Keep the planning short: what was asked, the idea, the picture, and where each thing sits at the three widths. A long single write can be cut off on the way, so create the artifact with its first board or main file, then add further boards, shared files, and long sections with `artifact_edit`. After the user views it, call `artifact_check` and fix any errors it reports.
+Keep the planning short: what was asked, the idea, the picture, and where each thing sits at the three widths. A long single write can be cut off on the way, so build a long page one screen-sized section at a time. The user watches each section appear, so every call leaves the page finished as far as it goes.
+
+- `artifact_create` carries every board, the page shell (the head, colour and type tokens, base styles, and navigation), and the first section with all of its styles.
+- Each following `artifact_edit` adds the next section only, with its markup and every rule it needs, desktop and phone, in the same call: one `edits` entry inserts the section into the page and another adds its rules to the stylesheet, or a `<style>` element beside the section carries them.
+- Never write the text of several sections first and their styles later, and never leave a section unstyled for a later call.
+
+After the user views it, call `artifact_check` and fix any errors it reports.
