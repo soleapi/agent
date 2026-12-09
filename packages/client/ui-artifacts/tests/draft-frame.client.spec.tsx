@@ -32,7 +32,7 @@ function fixture() {
   }
   const connect = vi.fn((..._args: Parameters<FrameHub['connect']>) => link)
   const hub = { connect } as Pick<FrameHub, 'connect'> as FrameHub
-  const handle: BuildBoardHandle = { attach: vi.fn(), onUnits: vi.fn(), onMalformed: vi.fn() }
+  const handle: BuildBoardHandle = { board: 'main', attach: vi.fn(), onUnits: vi.fn(), onMalformed: vi.fn() }
   return { link, connect, hub, handle }
 }
 

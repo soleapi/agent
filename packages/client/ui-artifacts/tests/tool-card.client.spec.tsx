@@ -15,7 +15,7 @@ import { en } from '../src/client/locales.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createBuildAnimation, LiveBuilds } from '../src/client/build/live.ts'
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
-import { fakeClock } from './build-fixture.client.ts'
+import { fakeClock, unit } from './build-fixture.client.ts'
 import { themeSource } from './view-fixture.client.ts'
 
 vi.mock('../src/client/frame/fonts/font-archivo.ts', () => ({ default: '@font-face{font-family:"Archivo"}' }))
@@ -432,7 +432,8 @@ describe('with live builds', () => {
     expect(call.text.title).toBe('Site')
     expect(openCall).toHaveBeenCalledWith(call)
     act(() => {
-      builds.session(call, 'stream').board({ id: 'main', name: 'Site', width: 1280, height: 800 }, { frame: true })
+      const handle = builds.session(call, 'stream').board({ id: 'main', name: 'Site', width: 1280, height: 800 }, { frame: true })
+      handle.onUnits({ units: Array.from({ length: 20 }, (_value, index) => unit(`${String(index)}:p`, index * 120)), removed: [] })
       tick(100)
     })
     expect(screen.getByRole('group', { name: en.buildTeam })).toBeTruthy()
@@ -443,9 +444,14 @@ describe('with live builds', () => {
     view.rerender(live({ phase: 'result', block: { isError: false, content: [], meta: { ...META, version: 1 } } }, builds, open))
     expect(call.published).toEqual({ id: META.id, version: 1 })
     expect(open).not.toHaveBeenCalled()
+    // The drawing goes on after the call published: the card keeps the team and says the artifact is being drawn.
+    act(() => { tick(5000) })
     expect(screen.getByRole('group', { name: en.buildTeam })).toBeTruthy()
-    act(() => { tick(10_000) })
+    expect(rows()).toEqual([`Todo${en.cardDrawing}${en.open}`])
+    // Skipping the animation ends it at once, and the card sums up what the turn did.
+    act(() => { call.active()!.stop() })
     expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
+    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
   })
 
   it('shows a later edit\'s team on the turn\'s card while the edit runs and until its animation ends', () => {
@@ -468,10 +474,11 @@ describe('with live builds', () => {
     expect(rows()).toEqual([`TodoEditing index.html${en.open}`])
     const result = { isError: false, content: [], seq: 12, meta: { ...META, version: 3, turn: 2, note: 'Second part' } }
     view.rerender(<>{first}{card({ phase: 'result', toolName: 'artifact_edit', block: result }, 'c2')}</>)
-    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
+    expect(rows()).toEqual([`Todo${en.cardDrawing}${en.open}`])
     expect(screen.getAllByRole('group', { name: en.buildTeam })).toHaveLength(1)
     act(() => { tick(10_000) })
     expect(screen.queryByRole('group', { name: en.buildTeam })).toBeNull()
+    expect(rows()).toEqual([`Todo${en.cardCreated}${en.open}`])
   })
 
   it('opens a live edit once published, reports a failure, and reports nothing for a call it never saw run', () => {

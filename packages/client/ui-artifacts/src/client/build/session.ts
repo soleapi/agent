@@ -1,14 +1,21 @@
 /**
- * One build animation as the view runs it: the scheduler of one live call or replay, the frames of its boards, and the
- * frame loop that drives both. Frames report their units to the session; the session plans them, sends each frame the
- * reveals of its units as the cursors release them, and publishes every animation frame to its subscribers, such as
- * the canvas overlay and the tool card, once per display frame. When the animation finishes or stops, every frame's
- * build ends, which shows anything still hidden.
+ * Build animations as the view runs them. A {@link BuildStage} is one animation: the scheduler, its frame loop, and
+ * the frames it publishes once per display frame to its subscribers, such as the canvas overlay and the tool card. A
+ * {@link BuildSession} is one call's part in a stage: the stream of its draft boards, or the replay of its published
+ * version. The live calls of one artifact join the stage that still plays, so the same cursors go on from one call to
+ * the next: each session's units form a group of their own, which the cursors of a board draw after the groups of the
+ * sessions that joined before (see `scheduler.ts`). A stage completes once each of its sessions expects no more units,
+ * and is over once its cursors finished and faded out, or when it is stopped.
+ *
+ * Frames report their units to their session; the stage plans them and sends each frame the reveals of its units as
+ * the cursors release them. A session finishes once it expects no more units, every unit it added has been revealed,
+ * and no unit report arrived for the settle time; its frames' builds then end, which shows anything still hidden.
+ * Every session of a stage finishes when the stage is over.
  *
  * A streamed board's units are drawn as they arrive. A replayed board waits until its page settles, that is, until no
  * unit report arrived for the settle time after its first report, or until the hold limit passes without any; it then
  * shows the units that did not change at once, which also ends the page's hold, and replays the others. Once every
- * replayed board settled, the replay completes and finishes within the replay time.
+ * replayed board settled, the replay expects no more units.
  */
 import type { FrameBuildHandlers, FrameLink } from '../frame/bridge.ts'
 import { BuildScheduler, type BuildBoard, type BuildFrame, type BuildPalette, type BuildTiming } from './scheduler.ts'
@@ -48,20 +55,236 @@ export function browserClock(): BuildClock {
   }
 }
 
-/** How a session plays. */
-export interface BuildSessionOptions extends BuildTiming {
-  /** `stream` draws a live call's boards as they are written; `replay` replays published pages. */
-  readonly mode: 'stream' | 'replay'
+/** A subscriber's view: the newest frame, or undefined once the animation, or the subscribed part of it, is over. */
+export type BuildListener = (frame: BuildFrame | undefined) => void
+
+/** Frames of a build animation as its followers read them. */
+export interface BuildFrames {
+  /** The newest frame, or undefined before the first one and once over. */
+  readonly current: BuildFrame | undefined
+  /** Whether it finished or stopped. */
+  readonly finished: boolean
+  /**
+   * Follow the frames.
+   * @param listener - called with each frame, and with undefined once over.
+   * @returns the unsubscriber.
+   */
+  readonly subscribe: (listener: BuildListener) => () => void
+}
+
+/** How a stage plays. */
+export interface BuildStageOptions extends BuildTiming {
   readonly palette: BuildPalette
   /**
-   * With reduced motion, or with the animation turned off, the session is over from the start: every frame's build
-   * ends as it attaches, so all units show without cursors, and nothing follows the session.
+   * With reduced motion, or with the animation turned off, the stage is over from the start: every frame's build ends
+   * as it attaches, so all units show without cursors, and nothing follows the stage.
    */
   readonly reducedMotion: boolean
   readonly clock: BuildClock
+}
+
+/** A unit to reveal in a frame, wiping in over `ms` milliseconds, at once for 0. */
+interface Reveal {
+  readonly id: string
+  readonly ms: number
+}
+
+/** What a stage asks of one of its sessions. */
+interface Member {
+  /** Whether the session expects no more units. */
+  readonly complete: () => boolean
+  /** Units of the session released at a frame, on one board, by their own ids. */
+  readonly reveal: (board: string, units: readonly Reveal[]) => void
+  /** A new frame was published. */
+  readonly frame: () => void
+  /** The stage is over. */
+  readonly end: () => void
+}
+
+/** What a session does on its stage; ids are the session's own, and the stage keeps them apart from other sessions'. */
+interface Seat {
+  /** The session's group: its order among the stage's sessions. */
+  readonly group: number
+  readonly board: (board: BuildBoard, frame: boolean, zoom: number) => void
+  readonly units: (board: string, units: readonly BuildUnit[], removed: readonly string[], zoom: number) => void
+  /** Whether a unit the session added was revealed by the last frame. */
+  readonly shown: (board: string, id: string) => boolean
+  /** The session's expectation of more units changed, or it left. */
+  readonly changed: () => void
+  /** The session stopped: the stage forgets its units; once every session left, the stage is over. */
+  readonly leave: () => void
+}
+
+/** Id of a session's unit in the stage's scheduler; the board's own frame keeps its id. */
+function stageId(group: number, id: string): string {
+  return id === BOARD_UNIT ? id : `${String(group)}/${id}`
+}
+
+/** One build animation; see the module description. */
+export class BuildStage implements BuildFrames {
+  private readonly scheduler: BuildScheduler
+  private readonly members: (Member | undefined)[] = []
+  private readonly listeners = new Set<BuildListener>()
+  /** Board ids in frames of the boards that took a drawn board over, by their own id. */
+  private readonly aliases = new Map<string, string>()
+  private cancelFrame: (() => void) | undefined
+  private completed = false
+  private over: boolean
+  private last: BuildFrame | undefined
+
+  /** @param options - timing, palette, reduced motion, and clock. */
+  constructor(private readonly options: BuildStageOptions) {
+    this.scheduler = new BuildScheduler({ ...options, reducedMotion: false })
+    this.over = options.reducedMotion
+  }
+
+  /** The newest frame, or undefined before the first one and once the animation is over. */
+  get current(): BuildFrame | undefined {
+    return this.over ? undefined : this.last
+  }
+
+  /** Whether the animation finished or stopped. */
+  get finished(): boolean {
+    return this.over
+  }
+
+  /**
+   * Follow the animation's frames.
+   * @param listener - called with each frame, and with undefined once the animation is over.
+   * @returns the unsubscriber.
+   */
+  subscribe(listener: BuildListener): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * The id a board has in the frames: its own, or that of the board it took over.
+   * @param board - a canvas board id.
+   * @returns the board's id in the frames.
+   */
+  board(board: string): string {
+    return this.aliases.get(board) ?? board
+  }
+
+  /**
+   * Rename a board in cursor labels, avatars, and progress, keeping what it has drawn; the canvas board taking it over
+   * draws on it from here on, in every session.
+   * @param board - the board's id in the frames.
+   * @param canvas - id of the canvas board that takes it over.
+   * @param name - the new name.
+   * @param width - the width its progress shows.
+   */
+  rename(board: string, canvas: string, name: string, width: number): void {
+    if (canvas !== board) this.aliases.set(canvas, board)
+    this.scheduler.rename(board, name, width)
+  }
+
+  /** Stop the animation, as when the user skips it, turns it off, or the view closes: every frame shows all its units. */
+  stop(): void {
+    this.finish()
+  }
+
+  /**
+   * Add a session; a stage that already completed takes its completion back, so its cursors stay for the new units.
+   * @param member - what the stage asks of the session.
+   * @returns what the session may do on the stage.
+   */
+  join(member: Member): Seat {
+    const group = this.members.length
+    this.members.push(member)
+    if (this.completed && !this.over) {
+      this.completed = false
+      this.scheduler.reopen(this.options.clock.now())
+    }
+    return {
+      group,
+      // A session's own end comes with the stage's, so its seat is used only while the stage plays.
+      board: (board, frame, zoom) => {
+        this.scheduler.board(board, this.options.clock.now(), frame, zoom, group)
+        this.run()
+      },
+      units: (board, units, removed, zoom) => {
+        const own = units.map(unit => ({ ...unit, id: stageId(group, unit.id) }))
+        this.scheduler.units(board, own, removed.map(id => stageId(group, id)), this.options.clock.now(), zoom, group)
+        this.run()
+      },
+      shown: (board, id) => this.scheduler.unit(board, stageId(group, id))?.phase === 'shown',
+      changed: () => { this.evaluate() },
+      leave: () => {
+        this.members[group] = undefined
+        if (this.members.every(other => other === undefined)) this.finish()
+        else this.evaluate()
+      },
+    }
+  }
+
+  /** Complete the scheduler once every session expects no more units. */
+  private evaluate(): void {
+    if (this.over || this.completed) return
+    if (!this.members.every(member => member === undefined || member.complete())) return
+    this.completed = true
+    this.scheduler.complete(this.options.clock.now())
+    this.run()
+  }
+
+  /** Keep the frame loop running while the animation lasts. */
+  private run(): void {
+    if (this.over || this.cancelFrame !== undefined) return
+    this.cancelFrame = this.options.clock.frame(() => {
+      this.cancelFrame = undefined
+      this.tick()
+    })
+  }
+
+  private tick(): void {
+    const frame = this.scheduler.frame(this.options.clock.now())
+    const reveals = new Map<Member, Map<string, Reveal[]>>()
+    for (const { board, id, ms } of frame.reveals) {
+      // The board's own frame is drawn over the canvas, not in the page.
+      const slash = id.indexOf('/')
+      if (slash < 0) continue
+      // A session that left took its units out of the scheduler, so whoever's units are released is still here.
+      const member = this.members[Number(id.slice(0, slash))] as Member
+      const boards = reveals.get(member) ?? new Map<string, Reveal[]>()
+      reveals.set(member, boards)
+      boards.set(board, [...boards.get(board) ?? [], { id: id.slice(slash + 1), ms }])
+    }
+    for (const [member, boards] of reveals) {
+      for (const [board, units] of boards) member.reveal(board, units)
+    }
+    this.last = frame
+    for (const listener of [...this.listeners]) listener(frame)
+    for (const member of [...this.members]) member?.frame()
+    if (frame.done) this.finish()
+    else this.run()
+  }
+
+  private finish(): void {
+    if (this.over) return
+    this.over = true
+    this.cancelFrame?.()
+    this.cancelFrame = undefined
+    for (const member of [...this.members]) member?.end()
+    for (const listener of [...this.listeners]) listener(undefined)
+  }
+}
+
+/** How a session plays. */
+export interface BuildSessionOptions extends BuildStageOptions {
+  /** `stream` draws a live call's boards as they are written; `replay` replays published pages. */
+  readonly mode: 'stream' | 'replay'
+  /**
+   * The stage of an earlier call of the same artifact; the session joins it while it plays, and otherwise starts a
+   * stage of its own with the options above. A session with reduced motion never joins.
+   */
+  readonly stage?: BuildStage | undefined
   /** Canvas scale now; read when units arrive. */
   readonly zoom: () => number
-  /** Quiet time after a replayed page's last unit report before its replay starts, in milliseconds. */
+  /**
+   * Quiet time a page's units stay unchanged, in milliseconds: after a replayed page's last unit report before its
+   * replay starts, and after a session expects no more units before it may finish.
+   */
   readonly settleMs: number
   /** Longest a replayed page stays held without reporting any unit, in milliseconds. */
   readonly holdLimitMs: number
@@ -80,6 +303,8 @@ export interface BuildBoardOptions {
 
 /** A board's part in the session: the handlers its frame reports to, and the attachment of its frame's link. */
 export interface BuildBoardHandle extends FrameBuildHandlers {
+  /** Id of the board in the stage's frames, which differs from the canvas board's after a takeover. */
+  readonly board: string
   /**
    * Attach the board's frame link once connected, or detach it with undefined; reveals and the build's end go to the
    * attached link. A link attached after units were revealed, such as a rebuilt frame's, first receives those units
@@ -87,9 +312,6 @@ export interface BuildBoardHandle extends FrameBuildHandlers {
    */
   readonly attach: (link: FrameLink | undefined) => void
 }
-
-/** A subscriber's view: the newest frame, or undefined once the animation is over. */
-export type BuildListener = (frame: BuildFrame | undefined) => void
 
 interface BoardState {
   readonly spec: BuildBoard
@@ -104,57 +326,78 @@ interface BoardState {
   ended: boolean
   /** Units revealed so far; a frame attached later, such as a draft frame rebuilt for a new size, shows them at once. */
   readonly shown: Set<string>
+  /** Units the session added to the stage and that are still on the page. */
+  readonly drawn: Set<string>
 }
 
-/** The session of one live call or one replay; see the module description. */
-export class BuildSession {
-  private readonly scheduler: BuildScheduler
+/** One call's stream or replay on a stage; see the module description. */
+export class BuildSession implements BuildFrames {
+  /** The animation the session plays in, which later calls of the same artifact may join. */
+  readonly stage: BuildStage
+  private readonly seat: Seat
+  /** Boards by their id in the stage's frames. */
   private readonly boards = new Map<string, BoardState>()
   private readonly listeners = new Set<BuildListener>()
-  private cancelFrame: (() => void) | undefined
   private completed = false
-  private over = false
-  private last: BuildFrame | undefined
+  private over: boolean
+  /** Time of the completion or the last unit report after it, whichever is later. */
+  private quietSince = 0
 
-  /** @param options - mode, timing, palette, reduced motion, clock, zoom, and replay waits. */
+  /** @param options - mode, the stage to join, timing, palette, reduced motion, clock, zoom, and replay waits. */
   constructor(private readonly options: BuildSessionOptions) {
-    this.scheduler = new BuildScheduler({ ...options, reducedMotion: false })
-    this.over = options.reducedMotion
+    const joined = options.stage !== undefined && !options.stage.finished && !options.reducedMotion
+    this.stage = joined ? options.stage : new BuildStage(options)
+    this.over = this.stage.finished
+    this.seat = this.stage.join({
+      complete: () => this.completed,
+      reveal: (board, units) => { this.reveal(this.boards.get(board) as BoardState, units) },
+      frame: () => {
+        if (this.over) return
+        const frame = this.stage.current as BuildFrame
+        for (const listener of [...this.listeners]) listener(frame)
+        this.check()
+      },
+      end: () => { this.finish() },
+    })
   }
 
-  /** The newest frame, or undefined before the first one and once the animation is over. */
+  /** The stage's newest frame while the session plays, else undefined. */
   get current(): BuildFrame | undefined {
-    return this.over ? undefined : this.last
+    return this.over ? undefined : this.stage.current
   }
 
-  /** Whether the animation finished or stopped. */
+  /** Whether the session finished or stopped. */
   get finished(): boolean {
     return this.over
   }
 
   /**
-   * Add a board, once; its frame then reports to the returned handle.
+   * Add a board, once; its frame then reports to the returned handle. A canvas board that took over a board of an
+   * earlier session draws on that board.
    * @param board - id, name, and size.
    * @param options - whether its frame is drawn, and the units before an edit.
    * @returns the board's handle.
    */
   board(board: BuildBoard, options: BuildBoardOptions): BuildBoardHandle {
+    const id = this.stage.board(board.id)
+    const spec = { ...board, id }
     const state: BoardState = {
-      spec: board, options, link: undefined, pending: new Map(), settled: this.options.mode === 'stream',
-      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(),
+      spec, options, link: undefined, pending: new Map(), settled: this.options.mode === 'stream',
+      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), drawn: new Set(),
     }
-    this.boards.set(board.id, state)
+    this.boards.set(id, state)
     if (!this.over && this.options.mode === 'stream') {
-      this.scheduler.board(board, this.options.clock.now(), options.frame, this.options.zoom())
-      this.run()
+      this.seat.board(spec, options.frame, this.options.zoom())
+      if (options.frame) state.drawn.add(BOARD_UNIT)
     }
     return {
+      board: id,
       attach: (link) => {
         state.link = link
         if (link === undefined) return
         if (this.over) { this.endBoard(state); return }
         if (!state.settled) this.waitForSettle(state, this.options.holdLimitMs)
-        else if (state.shown.size > 0) link.reveal([...state.shown].map(id => ({ id, ms: 0 })))
+        else if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
       onMalformed: () => {
@@ -165,39 +408,52 @@ export class BuildSession {
   }
 
   /**
-   * Rename a board in cursor labels, avatars, and progress, keeping what it has drawn.
-   * @param board - the board's id in the session.
-   * @param name - the new name.
-   * @param width - the width its progress shows.
-   */
-  rename(board: string, name: string, width: number): void {
-    this.scheduler.rename(board, name, width)
-  }
-
-  /**
-   * Mark the live call complete: no more units arrive, and the rest finishes within the finish time. A replay completes
-   * by itself once its boards settled.
+   * Mark the live call complete: no more units arrive. A replay completes by itself once its boards settled.
    */
   complete(): void {
     if (this.options.mode !== 'stream' || this.completed) return
-    this.completed = true
-    this.scheduler.complete(this.options.clock.now())
-    this.run()
+    this.markComplete()
   }
 
-  /** Stop the animation, as when the user turns it off or the view closes: every frame shows all its units. */
+  /**
+   * Stop the session, as when its call fails: every frame shows all its units, and the stage forgets the session's
+   * units; a stage none of whose sessions plays any more is over.
+   */
   stop(): void {
+    if (this.over) return
+    for (const [board, state] of this.boards) this.seat.units(board, [], [...state.drawn], 0)
+    this.seat.leave()
     this.finish()
   }
 
   /**
-   * Follow the animation's frames.
-   * @param listener - called with each frame, and with undefined once the animation is over.
+   * Follow the session.
+   * @param listener - called with each of the stage's frames while the session plays, and with undefined once it
+   *   finished.
    * @returns the unsubscriber.
    */
   subscribe(listener: BuildListener): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * Whether the session finished drawing a board: it expects no more units and revealed every unit it added there.
+   * @param board - the board's id in the stage's frames.
+   * @returns true also once the session finished, and for a board it never added.
+   */
+  drawn(board: string): boolean {
+    if (this.over) return true
+    const state = this.boards.get(board)
+    if (state === undefined) return true
+    return this.completed && state.settled && [...state.drawn].every(id => this.seat.shown(board, id))
+  }
+
+  private markComplete(): void {
+    this.completed = true
+    this.quietSince = this.options.clock.now()
+    this.seat.changed()
+    this.check()
   }
 
   private receive(state: BoardState, batch: UnitBatch): void {
@@ -208,16 +464,17 @@ export class BuildSession {
       this.waitForSettle(state, this.options.settleMs)
       return
     }
-    const now = this.options.clock.now()
+    if (this.completed) this.quietSince = this.options.clock.now()
+    let drawn = batch.units
     if (this.options.mode === 'replay') {
       // A page that changes after its replay started shows its new units at once.
       const late = batch.units.filter(unit => !state.replayed.has(unit.id))
       if (late.length > 0) this.reveal(state, late.map(unit => ({ id: unit.id, ms: 0 })))
-      this.scheduler.units(state.spec.id, batch.units.filter(unit => state.replayed.has(unit.id)), batch.removed, now, this.options.zoom())
-    } else {
-      this.scheduler.units(state.spec.id, batch.units, batch.removed, now, this.options.zoom())
+      drawn = batch.units.filter(unit => state.replayed.has(unit.id))
     }
-    this.run()
+    for (const id of batch.removed) state.drawn.delete(id)
+    for (const unit of drawn) state.drawn.add(unit.id)
+    this.seat.units(state.spec.id, drawn, batch.removed, this.options.zoom())
   }
 
   private waitForSettle(state: BoardState, ms: number): void {
@@ -236,10 +493,10 @@ export class BuildSession {
     state.replayed = changed
     // The first reveal also ends the page's hold, so it is sent even when every unit replays.
     this.reveal(state, units.filter(unit => !changed.has(unit.id)).map(unit => ({ id: unit.id, ms: 0 })))
-    const now = this.options.clock.now()
-    this.scheduler.board(state.spec, now, state.options.frame, this.options.zoom())
-    this.scheduler.units(state.spec.id, units.filter(unit => changed.has(unit.id)), [], now, this.options.zoom())
-    this.run()
+    const replayed = units.filter(unit => changed.has(unit.id))
+    for (const unit of replayed) state.drawn.add(unit.id)
+    this.seat.board(state.spec, state.options.frame, this.options.zoom())
+    this.seat.units(state.spec.id, replayed, [], this.options.zoom())
     this.completeReplay()
   }
 
@@ -247,37 +504,17 @@ export class BuildSession {
   private completeReplay(): void {
     if (this.options.mode !== 'replay' || this.completed || this.over) return
     if (![...this.boards.values()].every(board => board.settled)) return
-    this.completed = true
-    this.scheduler.complete(this.options.clock.now())
-    this.run()
+    this.markComplete()
   }
 
-  /** Keep the frame loop running while the animation lasts. */
-  private run(): void {
-    if (this.over || this.cancelFrame !== undefined) return
-    this.cancelFrame = this.options.clock.frame(() => {
-      this.cancelFrame = undefined
-      this.tick()
-    })
-  }
-
-  private tick(): void {
-    const frame = this.scheduler.frame(this.options.clock.now())
-    const reveals = new Map<string, { id: string; ms: number }[]>()
-    for (const { board, id, ms } of frame.reveals) {
-      // The board's own frame is drawn over the canvas, not in the page.
-      if (id !== BOARD_UNIT) reveals.set(board, [...reveals.get(board) ?? [], { id, ms }])
-    }
-    // The scheduler draws only boards the session added.
-    for (const [board, units] of reveals) this.reveal(this.boards.get(board) as BoardState, units)
-    this.last = frame
-    for (const listener of this.listeners) listener(frame)
-    if (frame.done) this.finish()
-    else this.run()
+  /** Finish once the session expects no more units, stayed quiet for the settle time, and revealed every unit. */
+  private check(): void {
+    if (!this.completed || this.options.clock.now() - this.quietSince < this.options.settleMs) return
+    if ([...this.boards.keys()].every(board => this.drawn(board))) this.finish()
   }
 
   /** Reveal units in a board's frame, remembering them for a frame attached later. */
-  private reveal(state: BoardState, units: readonly { readonly id: string; readonly ms: number }[]): void {
+  private reveal(state: BoardState, units: readonly Reveal[]): void {
     for (const { id } of units) state.shown.add(id)
     state.link?.reveal(units)
   }
@@ -297,9 +534,10 @@ export class BuildSession {
   private finish(): void {
     if (this.over) return
     this.over = true
-    this.cancelFrame?.()
-    this.cancelFrame = undefined
     for (const state of this.boards.values()) this.endBoard(state)
-    for (const listener of this.listeners) listener(undefined)
+    // The stage may complete now that this session expects nothing more.
+    this.completed = true
+    this.seat.changed()
+    for (const listener of [...this.listeners]) listener(undefined)
   }
 }

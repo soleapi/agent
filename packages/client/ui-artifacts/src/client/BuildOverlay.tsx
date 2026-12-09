@@ -1,14 +1,14 @@
 /**
  * What the build animation draws over the canvas and in the conversation: the named cursors, the dashed boxes they
  * drag with their size badges, the avatars of the cursors working on each board, and the team progress a tool card
- * shows. Every part follows the frames of its build sessions (see `build/session.ts`) on its own, so a frame re-renders
+ * shows. Every part follows the frames of its build stages (see `build/session.ts`) on its own, so a frame re-renders
  * these parts and nothing else.
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { cursorLabel, roleName, statusText } from './build/labels.ts'
 import { badgeFits, type BuildFrame } from './build/scheduler.ts'
-import type { BuildSession } from './build/session.ts'
+import type { BuildFrames } from './build/session.ts'
 import { BOARD_UNIT } from './build/units.ts'
 import type { NS } from './locales.ts'
 import css from './ArtifactView.module.css'
@@ -16,19 +16,19 @@ import css from './ArtifactView.module.css'
 /** Shortest time between two updates of a card's team progress, in milliseconds. */
 const PROGRESS_INTERVAL_MS = 120
 
-/** Frames of one subscription: the sessions it follows and their newest frames, kept while none changes. */
+/** Frames of one subscription: the stages it follows and their newest frames, kept while none changes. */
 interface FrameCache {
-  readonly sessions: readonly BuildSession[]
+  readonly sessions: readonly BuildFrames[]
   readonly current: readonly (BuildFrame | undefined)[]
   readonly frames: readonly BuildFrame[]
 }
 
 /**
- * Follow the newest frames of some sessions, re-rendering on each of their display frames.
- * @param sessions - the sessions, in drawing order.
- * @returns the frames of the sessions whose animation still plays.
+ * Follow the newest frames of some stages, re-rendering on each of their display frames.
+ * @param sessions - the stages, in drawing order.
+ * @returns the frames of the stages whose animation still plays.
  */
-export function useBuildFrames(sessions: readonly BuildSession[]): readonly BuildFrame[] {
+export function useBuildFrames(sessions: readonly BuildFrames[]): readonly BuildFrame[] {
   const cache = useRef<FrameCache | undefined>(undefined)
   const kept = cache.current !== undefined && cache.current.sessions.length === sessions.length
     && cache.current.sessions.every((session, index) => session === sessions[index])
@@ -46,7 +46,7 @@ export function useBuildFrames(sessions: readonly BuildSession[]): readonly Buil
   })
 }
 
-function subscribeAll(sessions: readonly BuildSession[]): (listener: () => void) => () => void {
+function subscribeAll(sessions: readonly BuildFrames[]): (listener: () => void) => () => void {
   return (listener) => {
     const stops = sessions.map(session => session.subscribe(() => { listener() }))
     return () => { for (const stop of stops) stop() }
@@ -55,7 +55,7 @@ function subscribeAll(sessions: readonly BuildSession[]): (listener: () => void)
 
 /** Inputs of the overlay. */
 export interface BuildOverlayProps extends PropsLocale<typeof NS> {
-  readonly sessions: readonly BuildSession[]
+  readonly sessions: readonly BuildFrames[]
   /** @returns the canvas position of each board's top-left corner, by board id; units of other boards are not drawn. */
   readonly boards: () => ReadonlyMap<string, { readonly x: number; readonly y: number }>
   /** The canvas zoom now, which decides whether a box is large enough on screen for its badge. */
@@ -67,7 +67,7 @@ export interface BuildOverlayProps extends PropsLocale<typeof NS> {
  * cursor's color on a 12% tint of it; it and its badge, under the box's bottom-right corner, fade after the release;
  * a cursor carries its label `<board> · <role>` and shows smaller while pressed. Cursors, labels, badges, and line
  * widths keep their screen size at any zoom. Nothing here takes pointer input.
- * @param props - sessions, board positions, the zoom, and copy.
+ * @param props - stages, board positions, the zoom, and copy.
  * @returns the overlay layer.
  */
 export function BuildOverlay({ sessions, boards: positions, zoom, t }: BuildOverlayProps) {
@@ -122,13 +122,14 @@ export function BuildOverlay({ sessions, boards: positions, zoom, t }: BuildOver
 
 /** Inputs of a board's avatars. */
 export interface BoardAvatarsProps extends PropsLocale<typeof NS> {
-  readonly sessions: readonly BuildSession[]
+  readonly sessions: readonly BuildFrames[]
+  /** The board's id in the frames. */
   readonly board: string
 }
 
 /**
  * Show a small round avatar per cursor working on one board now: the first letter of its role in its color.
- * @param props - sessions, the board id, and copy.
+ * @param props - stages, the board id, and copy.
  * @returns the avatars, or nothing while no cursor works on the board.
  */
 export function BoardAvatars({ sessions, board, t }: BoardAvatarsProps) {
@@ -148,7 +149,8 @@ export function BoardAvatars({ sessions, board, t }: BoardAvatarsProps) {
 
 /** Inputs of a card's team progress. */
 export interface TeamProgressProps extends PropsLocale<typeof NS> {
-  readonly session: BuildSession
+  /** The stage whose drawing the progress shows. */
+  readonly session: BuildFrames
   /** Class names of the progress parts, from the card's own styles. */
   readonly classes: Readonly<Record<'team' | 'board' | 'boardHead' | 'boardCount' | 'worker' | 'dot' | 'role' | 'status', string | undefined>>
 }
@@ -156,7 +158,7 @@ export interface TeamProgressProps extends PropsLocale<typeof NS> {
 /**
  * Show a build's progress per board, `<name> · <width>` and `<drawn> / <total>`, then one row per cursor of the board
  * with its color, role, and status, updating at most every 120 ms.
- * @param props - the session, class names, and copy.
+ * @param props - the stage, class names, and copy.
  * @returns the progress, or nothing before the first frame.
  */
 export function TeamProgress({ session, classes, t }: TeamProgressProps) {

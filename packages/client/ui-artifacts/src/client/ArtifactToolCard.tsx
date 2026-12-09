@@ -246,9 +246,10 @@ function useLiveCallOf(builds: LiveBuilds | undefined, callId: string | undefine
  *
  * A card that watched its call run reports what the call wrote and how it ended to `builds` (see `build/live.ts`).
  * While the call's build animation plays, the card shows the team drawing each board (see {@link TeamProgress}) and
- * keeps the preview and the code tail behind the preview toggle, off until the user turns it on; the progress stays
- * after the result until the animation ends. The turn's row shows the team of a later call of its group, which has no
- * card of its own, while that call's animation plays.
+ * keeps the preview and the code tail behind the preview toggle, off until the user turns it on. The drawing may go on
+ * after the result: until it ends, is skipped, or the animation is turned off, the card keeps the progress and its row
+ * says the artifact is being drawn instead of what the turn did. The turn's row shows the team of a later call of its
+ * group, which has no card of its own, while that call's animation plays.
  *
  * The preview follows the application theme: its frame's `color-scheme` changes in place, and because the preview runs
  * no scripts, its document is rebuilt with the new `data-theme` on its root element. It shows the bundled fonts the
@@ -401,7 +402,11 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
         </span>
         <span className={css.text}>
           <span className={css.title}>{latest.title}</span>
-          <span className={css.detail}>{groupActivity === undefined ? detail : <TextShimmer active>{groupActivity}</TextShimmer>}</span>
+          <span className={css.detail}>
+            {groupActivity !== undefined
+              ? <TextShimmer active>{groupActivity}</TextShimmer>
+              : team === undefined ? detail : <TextShimmer active>{t('cardDrawing')}</TextShimmer>}
+          </span>
         </span>
         <span className={css.open}>{t('open')}</span>
       </button>

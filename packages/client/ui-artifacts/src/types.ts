@@ -23,16 +23,15 @@ export interface ArtifactsUiConfig {
   buildUpdateInterval: Volatile<number>
   /** Most build units of one board; smaller units past it are drawn with the unit they are inside. */
   buildUnitLimit: Volatile<number>
-  /** Animation seconds per real second of the build animation at its normal pace. */
+  /**
+   * Animation seconds per real second of the build animation. It keeps this pace after its calls end and while it
+   * replays a published page, so the drawing may finish well after the agent.
+   */
   buildSpeed: Volatile<number>
-  /** Largest factor the build animation's pace rises to while it catches up with a streaming call. */
+  /** Largest factor the build animation's pace rises to while more than `buildLagSeconds` of drawing wait. */
   buildCatchUpLimit: Volatile<number>
   /** Seconds of drawing waiting beyond which the build animation speeds up. */
   buildLagSeconds: Volatile<number>
-  /** Seconds within which the build animation finishes once its call completes. */
-  buildFinishSeconds: Volatile<number>
-  /** Seconds a replay of a published page's build lasts at most. */
-  buildReplaySeconds: Volatile<number>
   /** Quiet time after a replayed page's last change before its replay starts, in milliseconds. */
   buildSettleMs: Volatile<number>
   /** Longest a replayed page stays hidden without showing any unit, in milliseconds. */

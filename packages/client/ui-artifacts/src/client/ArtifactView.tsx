@@ -31,7 +31,7 @@ import type { FrameDiagnostic, FrameInput, FrameLink } from './frame/bridge.ts'
 import { buildStandaloneDocument } from './frame/document.ts'
 import type { FrameTheme } from './frame/runtime.ts'
 import { prepareFrameSources } from './frame/sources.ts'
-import { useLiveCall, useLiveCanvas } from './LiveCanvas.tsx'
+import { useLiveCalls, useLiveCanvas } from './LiveCanvas.tsx'
 import type { NS } from './locales.ts'
 import { followPage, initialPageHeight, type PageHeight, type PageSize } from './page-height.ts'
 import { authorLabel, CommentButton, HistoryMenu, MoreMenu, problemSummary, timeAgo } from './Toolbar.tsx'
@@ -122,11 +122,11 @@ interface PendingAsk {
  * Every board frame follows `theme`.
  *
  * A live call of `builds` plays its build animation in the view (see `LiveCanvas.tsx`): the call the view's `callId`
- * names, or the newest live edit of its artifact. Before a creating call's artifact exists, the view is its canvas
- * alone, with its draft boards; the same canvas then shows the published boards, so nothing reloads. The version a
- * live call published replays the boards its drafts could not show: boards that build themselves by script and, for
- * an edit by text replacement, every html board whose entry the call did not write whole, comparing against the units
- * the page had before.
+ * names, or the newest live edit of its artifact, after the earlier calls of the artifact whose drawing still plays.
+ * Before a creating call's artifact exists, the view is its canvas alone, with its draft boards; the same canvas then
+ * shows the published boards, so nothing reloads. The version a live call published replays the boards its drafts
+ * could not show: boards that build themselves by script and, for an edit by text replacement, every html board whose
+ * entry the call did not write whole, comparing against the units the page had before.
  * @param props - artifact id, live calls and the view's call, library counters, data access, the board height limit,
  *   conversation and window actions, the application theme, and copy.
  * @returns the view.
@@ -134,9 +134,8 @@ interface PendingAsk {
 export function ArtifactView(
   { id, builds, callId, head, openComments, layoutRevision, data, pageHeightLimit, discuss, popOut, theme, t }: ArtifactViewProps,
 ) {
-  const live = useLiveCall(builds, callId, id)
-  const liveRef = useRef(live)
-  liveRef.current = live
+  const lives = useLiveCalls(builds, callId, id)
+  const live = lives?.call
   const animation = builds?.animation
   const animated = useSyncExternalStore(animation?.subscribe ?? noSubscription, () => animation?.enabled() ?? false)
   const [picked, setPicked] = useState<number | undefined>(undefined)
@@ -224,7 +223,7 @@ export function ArtifactView(
         const [first, ...rest] = snapshot.files
         if (first === undefined) throw new Error(`artifacts: version ${String(snapshot.version.version)} has no files`)
         if (isStale()) return
-        const replay = await replayOf(snapshot, liveRef.current, builds, links.current, stale.signal)
+        const replay = await replayOf(snapshot, builds, links.current, stale.signal)
         if (isStale()) return
         data.hub.seed(id, storage)
         setHistory(versions)
@@ -338,14 +337,13 @@ export function ArtifactView(
   }, [measured])
 
   const ready = loaded.state === 'ready' ? loaded : undefined
-  const author = ready?.snapshot.version.author
   const fitCanvas = useCallback(() => { canvas.current?.run('fit') }, [])
   // The boards on the canvas, read by the build overlay and camera after this render.
   const canvasBoards = useRef<readonly ArtifactBoard[]>([])
-  const liveInput = live === undefined || builds === undefined ? undefined : {
-    builds, call: live, hub: data.hub, theme, t, onPageSize,
-    base: live.text.toolName === 'artifact_edit' && ready !== undefined ? { boards, files: ready.texts } : undefined,
-    published: author?.kind === 'agent' && author.callId === live.callId,
+  const liveInput = lives === undefined || builds === undefined ? undefined : {
+    builds, live: lives, hub: data.hub, theme, t, onPageSize,
+    base: ready === undefined ? undefined : { boards, files: ready.texts },
+    version: ready?.snapshot.version.version,
     shown: new Set(boards.map(board => board.id)),
     loaded: new Set(boards.flatMap(board => framesLoaded.has(`${String(frames)}\n${board.id}`) ? [board.id] : [])),
     boxes: (): ReadonlyMap<string, Box> => new Map(canvasBoards.current.map(board => [board.id, {
@@ -355,10 +353,10 @@ export function ArtifactView(
     fit: fitCanvas,
   }
   const shownLive = useLiveCanvas(liveInput)
+  // Every call the view shows measures its units at this canvas's zoom.
   useEffect(() => {
-    if (live === undefined) return
-    live.zoom = () => canvas.current?.zoom() ?? 1
-  }, [live])
+    for (const call of lives?.calls ?? []) call.zoom = () => canvas.current?.zoom() ?? 1
+  })
   // The boards on the canvas: a creating call's drafts until its artifact loads.
   const shownBoards = ready === undefined ? shownLive?.draft.boards ?? [] : boards
   canvasBoards.current = shownBoards
@@ -516,7 +514,7 @@ export function ArtifactView(
                 )}
                 onComment={ignore} onFill={ignore} onShortcuts={() => { setSheet(true) }}
                 toolbar={(zoom, run) => (
-                  <CanvasToolbar tools={DRAFT_TOOLS} tool={tool === 'hand' ? 'hand' : 'move'} onTool={pickTool} view={null} extra={shownLive.resume}
+                  <CanvasToolbar tools={DRAFT_TOOLS} tool={tool === 'hand' ? 'hand' : 'move'} onTool={pickTool} view={null} extra={shownLive.controls}
                     zoom={{ value: zoom, run }} onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
                 )}
                 {...liveCanvasProps} t={t} />
@@ -736,7 +734,7 @@ export function ArtifactView(
                     onComment={(board, x, y) => { setShowComments(true); pick(board, x, y) }}
                     onFill={(board) => { setFillBoard(board.id); data.boardViews.write(id, 'fill') }}
                     onShortcuts={() => { setSheet(true) }}
-                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, shownLive?.resume, { value: zoom, run })} {...liveCanvasProps} t={t} />
+                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, shownLive?.controls, { value: zoom, run })} {...liveCanvasProps} t={t} />
                 </div>
               )
               : (
@@ -820,11 +818,10 @@ function ignore(): void {}
 const DRAFT_TOOLS: readonly CanvasTool[] = ['move', 'hand']
 
 /**
- * Start the replay of a version a live call published, once: the boards that build themselves by script and, for an
- * edit by text replacement, the html boards whose entry the call did not write whole, against the units their pages
- * had before. Pages that do not answer the scan replay every unit.
+ * Start the replay of a version a live call of this Client published, once: the boards that build themselves by script
+ * and, for an edit by text replacement, the html boards whose entry the call did not write whole, against the units
+ * their pages had before. Pages that do not answer the scan replay every unit.
  * @param snapshot - the version being loaded.
- * @param call - the view's live call.
  * @param builds - the live calls.
  * @param links - links of the frames on screen, by board id.
  * @param signal - aborted when the load is superseded, which leaves the replay to the next load.
@@ -832,13 +829,13 @@ const DRAFT_TOOLS: readonly CanvasTool[] = ['move', 'hand']
  */
 async function replayOf(
   snapshot: ArtifactSnapshot,
-  call: ReturnType<typeof useLiveCall>,
   builds: LiveBuilds | undefined,
   links: ReadonlyMap<string, FrameLink>,
   signal: AbortSignal,
 ): Promise<ReadonlyMap<string, BuildBoardHandle>> {
   const { author, boards } = snapshot.version
-  if (builds === undefined || call === undefined || call.replayed || author.kind !== 'agent' || author.callId !== call.callId) return NO_REPLAY
+  const call = author.kind === 'agent' ? builds?.call(author.callId) : undefined
+  if (builds === undefined || call === undefined || call.replayed) return NO_REPLAY
   const texts = new Map(snapshot.files.map(file => [file.path, file.text]))
   const chosen = boards.filter(board => board.kind === 'html' && (
     scriptBuilt(board.entry, texts.get(board.entry) ?? '', true) || (call.text.edits && !call.text.written.has(board.entry))))

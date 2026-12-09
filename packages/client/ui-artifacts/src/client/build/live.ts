@@ -6,13 +6,18 @@
  * A call enters when its card first reports it running, so a transcript loaded after the call settled never animates.
  * A creation opens its canvas beside the conversation once, when it enters. A call's stream session draws its draft
  * boards and completes when the call publishes; its replay session replays the published version's boards that the
- * draft could not show, at most once. Turning the build animation off stops every session, which shows everything.
+ * draft could not show, at most once. The drawing keeps its pace after the call ends, so it may outlive the call and
+ * its turn.
+ *
+ * The sessions of one artifact's calls share the stage that still plays (see `session.ts`): a later call that starts
+ * while an earlier call's drawing goes on joins its stage once its arguments name the artifact, and the same cursors
+ * draw its units after the earlier call's. Turning the build animation off stops every session, which shows everything.
  */
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { BoardDefaults, CallText, DraftBoard } from './draft.ts'
 import { sameCall } from './draft.ts'
 import type { BuildPalette } from './scheduler.ts'
-import { BuildSession, type BuildBoardHandle, type BuildClock } from './session.ts'
+import { BuildSession, type BuildBoardHandle, type BuildClock, type BuildStage } from './session.ts'
 import type { BuildSettings } from './settings.ts'
 
 /** Browser storage key of the build animation setting. A change an earlier build would misread takes a new key. */
@@ -71,7 +76,7 @@ export interface CallReport {
 /** A draft board's part in its call's stream session. */
 export interface StreamBoard {
   readonly handle: BuildBoardHandle
-  /** Id of the board in the session's frames, which differs from the canvas board's after a takeover. */
+  /** Id of the board in the stage's frames, which differs from the canvas board's after a takeover. */
   readonly board: string
   /** Entry path the board was first drawn for. */
   readonly entry: string
@@ -113,12 +118,16 @@ export class LiveCall {
   }
 
   /**
-   * The session whose animation still plays, the stream session first.
-   * @returns the session, or undefined when neither plays.
+   * The stage the call's drawing plays in: while its stream or replay session plays, and, once the call published and
+   * before a view decided its replay, while the stage of its stream session plays.
+   * @returns the stage, or undefined once the call's drawing ended.
    */
-  active(): BuildSession | undefined {
-    if (this.stream !== undefined && !this.stream.finished) return this.stream
-    return this.replay !== undefined && !this.replay.finished ? this.replay : undefined
+  active(): BuildStage | undefined {
+    for (const session of [this.stream, this.replay]) {
+      if (session !== undefined && !session.finished) return session.stage
+    }
+    const stage = this.stream?.stage
+    return this.phase === 'published' && !this.replayed && stage !== undefined && !stage.finished ? stage : undefined
   }
 
   /**
@@ -198,13 +207,17 @@ export class LiveBuilds {
       this.calls.set(report.callId, call)
       this.changed()
       if (report.text.toolName === 'artifact_create') this.options.openCall(call)
+      this.join(call)
       call.changed()
       return
     }
     const textChanged = !sameCall(call.text, report.text)
     if (textChanged) call.text = report.text
     if (call.phase !== 'running' || report.phase === 'running') {
-      if (textChanged) call.changed()
+      if (textChanged) {
+        if (call.phase === 'running') this.join(call)
+        call.changed()
+      }
       return
     }
     call.phase = report.phase
@@ -234,6 +247,19 @@ export class LiveBuilds {
   }
 
   /**
+   * The calls a view of a live call shows the drafts of: the earlier calls of its artifact whose stream sessions still
+   * play, in the order they entered, then the call.
+   * @param call - the view's call.
+   * @returns the calls, oldest first.
+   */
+  chain(call: LiveCall): readonly LiveCall[] {
+    const artifact = call.artifact
+    const calls = [...this.calls.values()]
+    const earlier = artifact === undefined ? [] : calls.slice(0, calls.indexOf(call))
+    return [...earlier.filter(other => other.artifact === artifact && other.stream !== undefined && !other.stream.finished), call]
+  }
+
+  /**
    * The newest live edit of an artifact that is still worth showing: running, or published with its animation or
    * replay still to come.
    * @param artifact - artifact id.
@@ -249,8 +275,8 @@ export class LiveBuilds {
   }
 
   /**
-   * Create a call's stream or replay session with the current settings. Without the animation, or with reduced
-   * motion, its frames show their units at once.
+   * Create a call's stream or replay session with the current settings, on the stage of its artifact that still plays.
+   * Without the animation, or with reduced motion, its frames show their units at once.
    * @param call - the call.
    * @param mode - `stream` for draft boards, `replay` for the published version.
    * @returns the session, also kept on the call.
@@ -261,16 +287,18 @@ export class LiveBuilds {
     const settings = this.options.settings()
     const session = new BuildSession({
       ...settings, mode, palette: this.options.palette, clock: this.options.clock, zoom: () => call.zoom(),
-      reducedMotion: this.options.reducedMotion() || !this.options.animation.enabled(),
+      reducedMotion: this.options.reducedMotion() || !this.options.animation.enabled(), stage: this.stageOf(call),
     })
     if (mode === 'stream') call.stream = session
     else call.replay = session
-    // A session that ends changes which session the call's card follows; one that does not animate is over at once.
-    if (!session.finished) {
-      const unsubscribe = session.subscribe((frame) => {
+    // A session or stage that ends changes what the call's card and its views follow; one that does not animate is
+    // over at once.
+    for (const followed of session.finished ? [] : [session, session.stage]) {
+      const unsubscribe = followed.subscribe((frame) => {
         if (frame !== undefined) return
         unsubscribe()
         call.changed()
+        this.changed()
       })
     }
     if (mode === 'stream' && call.phase === 'published') session.complete()
@@ -296,14 +324,37 @@ export class LiveBuilds {
     if (orphan !== undefined) {
       call.streamBoards.delete(orphan[0])
       call.streamBoards.set(board.id, orphan[1])
-      // Cursors and progress take the named board's name from here on.
-      call.stream?.rename(orphan[1].board, board.name, board.width)
+      // Cursors and progress take the named board's name from here on, in later calls too.
+      call.stream?.stage.rename(orphan[1].board, board.id, board.name, board.width)
       return orphan[1]
     }
     const handle = this.session(call, 'stream').board({ id: board.id, name: board.name, width: board.width, height: board.height }, { frame })
-    const added = { handle, board: board.id, entry: board.entry }
+    const added = { handle, board: handle.board, entry: board.entry }
     call.streamBoards.set(board.id, added)
+    // Views show a board's draft once it has its part.
+    call.changed()
     return added
+  }
+
+  /** Start a running call's stream session once its artifact's drawing plays, so the cursors wait for its units. */
+  private join(call: LiveCall): void {
+    if (call.stream === undefined && this.stageOf(call) !== undefined) this.session(call, 'stream')
+  }
+
+  /**
+   * The stage of a call's artifact that still plays: the newest one of the call's own sessions or of another call of
+   * the same artifact.
+   */
+  private stageOf(call: LiveCall): BuildStage | undefined {
+    const artifact = call.artifact
+    let found: BuildStage | undefined
+    for (const other of this.calls.values()) {
+      if (other !== call && (artifact === undefined || other.artifact !== artifact)) continue
+      for (const session of [other.stream, other.replay]) {
+        if (session !== undefined && !session.stage.finished) found = session.stage
+      }
+    }
+    return found
   }
 
   /**

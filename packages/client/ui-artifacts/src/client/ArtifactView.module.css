@@ -952,6 +952,12 @@
   opacity: 0;
 }
 
+/* A later call's draft of a board waits under the earlier call's until that call finished drawing the board; its
+   frame keeps its layout, so it reports its units meanwhile. */
+.draftLayer[data-waiting] {
+  visibility: hidden;
+}
+
 /* The file a page that builds itself by script is waiting for, centred on its empty draft. */
 .draftWriting {
   position: absolute;

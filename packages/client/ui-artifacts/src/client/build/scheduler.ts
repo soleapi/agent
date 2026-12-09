@@ -1,7 +1,7 @@
 /**
- * Plans and plays the build animation of one live call: on each board a team of named cursors, one per role that has
- * work, drags a box from each unit's top-left to its bottom-right corner, after which the frame reveals the unit's
- * content. The scheduler is deterministic and touches no DOM and no clock: the caller passes the time of every change
+ * Plans and plays the build animation of an artifact's live calls: on each board a team of named cursors, one per role
+ * that has work, drags a box from each unit's top-left to its bottom-right corner, after which the frame reveals the
+ * unit's content. The scheduler is deterministic and touches no DOM and no clock: the caller passes the time of every change
  * and every frame, and the same sequence of calls gives the same result.
  *
  * Motion. Time runs on an animation clock that advances by the real time between frames, at most 0.1 s per frame,
@@ -17,15 +17,15 @@
  * release. Distances are measured at the canvas zoom given with the units, because durations follow what the user sees.
  *
  * Teams. Each board's units go to its role cursors in the order they arrive, which is document order. A board's team
- * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Cursor colors come from
- * the palette in order, unique among the cursors on screen while the palette lasts; a color is free again once its
- * cursor faded out.
+ * starts when its first units arrive, and the Layout cursor first draws the board's own frame. Units come in groups,
+ * one per call or replay that adds them: a unit of a later group waits until every unit of an earlier group on its
+ * board finished its reveal, so the same team draws one call after another. Cursor colors come from the palette in
+ * order, unique among the cursors on screen while the palette lasts; a color is free again once its cursor faded out.
  *
- * Pace. While the call streams, the drawing falls behind when units arrive faster than cursors draw them; once more
- * than {@link BuildTiming.lagSeconds} of animation wait, the pace rises smoothly, up to
- * {@link BuildTiming.catchUpLimit} times. Once the call completes, the pace rises as far as needed to finish within
- * {@link BuildTiming.finishSeconds}; a replay finishes within {@link BuildTiming.replaySeconds} instead. With reduced
- * motion there are no cursors and every unit is revealed when it arrives.
+ * Pace. Cursors draw at {@link BuildTiming.speed} whether units still arrive, the drawing completed, or units replay,
+ * so the drawing may go on long after the calls that wrote the units ended. Only once more than
+ * {@link BuildTiming.lagSeconds} of animation wait does the pace rise, smoothly, up to {@link BuildTiming.catchUpLimit}
+ * times. With reduced motion there are no cursors and every unit is revealed when it arrives.
  */
 import { BOARD_UNIT, UNIT_ROLES, type BuildRole, type BuildUnit, type UnitKind } from './units.ts'
 
@@ -33,23 +33,14 @@ import { BOARD_UNIT, UNIT_ROLES, type BuildRole, type BuildUnit, type UnitKind }
 export interface BuildTiming {
   /** Animation seconds per real second at the normal pace. */
   readonly speed: number
-  /** Largest factor the pace rises to while it catches up with a streaming call. */
+  /** Largest factor the pace rises to while it catches up with a large backlog. */
   readonly catchUpLimit: number
   /** Animation seconds of drawing waiting beyond which the pace starts to rise. */
   readonly lagSeconds: number
-  /** Real seconds within which the remaining drawing finishes once the call completes. */
-  readonly finishSeconds: number
-  /** Real seconds a replay lasts at most. */
-  readonly replaySeconds: number
 }
 
 /** What one scheduler plays. */
 export interface SchedulerOptions extends BuildTiming {
-  /**
-   * `stream` follows a call whose units arrive while it runs; `replay` draws units that all exist already, such as a
-   * page its scripts build or the units an edit changed, and is completed right after its units are added.
-   */
-  readonly mode: 'stream' | 'replay'
   /** Cursor colors, as CSS colors, assigned in order. */
   readonly palette: BuildPalette
   /** Whether the user asked for reduced motion: no cursors, and units revealed at once. */
@@ -136,7 +127,7 @@ export interface AvatarView {
  * - `waiting`: its first unit has not started.
  * - `drawing`: it draws or reveals `kind` in `section`.
  * - `between`: it finished its units so far and waits for more.
- * - `done`: the call completed and it finished all `count` units.
+ * - `done`: the drawing completed and it finished all `count` units.
  */
 export type CursorStatus =
   | { readonly state: 'waiting' | 'between' | 'done'; readonly count: number }
@@ -180,7 +171,7 @@ export interface BuildFrame {
   readonly status: readonly StatusView[]
   /** Units released since the previous frame, in release order. */
   readonly reveals: readonly RevealEvent[]
-  /** Whether the call completed and every cursor finished and faded out. */
+  /** Whether the drawing completed and every cursor finished and faded out. */
   readonly done: boolean
 }
 
@@ -211,9 +202,11 @@ const PACE_RATE = 1
 /** Screen offset of the point a cursor enters from, relative to its first start corner. */
 const ENTRY_X = -130
 const ENTRY_Y = -90
-/** Seconds after its last reveal before a cursor of a completed call fades, and the fade's length. */
+/** Seconds after its last reveal before a cursor of a completed drawing fades, and the fade's length. */
 const FADE_DELAY = 0.4
 const FADE_SECONDS = 0.5
+/** Seconds a cursor fades in for before it departs for the unit it enters with. */
+const FADE_IN = 0.3
 /** Seconds the dashed box and its size badge take to fade after the release. */
 const RELEASE_FADE = 0.35
 
@@ -280,6 +273,8 @@ interface Plan {
 interface Item {
   readonly board: string
   readonly id: string
+  /** Group the unit came with; see the module description. */
+  readonly group: number
   kind: UnitKind
   rect: BuildRect
   text: number
@@ -299,6 +294,15 @@ interface Cursor {
   color: string
   items: Item[]
   faded: boolean
+  /** Index of the unit the cursor fades in for: 0, or its first unit after it faded out and the drawing reopened. */
+  enter: number
+}
+
+/** Where and when a cursor is free for its next unit. */
+interface Free {
+  readonly t: number
+  readonly x: number
+  readonly y: number
 }
 
 interface Board {
@@ -324,7 +328,7 @@ function revealSeconds(item: Item): number {
 }
 
 /**
- * Scheduler of one live call's build animation. Every method takes the current time in milliseconds on any monotonic
+ * Scheduler of an artifact's build animation. Every method takes the current time in milliseconds on any monotonic
  * clock, which must not go back.
  */
 export class BuildScheduler {
@@ -333,14 +337,12 @@ export class BuildScheduler {
   private clock = 0
   private last: number | undefined
   private pace = 1
-  /** Real time by which everything finishes, once completed. */
-  private deadline: number | undefined
-  /** Animation time the call completed at. */
+  /** Animation time the drawing completed at. */
   private completedAt: number | undefined
   private pendingReveals: RevealEvent[] = []
   private state = new Map<string, UnitState>()
 
-  /** @param options - mode, timing, palette, and reduced motion. */
+  /** @param options - timing, palette, and reduced motion. */
   constructor(private readonly options: SchedulerOptions) {}
 
   /**
@@ -349,13 +351,14 @@ export class BuildScheduler {
    * @param now - current time in milliseconds.
    * @param frame - whether the board's own frame is drawn, as for a board the call creates.
    * @param zoom - canvas scale, which sets the on-screen distances the frame is planned with.
+   * @param group - group of the board's frame unit; see {@link BuildScheduler.units}.
    */
-  board(board: BuildBoard, now: number, frame: boolean, zoom: number): void {
+  board(board: BuildBoard, now: number, frame: boolean, zoom: number, group = 0): void {
     if (this.boards.has(board.id)) return
     this.tick(now)
     this.boards.set(board.id, { spec: board, items: new Map(), cursors: new Map() })
     if (frame) {
-      this.add(board.id, [{ id: BOARD_UNIT, kind: 'board', x: 0, y: 0, width: board.width, height: board.height, text: 0, digest: '00000000' }], [], zoom)
+      this.add(board.id, [{ id: BOARD_UNIT, kind: 'board', x: 0, y: 0, width: board.width, height: board.height, text: 0, digest: '00000000' }], [], zoom, group)
     }
   }
 
@@ -379,24 +382,41 @@ export class BuildScheduler {
    * @param removed - ids of units that left the page.
    * @param now - current time in milliseconds.
    * @param zoom - canvas scale, which sets the on-screen distances new units are planned with.
+   * @param group - the new units' group, such as the order of the call that adds them; a unit of a later group starts
+   *   only after every unit of an earlier group on the board finished its reveal. A changed unit keeps its group.
    */
-  units(board: string, units: readonly BuildUnit[], removed: readonly string[], now: number, zoom: number): void {
+  units(board: string, units: readonly BuildUnit[], removed: readonly string[], now: number, zoom: number, group = 0): void {
     this.tick(now)
-    this.add(board, units, removed, zoom)
+    this.add(board, units, removed, zoom, group)
   }
 
   /**
-   * Mark the call complete: no more units arrive, and the rest finishes within the finish time, or within the replay
-   * time for a replay.
+   * Mark the drawing complete: no more units arrive, so each cursor fades out once it finished its units. The rest of
+   * the drawing keeps its pace.
    * @param now - current time in milliseconds.
    */
   complete(now: number): void {
     if (this.completedAt !== undefined) return
     this.tick(now)
     this.completedAt = this.clock
-    const remaining = Math.max(0, this.end() - this.clock) / this.options.speed
-    const window = this.options.mode === 'replay' ? Math.min(remaining, this.options.replaySeconds) : this.options.finishSeconds
-    this.deadline = now + window * 1000
+  }
+
+  /**
+   * Take back a completion, as when another call joins a drawing that has not finished: cursors stay instead of fading,
+   * and a cursor that already faded out fades in again before its next unit. Without a completion it does nothing.
+   * @param now - current time in milliseconds.
+   */
+  reopen(now: number): void {
+    const completedAt = this.completedAt
+    if (completedAt === undefined) return
+    this.tick(now)
+    for (const cursor of this.cursors) {
+      if (this.fadeOut(cursor, this.clock, completedAt) === 0) {
+        cursor.enter = cursor.items.length
+        cursor.faded = true
+      }
+    }
+    this.completedAt = undefined
   }
 
   /**
@@ -471,15 +491,6 @@ export class BuildScheduler {
     if (this.clock >= end) {
       // Nothing waits: cursors idle at the normal pace.
       this.pace = 1
-    } else if (this.deadline !== undefined) {
-      const left = (this.deadline - now) / 1000
-      if (left <= 0) {
-        this.clock = end
-        this.pace = 1
-        return
-      }
-      // The rate that reaches the end at the deadline, counted from the previous frame.
-      this.pace = Math.max(this.pace, (end - this.clock) / ((left + dt) * speed))
     } else {
       const lag = end - this.clock
       const target = lag > lagSeconds ? Math.min(catchUpLimit, 1 + (lag - lagSeconds) / lagSeconds) : 1
@@ -498,17 +509,19 @@ export class BuildScheduler {
     return end
   }
 
-  private add(boardId: string, units: readonly BuildUnit[], removed: readonly string[], zoom: number): void {
+  private add(boardId: string, units: readonly BuildUnit[], removed: readonly string[], zoom: number, group: number): void {
     const board = this.boards.get(boardId)
     if (board === undefined) return
-    const touched = new Set<Cursor>()
+    let touched = false
     for (const id of removed) {
       const item = board.items.get(id)
       if (item === undefined) continue
       board.items.delete(id)
       const cursor = this.cursorOf(item)
-      cursor.items = cursor.items.filter(other => other !== item)
-      touched.add(cursor)
+      const index = cursor.items.indexOf(item)
+      cursor.items.splice(index, 1)
+      if (index < cursor.enter) cursor.enter -= 1
+      touched = true
     }
     for (const unit of units) {
       const known = board.items.get(unit.id)
@@ -520,20 +533,28 @@ export class BuildScheduler {
         known.section = unit.section
         // A unit keeps the cursor it was given; a changed kind only changes its status and its drag shape.
         known.kind = UNIT_ROLES[unit.kind] === UNIT_ROLES[known.kind] ? unit.kind : known.kind
-        if (rectChanged) touched.add(this.cursorOf(known))
+        touched ||= rectChanged
         continue
       }
       const item: Item = {
-        board: boardId, id: unit.id, kind: unit.kind, rect: { x: unit.x, y: unit.y, width: unit.width, height: unit.height },
+        board: boardId, id: unit.id, group, kind: unit.kind, rect: { x: unit.x, y: unit.y, width: unit.width, height: unit.height },
         text: unit.text, section: unit.section, arrival: this.clock, zoom, plan: undefined, revealed: false,
       }
       board.items.set(unit.id, item)
       const cursor = this.team(board, UNIT_ROLES[unit.kind])
-      cursor.items.push(item)
-      touched.add(cursor)
+      // A unit goes after every unit its cursor started and every waiting unit of its group or an earlier one.
+      let at = cursor.items.length
+      while (at > 0) {
+        const before = cursor.items[at - 1] as Item
+        if (before.group <= group || (before.plan as Plan).depart <= this.clock) break
+        at -= 1
+      }
+      cursor.items.splice(at, 0, item)
+      cursor.faded = false
+      touched = true
       if (this.options.reducedMotion) this.pendingReveals.push({ board: boardId, id: unit.id, ms: 0 })
     }
-    for (const cursor of touched) this.replan(cursor)
+    if (touched) this.replan(board)
   }
 
   /** The board's cursor of a role, created with the next free palette color. */
@@ -546,7 +567,7 @@ export class BuildScheduler {
     const reuse = this.cursors.length % palette.length
     const color = palette.find(candidate => !used.has(candidate))
       ?? palette.reduce((chosen, candidate, index) => (index === reuse ? candidate : chosen), palette[0])
-    const cursor: Cursor = { board: board.spec.id, role, index: this.cursors.length, color, items: [], faded: false }
+    const cursor: Cursor = { board: board.spec.id, role, index: this.cursors.length, color, items: [], faded: false, enter: 0 }
     board.cursors.set(role, cursor)
     this.cursors.push(cursor)
     return cursor
@@ -557,30 +578,56 @@ export class BuildScheduler {
     return board.cursors.get(UNIT_ROLES[item.kind]) as Cursor
   }
 
-  /** Plan again every unit of the cursor that has not departed yet, after the last one that has. */
-  private replan(cursor: Cursor): void {
+  /**
+   * Plan again every unit of the board that has not departed yet: each cursor takes its units in order after the last
+   * one it started, and the units of a later group wait for every unit of the earlier groups on the board.
+   */
+  private replan(board: Board): void {
     const time = this.clock
-    let free: { t: number; x: number; y: number } | undefined
-    for (const item of cursor.items) {
-      if (item.plan !== undefined && item.plan.depart <= time) {
+    const free = new Map<Cursor, Free | undefined>()
+    const waiting = new Set<Item>()
+    for (const cursor of board.cursors.values()) {
+      let last: Free | undefined
+      for (const item of cursor.items) {
+        if (item.plan === undefined || item.plan.depart > time) {
+          waiting.add(item)
+          continue
+        }
         const [, , ex, ey] = corners(item)
-        free = { t: item.plan.release + item.plan.rest, x: ex, y: ey }
-        continue
+        last = { t: item.plan.release + item.plan.rest, x: ex, y: ey }
       }
-      const [sx, sy, ex, ey] = corners(item)
-      const seed = `${item.board}/${item.id}`
-      const z = item.zoom
-      const from = free ?? { t: item.arrival, x: sx + ENTRY_X / z, y: sy + ENTRY_Y / z }
-      const depart = Math.max(from.t, item.arrival + hash01(seed) * 0.3, time)
-      const flight = clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75)
-      const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
-      const drag = clamp(0.22 + diagonal / 1200, 0.26, 0.7)
-      const press = depart + flight
-      const release = press + drag
-      const rest = 0.06 + hash01(`${seed}#rest`) * 0.12
-      item.plan = { depart, press, release, done: release + revealSeconds(item), fromX: from.x, fromY: from.y, curve: (hash01(`${seed}#curve`) - 0.5) * 0.7, rest }
-      free = { t: release + rest, x: ex, y: ey }
+      free.set(cursor, last)
     }
+    const groups = [...new Set([...waiting].map(item => item.group))].sort((a, b) => a - b)
+    for (const group of groups) {
+      // Every unit of an earlier group has its plan: it started, or it was planned earlier in this loop.
+      let barrier = 0
+      for (const item of board.items.values()) {
+        if (item.group < group) barrier = Math.max(barrier, (item.plan as Plan).done)
+      }
+      for (const cursor of board.cursors.values()) {
+        for (const item of cursor.items) {
+          if (item.group === group && waiting.has(item)) free.set(cursor, this.plan(item, free.get(cursor), barrier, time))
+        }
+      }
+    }
+  }
+
+  /** Plan one unit once its cursor is free, the barrier passed, and not before now; returns when the cursor is free next. */
+  private plan(item: Item, free: Free | undefined, barrier: number, time: number): Free {
+    const [sx, sy, ex, ey] = corners(item)
+    const seed = `${item.board}/${item.id}`
+    const z = item.zoom
+    const from = free ?? { t: item.arrival, x: sx + ENTRY_X / z, y: sy + ENTRY_Y / z }
+    const depart = Math.max(from.t, item.arrival + hash01(seed) * 0.3, time, barrier)
+    const flight = clamp(0.2 + Math.hypot(sx - from.x, sy - from.y) * z / 1000, 0.22, 0.75)
+    const diagonal = Math.hypot(item.rect.width, shapeOf(item) === 'hbar' ? 0 : item.rect.height) * z
+    const drag = clamp(0.22 + diagonal / 1200, 0.26, 0.7)
+    const press = depart + flight
+    const release = press + drag
+    const rest = 0.06 + hash01(`${seed}#rest`) * 0.12
+    item.plan = { depart, press, release, done: release + revealSeconds(item), fromX: from.x, fromY: from.y, curve: (hash01(`${seed}#curve`) - 0.5) * 0.7, rest }
+    return { t: release + rest, x: ex, y: ey }
   }
 
   /** Point of the drag at a time. */
@@ -630,8 +677,10 @@ export class BuildScheduler {
   }
 
   private cursorView(cursor: Cursor, time: number): CursorView[] {
-    const first = cursor.items[0]
-    if (first?.plan === undefined) return []
+    // Every unit has its plan once added; a cursor waiting to enter again shows nothing.
+    const entry = cursor.items[cursor.enter]
+    if (entry === undefined) return []
+    const first = (cursor.items[0] as Item).plan as Plan
     let current: Item | undefined
     let previous: Item | undefined
     for (const item of cursor.items) {
@@ -645,8 +694,8 @@ export class BuildScheduler {
     let offsetY = 0
     let scale = 1
     if (current === undefined) {
-      x = first.plan.fromX
-      y = first.plan.fromY
+      x = first.fromX
+      y = first.fromY
     } else {
       const plan = current.plan as Plan
       const [sx, sy, ex, ey] = corners(current)
@@ -674,10 +723,8 @@ export class BuildScheduler {
       scale = 1 - 0.12 * unit01((time - plan.press) / 0.08) * unit01((plan.release + 0.1 - time) / 0.1)
     }
     const lastPlan = cursor.items.at(-1)?.plan as Plan
-    const fadeIn = unit01((time - first.plan.depart + 0.3) / 0.3)
-    const fadeOut = this.completedAt === undefined
-      ? 1
-      : unit01(1 - (time - Math.max(lastPlan.done, this.completedAt) - FADE_DELAY) / FADE_SECONDS)
+    const fadeIn = unit01((time - (entry.plan as Plan).depart + FADE_IN) / FADE_IN)
+    const fadeOut = this.completedAt === undefined ? 1 : this.fadeOut(cursor, time, this.completedAt)
     const opacity = fadeIn * fadeOut
     if (this.completedAt !== undefined && opacity === 0 && time > lastPlan.done) cursor.faded = true
     if (opacity === 0) return []
@@ -686,6 +733,13 @@ export class BuildScheduler {
       board: cursor.board, role: cursor.role, color: cursor.color, boardName: board.spec.name,
       x, y, offsetX, offsetY, scale, opacity,
     }]
+  }
+
+  /** Opacity of a cursor of a completed drawing: 1 until shortly after its last reveal, then fading to 0. */
+  private fadeOut(cursor: Cursor, time: number, completedAt: number): number {
+    const last = cursor.items.at(-1)
+    const lastDone = last === undefined ? completedAt : (last.plan as Plan).done
+    return unit01(1 - (time - Math.max(lastDone, completedAt) - FADE_DELAY) / FADE_SECONDS)
   }
 
   private busy(cursor: Cursor, time: number): Item | undefined {

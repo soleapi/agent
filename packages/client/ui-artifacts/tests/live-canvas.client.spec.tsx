@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** A view's live call: its draft frames over the published ones, the boards waiting for their frame, and the camera. */
+/** A view's live calls: their draft frames over the published ones, the boards waiting for their frame, and the camera. */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -9,7 +9,7 @@ import { createBuildAnimation, LiveBuilds, type CallReport } from '../src/client
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
 import type { DraftFrameProps } from '../src/client/DraftFrame.tsx'
 import type { FrameHub } from '../src/client/frame/bridge.ts'
-import { useLiveCall, useLiveCanvas, type LiveCanvas, type LiveCanvasInput } from '../src/client/LiveCanvas.tsx'
+import { useLiveCalls, useLiveCanvas, type LiveCanvas, type LiveCanvasInput } from '../src/client/LiveCanvas.tsx'
 import { fakeClock, fakeLink, unit } from './build-fixture.client.ts'
 import { t } from './view-fixture.client.ts'
 
@@ -49,9 +49,9 @@ async function registry() {
   return { builds, ...time }
 }
 
-type ViewInput = Omit<LiveCanvasInput, 'call' | 'builds' | 't'>
+type ViewInput = Omit<LiveCanvasInput, 'live' | 'builds' | 't'>
 
-/** A canvas that shows what the hook returns: each draft board's layer and label extra, the overlay, and the button. */
+/** A canvas that shows what the hook returns: each draft board's layer and label extra, the overlay, and the buttons. */
 function Canvas({ builds, callId, id, view, out }: {
   builds: LiveBuilds | undefined
   callId: string | undefined
@@ -59,8 +59,8 @@ function Canvas({ builds, callId, id, view, out }: {
   view: ViewInput
   out: { current: LiveCanvas | undefined }
 }) {
-  const call = useLiveCall(builds, callId, id)
-  const live = useLiveCanvas(call === undefined || builds === undefined ? undefined : { ...view, builds, call, t })
+  const calls = useLiveCalls(builds, callId, id)
+  const live = useLiveCanvas(calls === undefined || builds === undefined ? undefined : { ...view, builds, live: calls, t })
   out.current = live
   if (live === undefined) return null
   const boards: readonly ArtifactBoard[] = live.draft.boards
@@ -68,14 +68,14 @@ function Canvas({ builds, callId, id, view, out }: {
     <div>
       {boards.map(board => <section key={board.id} data-board={board.id}>{live.labelExtra(board)}{live.layer(board)}</section>)}
       {live.overlay}
-      {live.resume}
+      {live.controls}
     </div>
   )
 }
 
 function view(fields: Partial<ViewInput> = {}): ViewInput {
   return {
-    base: undefined, published: false, shown: new Set(), loaded: new Set(), hub: {} as FrameHub, theme: 'light',
+    base: undefined, version: undefined, shown: new Set(), loaded: new Set(), hub: {} as FrameHub, theme: 'light',
     boxes: () => new Map([['main', { x: 0, y: 0, width: 1280, height: 800 }]]), zoom: () => 0.5, onPageSize: vi.fn(),
     fit: vi.fn(), ...fields,
   }
@@ -126,8 +126,11 @@ describe('creation', () => {
     expect(input.fit).toHaveBeenCalledTimes(1)
     expect(out.current!.follow).toBeUndefined()
     expect(shown.container.querySelector('[data-build-overlay]')).toBeNull()
-    // The draft stays until the published board loads, then fades out.
-    const published = view({ ...input, published: true, shown: new Set(['main']) })
+    expect(screen.queryByRole('button', { name: 'Skip animation' })).toBeNull()
+    // The draft stays until its version shows and the published board loads, then fades out.
+    shown.rerender(<Canvas builds={builds} callId="c" view={{ ...input, shown: new Set(['main']), loaded: new Set(['main']) }} out={out} />)
+    expect(shown.container.querySelector('[data-fading]')).toBeNull()
+    const published = view({ ...input, version: 1, shown: new Set(['main']) })
     shown.rerender(<Canvas builds={builds} callId="c" view={published} out={out} />)
     expect(shown.container.querySelector('[data-fading]')).toBeNull()
     shown.rerender(<Canvas builds={builds} callId="c" view={{ ...published, loaded: new Set(['main']) }} out={out} />)
@@ -150,20 +153,34 @@ describe('creation', () => {
       builds.report(report('c', { phase: 'failed' }))
       advance(8000)
     })
-    expect(out.current!.resume).toBeNull()
+    expect(out.current!.controls).toBeNull()
     expect(input.fit).not.toHaveBeenCalled()
     expect(out.current!.follow).toBeUndefined()
+    // A failed call's drafts stay on its own canvas.
+    const failed = render(<Canvas builds={builds} callId="c" view={view({ version: 1 })} out={out} />)
+    expect(failed.container.querySelector('[data-fading]')).toBeNull()
+    failed.unmount()
     // A board the published version lacks retires at once.
-    const shown = render(<Canvas builds={builds} callId="c" view={view({ published: true })} out={out} />)
+    act(() => {
+      builds.report(report('p'))
+    })
+    const shown = render(<Canvas builds={builds} callId="p" view={view({ version: 2 })} out={out} />)
+    act(() => {
+      builds.report(report('p', { phase: 'published', published: { id: 'art_p', version: 2 } }))
+      advance(8000)
+    })
     expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
     // Another call shown in the same view retires its own drafts.
     act(() => {
       builds.report(report('d'))
-      builds.report(report('d', { phase: 'failed' }))
+      builds.report(report('d', { phase: 'published', published: { id: 'art_d', version: 3 } }))
       advance(8000)
     })
-    shown.rerender(<Canvas builds={builds} callId="d" view={view({ published: true })} out={out} />)
+    shown.rerender(<Canvas builds={builds} callId="d" view={view({ version: 3 })} out={out} />)
     expect(builds.call('d')!.streamBoards.size).toBe(1)
+    // A call published before a view showed it draws its board's frame first.
+    expect(shown.container.querySelector('[data-fading]')).toBeNull()
+    act(() => { advance(8000) })
     expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
   })
 
@@ -197,5 +214,74 @@ describe('edit', () => {
     expect(out.current!.labelExtra({ ...board, id: 'other' })).not.toBeNull()
     shown.rerender(<Canvas builds={builds} callId={undefined} id={undefined} view={view()} out={out} />)
     expect(out.current).toBeUndefined()
+  })
+})
+
+describe('calls in a row', () => {
+  const main: ArtifactBoard = { id: 'main', name: 'Site', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0 }
+
+  /** A creation drawing six units, published as version 1, then an edit that writes the same page whole. */
+  async function twoCalls() {
+    const { builds, advance } = await registry()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    builds.report(report('a'))
+    const out: { current: LiveCanvas | undefined } = { current: undefined }
+    const base = { boards: [main], files: new Map([['index.html', '<h1>Hi</h1>']]) }
+    const shown = render(<Canvas builds={builds} callId="a" id="art_a" view={view()} out={out} />)
+    const first = fakeLink()
+    act(() => {
+      frames.at(-1)!.handle.attach(first.link)
+      frames.at(-1)!.handle.onUnits({ units: Array.from({ length: 6 }, (_value, index) => unit(`${String(index)}:p`, index * 40)), removed: [] })
+      advance(1000)
+      builds.report(report('a', { phase: 'published', published: { id: 'art_a', version: 1 } }))
+    })
+    const onScreen = view({ base, version: 1, shown: new Set(['main']), loaded: new Set(['main']) })
+    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={onScreen} out={out} />)
+    act(() => {
+      builds.report(report('b', { text: text({ toolName: 'artifact_edit', artifact: 'art_a', written: new Map([['index.html', '<h1>Hello</h1>']]) }) }))
+    })
+    return { builds, advance, out, shown, first, onScreen }
+  }
+
+  it('keeps the earlier call\'s drafts until it finished, and shows the later call\'s draft of a board only then', async () => {
+    const { builds, advance, out, shown, first, onScreen } = await twoCalls()
+    const a = builds.call('a')!
+    const b = builds.call('b')!
+    // The edit joined the drawing of its artifact as soon as it named it.
+    expect(b.stream!.stage).toBe(a.stream!.stage)
+    const layers = (): (string | null)[] => [...shown.container.querySelectorAll('[data-board="main"] > div')].map(layer => layer.getAttribute('data-waiting'))
+    expect(layers()).toEqual([null, 'true'])
+    expect(b.streamBoards.get('main')!.board).toBe('main')
+    const second = fakeLink()
+    act(() => {
+      frames.findLast(props => props.artifact === 'b')!.handle.attach(second.link)
+      frames.findLast(props => props.artifact === 'b')!.handle.onUnits({ units: [unit('0:p', 0), unit('1:p', 40)], removed: [] })
+    })
+    // While the creation draws, the edit's units wait; the creation's draft keeps hiding what it has not drawn.
+    act(() => { advance(2000) })
+    expect([first.revealed().length < 6, second.revealed()]).toEqual([true, []])
+    expect(screen.getByRole('button', { name: 'Skip animation' })).toBeDefined()
+    while (!a.stream!.finished) act(() => { advance(100) })
+    expect(first.revealed()).toHaveLength(6)
+    // The creation's draft gives way to the edit's, which the same cursors now draw.
+    expect(layers()).toEqual([null])
+    act(() => {
+      builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 }, text: b.text }))
+      advance(10_000)
+    })
+    expect(second.revealed()).toEqual(['0:p', '1:p'])
+    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={{ ...onScreen, version: 2 }} out={out} />)
+    expect(shown.container.querySelector('[data-fading]')).not.toBeNull()
+  })
+
+  it('skips every animation of the artifact at once', async () => {
+    const { builds, out, shown, first } = await twoCalls()
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Skip animation' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip animation' }))
+    expect(builds.call('a')!.stream!.finished).toBe(true)
+    expect(builds.call('b')!.stream!.finished).toBe(true)
+    expect(first.link.endBuild).toHaveBeenCalledTimes(1)
+    expect(out.current!.controls).toBeNull()
+    expect(shown.container.querySelector('[data-build-overlay]')).toBeNull()
   })
 })

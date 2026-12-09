@@ -3,7 +3,8 @@
  * stream: a streaming creation opens its canvas beside the conversation at once, named cursors of distinct colours
  * draw its boards while the tool card shows the team, the published boards replace the drafts without a blank frame,
  * a JSX page and an edit replay after publication (the edit only its changed units), a pan stops the camera until
- * Follow resumes it, turning the animation off plays none, and a reopened artifact never animates.
+ * Follow resumes it, Skip animation ends the drawing at once, turning the animation off plays none, and a reopened
+ * artifact never animates.
  */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -176,8 +177,8 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: artifact build animati
     await input.press('Enter')
     await during?.()
     await settled
-    // The animation finishes within its finish time after the call completes.
-    await expect.poll(async () => await page.locator('[data-build-overlay]').count(), { timeout: 15_000 }).toBe(0)
+    // The animation keeps its pace after the call completes, and ends once every board is drawn.
+    await expect.poll(async () => await page.locator('[data-build-overlay]').count(), { timeout: 120_000 }).toBe(0)
     await page.waitForTimeout(400)
     return await page.evaluate(() => {
       const target = window as { __samples?: Sample[]; __sampling?: boolean }
@@ -283,10 +284,11 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: artifact build animati
     }
   }, 180_000)
 
-  it('stops following on a pan until Follow resumes it', async () => {
+  it('stops following on a pan until Follow resumes it, and skips the rest of the drawing', async () => {
     try {
       let held: string | undefined
       let frozen = false
+      let skipped = false
       await turn('Make a features page.', async () => {
         await page.locator('[data-build-cursor]').first().waitFor({ timeout: 30_000 })
         const canvas = page.locator('[data-build-overlay]').locator('xpath=ancestor::*[@role="tabpanel"][1]')
@@ -299,9 +301,13 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: artifact build animati
         frozen = await transform(page) === held
         const follow = page.getByRole('button', { name: 'Follow', exact: true })
         if (await follow.count() > 0) await follow.click()
+        await page.getByRole('button', { name: 'Skip animation', exact: true }).click()
+        await expect.poll(async () => await page.locator('[data-build-overlay]').count(), { timeout: 2000 }).toBe(0)
+        skipped = true
       })
       expect(held).toBeDefined()
       expect(frozen).toBe(true)
+      expect(skipped).toBe(true)
     } catch (error) {
       await saveFailureShot(page, 'artifact-build-follow')
       throw error

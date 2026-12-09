@@ -9,7 +9,12 @@ import { createBuildAnimation, LiveBuilds, type CallReport, type LiveBuildsOptio
 import type { BuildFrame, UnitView } from '../src/client/build/scheduler.ts'
 import { ABSENT_BUILD_SETTINGS, BUILD_PALETTE } from '../src/client/build/settings.ts'
 import { BOARD_UNIT } from '../src/client/build/units.ts'
-import { fakeClock } from './build-fixture.client.ts'
+import { fakeClock, fakeLink, unit } from './build-fixture.client.ts'
+
+/** A paragraph unit at row `row` of its page. */
+function unitAt(id: string, row: number) {
+  return unit(id, row * 120)
+}
 
 /** What a call wrote, over the empty reading of a creation. */
 function text(fields: Partial<CallText> = {}): CallText {
@@ -112,22 +117,42 @@ describe('live calls', () => {
     expect([builds.session(done, 'replay'), done.replay]).toEqual([replay, replay])
     const changed = vi.fn()
     done.subscribe(changed)
-    expect(done.active()).toBe(replay)
+    const registryChanged = vi.fn()
+    builds.subscribe(registryChanged)
+    expect(done.active()).toBe(replay.stage)
     replay.stop()
     expect(changed).toHaveBeenCalled()
+    expect(registryChanged).toHaveBeenCalled()
     expect(done.active()).toBeUndefined()
   })
 
-  it('follows the active session: the stream first, then the replay', () => {
-    const { builds } = registry()
+  it('follows the stage of its playing session, and of its stream until a view decided its replay', () => {
+    const { builds, advance } = registry()
     builds.report(report('c'))
     const call = builds.call('c')!
     expect(call.active()).toBeUndefined()
     const stream = builds.session(call, 'stream')
     const replay = builds.session(call, 'replay')
-    expect(call.active()).toBe(stream)
+    // A call's replay draws on the stage of its stream.
+    expect(replay.stage).toBe(stream.stage)
+    expect(call.active()).toBe(stream.stage)
     stream.stop()
-    expect(call.active()).toBe(replay)
+    expect(call.active()).toBe(replay.stage)
+    replay.stop()
+    expect(call.active()).toBeUndefined()
+    // A published call whose stream finished keeps following its stage until its replay is decided.
+    builds.report(report('d'))
+    builds.report(report('e', { text: text({ toolName: 'artifact_edit', artifact: 'art_d' }) }))
+    const d = builds.call('d')!
+    builds.streamBoard(d, draft('x'), true)
+    builds.report(report('d', { phase: 'published', published: { id: 'art_d', version: 1 } }))
+    builds.report(report('e', { text: text({ toolName: 'artifact_edit', artifact: 'art_d', title: 'Edit' }) }))
+    const e = builds.call('e')!
+    expect(e.stream!.stage).toBe(d.stream!.stage)
+    while (!d.stream!.finished) advance(100)
+    expect(d.active()).toBe(d.stream!.stage)
+    d.replayed = true
+    expect(d.active()).toBeUndefined()
     const listener = vi.fn()
     const stop = call.subscribe(listener)
     stop()
@@ -175,6 +200,59 @@ describe('live calls', () => {
     const phone = builds.streamBoard(call, draft('phone'), true)
     expect(phone.board).toBe('phone')
     expect([...call.streamBoards.keys()]).toEqual(['desktop', 'phone'])
+    // A later call's draft of the named board draws on the board it took over.
+    builds.report(report('c', { phase: 'published', published: { id: 'art_c', version: 1 } }))
+    builds.report(report('edit', { text: text({ toolName: 'artifact_edit', artifact: 'art_c' }) }))
+    expect(builds.streamBoard(builds.call('edit')!, draft('desktop'), false).board).toBe('main')
+  })
+
+  it('lets a later call of the artifact join the drawing, so one team draws both calls in arrival order', () => {
+    const { builds, advance } = registry()
+    builds.report(report('a'))
+    const a = builds.call('a')!
+    const first = fakeLink()
+    const handleA = builds.streamBoard(a, draft('home'), true).handle
+    handleA.attach(first.link)
+    handleA.onUnits({ units: Array.from({ length: 8 }, (_value, index) => unitAt(`${String(index)}:p`, index)), removed: [] })
+    const stage = a.stream!.stage
+    const frames: BuildFrame[] = []
+    stage.subscribe((frame) => { if (frame !== undefined) frames.push(frame) })
+    advance(500)
+    builds.report(report('a', { phase: 'published', published: { id: 'art_a', version: 1 } }))
+    // An edit joins once its arguments name the artifact, even before it drafts anything.
+    builds.report(report('b', { text: text({ toolName: 'artifact_edit' }) }))
+    const b = builds.call('b')!
+    expect(b.stream).toBeUndefined()
+    expect(builds.chain(b)).toEqual([b])
+    builds.report(report('b', { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) }))
+    expect(b.stream!.stage).toBe(stage)
+    expect(builds.chain(b)).toEqual([a, b])
+    expect(builds.chain(a)).toEqual([a])
+    // An edit that names the artifact when it enters joins at once.
+    builds.report(report('c', { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) }))
+    expect(builds.call('c')!.stream!.stage).toBe(stage)
+    builds.report(report('c', { phase: 'failed' }))
+    const second = fakeLink()
+    const handleB = builds.streamBoard(b, draft('home'), false).handle
+    expect(handleB.board).toBe('home')
+    handleB.attach(second.link)
+    handleB.onUnits({ units: [unitAt('0:p', 0), unitAt('1:p', 1)], removed: [] })
+    builds.report(report('b', { phase: 'published', published: { id: 'art_a', version: 2 } }))
+    let firstDone = 0
+    let secondStart = Number.POSITIVE_INFINITY
+    while (!stage.finished) {
+      advance(100)
+      if (first.revealed().length < 8) firstDone = frames.length
+      if (second.revealed().length > 0) secondStart = Math.min(secondStart, frames.length)
+    }
+    expect(second.revealed()).toEqual(['0:p', '1:p'])
+    expect(secondStart).toBeGreaterThan(firstDone)
+    for (const frame of frames) {
+      const cursors = frame.cursors.map(cursor => `${cursor.board}:${cursor.role}`)
+      expect(new Set(cursors).size).toBe(cursors.length)
+    }
+    // Both calls' drawing took its natural time, long after the second call published.
+    expect(frames.at(-1)!.time / 1.4).toBeGreaterThan(10)
   })
 
   it('stops every session when the animation is turned off, and plays none while it is off or motion is reduced', () => {

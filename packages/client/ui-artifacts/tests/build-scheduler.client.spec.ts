@@ -4,10 +4,7 @@ import { badgeFits, BuildScheduler, dragEase, hash01, type BuildFrame, type Sche
 import { BUILD_PALETTE } from '../src/client/build/settings.ts'
 import { BOARD_UNIT, type BuildUnit, type UnitKind } from '../src/client/build/units.ts'
 
-const OPTIONS: SchedulerOptions = {
-  mode: 'stream', palette: BUILD_PALETTE, reducedMotion: false,
-  speed: 1.4, catchUpLimit: 3, lagSeconds: 3, finishSeconds: 2, replaySeconds: 4,
-}
+const OPTIONS: SchedulerOptions = { palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60 }
 
 function unit(id: string, kind: UnitKind, x: number, y: number, width: number, height: number, text = 0, section?: string): BuildUnit {
   return { id, kind, x, y, width, height, text, digest: '00000000', ...section === undefined ? {} : { section } }
@@ -347,64 +344,124 @@ describe('changes while streaming', () => {
     expect(frame.cursors.map(cursor => cursor.boardName)).toEqual(['Desktop'])
   })
 
-  it('speeds up when the drawing falls behind the stream, at most to the catch-up limit', () => {
+  it('speeds up only past a large backlog, smoothly and at most to the catch-up limit', () => {
     const { scheduler, run } = harness()
     scheduler.board(HOME, 0, false, 0.6)
-    const many = Array.from({ length: 60 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40))
+    const many = Array.from({ length: 150 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40))
     scheduler.units('home', many, [], 0, 0.6)
     const start = scheduler.frame(0).time
     const early = run(1000).time - start
-    const t0 = run(4000).time
+    const t0 = run(8000).time
     const t1 = run(1000).time
-    expect(early).toBeLessThan(1.4 * 2)
     expect(early).toBeGreaterThan(1.4 * 1.05)
-    expect(t1 - t0).toBeGreaterThan(1.4 * 1.5)
-    expect(t1 - t0).toBeLessThanOrEqual(1.4 * 3 * 1.02)
+    expect(early).toBeLessThan(1.4 * 1.5)
+    expect(t1 - t0).toBeGreaterThan(1.4 * 1.4)
+    expect(t1 - t0).toBeLessThanOrEqual(1.4 * 1.5 * 1.02)
   })
 
-  it('finishes everything within the finish time once the call completes', () => {
-    const { scheduler, state, run } = harness()
-    scheduler.board(HOME, 0, false, 0.6)
-    const many = Array.from({ length: 100 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40))
-    scheduler.units('home', many, [], 0, 0.6)
-    run(500)
+  it('keeps the normal pace while it streams, once it completes, and after, so a large call takes its natural time', () => {
+    const { scheduler, state, frames, run } = harness()
+    scheduler.board(HOME, 0, true, 0.6)
+    scheduler.board(PHONE, 0, true, 0.6)
+    const kinds: readonly UnitKind[] = ['section', 'paragraph', 'image', 'figure']
+    const page = (board: string, index: number): BuildUnit =>
+      unit(`${String(index)}:div`, kinds[Math.floor(index / 2) % 4]!, 0, index * 120, board === 'home' ? 800 : 360, 100, 40)
+    // 150 units across the two boards stream in during the first second; the call completes at 2 s.
+    for (let index = 0; index < 150; index++) {
+      const board = index % 2 === 0 ? 'home' : 'phone'
+      state.at = Math.floor(index / 150 * 1000)
+      scheduler.units(board, [page(board, index)], [], state.at, 0.6)
+    }
+    run(2000 - state.at)
     scheduler.complete(state.at)
     const completedAt = state.at
-    while (scheduler.unit('home', '99:p')?.phase !== 'shown') run(16)
-    expect(state.at - completedAt).toBeLessThanOrEqual(2000 + 32)
-    // Fading out takes animation time at the normal pace.
-    const done = run(1000)
-    expect(done.done).toBe(true)
+    while (!scheduler.frame(state.at).done) run(16)
+    expect(new Set(scheduler.frame(state.at).status.map(item => `${item.board}:${item.role}`)).size).toBe(8)
+    // Done only after the drawing's natural duration, far beyond the completion.
+    expect(state.at).toBeGreaterThan(20_000)
+    expect(state.at - completedAt).toBeGreaterThan(15_000)
+    // Every frame advanced the drawing at the normal pace: the backlog never exceeded the lag limit.
+    const steps = frames.slice(1).map((frame, index) => frame.time - frames[index]!.time)
+    for (const step of steps) expect(step).toBeCloseTo(0.016 * 1.4, 9)
   })
 
-  it('jumps to the end at the deadline even when frames come late', () => {
+  it('advances at most 0.1 s per frame when frames come late, so the drawing never jumps to its end', () => {
     const { scheduler } = harness()
     scheduler.board(HOME, 0, false, 0.6)
     scheduler.units('home', Array.from({ length: 50 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40)), [], 0, 0.6)
     scheduler.complete(0)
     scheduler.frame(100)
-    scheduler.frame(2500)
-    expect(scheduler.unit('home', '49:p')!.phase).toBe('shown')
+    // Two frames: at most 0.2 s of real time at the pace, which has barely started to rise.
+    expect(scheduler.frame(2500).time).toBeLessThan(0.2 * 1.4 * 1.1)
+    expect(scheduler.unit('home', '49:p')!.phase).toBe('waiting')
   })
 })
 
-describe('replays', () => {
-  it('compresses a long replay to the replay time and keeps a short one at its own pace', () => {
-    const long = harness({ mode: 'replay' })
-    long.scheduler.board(HOME, 0, false, 0.6)
-    long.scheduler.units('home', Array.from({ length: 80 }, (_value, index) => unit(`${String(index)}:p`, 'paragraph', 0, index * 40, 600, 30, 40)), [], 0, 0.6)
-    long.scheduler.complete(0)
-    while (long.scheduler.unit('home', '79:p')?.phase !== 'shown') long.run(16)
-    expect(long.state.at).toBeLessThanOrEqual(4000 + 32)
-    expect(long.state.at).toBeGreaterThan(3500)
+describe('groups', () => {
+  it('draws a later group on a board after every unit of the earlier groups there, with the same cursors', () => {
+    const { scheduler, state, frames, run } = harness()
+    scheduler.board(HOME, 0, true, 0.6)
+    scheduler.board(PHONE, 0, false, 0.6)
+    scheduler.units('home', [unit('0:h1', 'heading', 0, 0, 400, 60, 10), unit('1:img', 'image', 0, 100, 200, 200), unit('2:p', 'paragraph', 0, 400, 400, 60, 30)], [], 0, 0.6)
+    run(300)
+    // A later call's units on the same board, and on another board, arrive while the first group draws.
+    scheduler.units('home', [unit('9:p', 'paragraph', 0, 500, 400, 60, 10), unit('9:img', 'image', 0, 600, 100, 100)], [], state.at, 0.6, 1)
+    scheduler.units('phone', [unit('0:h1', 'heading', 0, 0, 300, 60, 10)], [], state.at, 0.6, 1)
+    const earlier = ['0:h1', '1:img', '2:p', BOARD_UNIT].map(id => scheduler.timeline('home', id)!.done)
+    for (const id of ['9:p', '9:img']) expect(scheduler.timeline('home', id)!.depart).toBeGreaterThanOrEqual(Math.max(...earlier))
+    // Another board does not wait for this board's earlier group.
+    expect(scheduler.timeline('phone', '0:h1')!.depart).toBeLessThan(Math.max(...earlier))
+    // A late unit of the earlier group goes before the later group's waiting units, which wait for it too.
+    scheduler.units('home', [unit('3:p', 'paragraph', 0, 460, 400, 30, 10)], [], state.at, 0.6, 0)
+    const late = scheduler.timeline('home', '3:p')!
+    expect(late.depart).toBeLessThan(scheduler.timeline('home', '9:p')!.depart)
+    expect(scheduler.timeline('home', '9:p')!.depart).toBeGreaterThanOrEqual(late.done)
+    scheduler.complete(state.at)
+    run(20_000)
+    for (const frame of frames) {
+      const cursors = frame.cursors.map(cursor => `${cursor.board}:${cursor.role}`)
+      expect(new Set(cursors).size).toBe(cursors.length)
+    }
+    expect(frames.at(-1)!.done).toBe(true)
+  })
 
-    const short = harness({ mode: 'replay' })
-    short.scheduler.board(HOME, 0, false, 0.6)
-    short.scheduler.units('home', [unit('0:p', 'paragraph', 0, 0, 600, 30, 40)], [], 0, 0.6)
-    const natural = short.scheduler.timeline('home', '0:p')!.done / 1.4 * 1000
-    short.scheduler.complete(0)
-    while (short.scheduler.unit('home', '0:p')?.phase !== 'shown') short.run(16)
-    expect(short.state.at).toBeGreaterThan(natural * 0.8)
+  it('takes back a completion whose cursor lost every unit', () => {
+    const { scheduler, state, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.units('home', [unit('0:h1', 'heading', 0, 0, 400, 60, 10)], [], 0, 0.6)
+    scheduler.units('home', [], ['0:h1'], 0, 0.6)
+    scheduler.complete(0)
+    run(2000)
+    scheduler.reopen(state.at)
+    expect(run(16).cursors).toEqual([])
+  })
+
+  it('takes a completion back: cursors stay, and one that faded out fades in again before its next unit', () => {
+    const { scheduler, state, run } = harness()
+    scheduler.board(HOME, 0, false, 0.6)
+    scheduler.reopen(0)
+    scheduler.units('home', [unit('0:h1', 'heading', 0, 0, 400, 60, 10), unit('1:img', 'image', 0, 100, 100, 100)], [], 0, 0.6)
+    run(3000)
+    scheduler.complete(state.at)
+    run(300)
+    // Reopened before the fade: the cursors stay.
+    scheduler.reopen(state.at)
+    expect(run(3000).cursors.map(cursor => cursor.opacity)).toEqual([1, 1])
+    scheduler.complete(state.at)
+    run(3000)
+    scheduler.reopen(state.at)
+    expect(run(500).cursors).toEqual([])
+    scheduler.units('home', [unit('2:p', 'paragraph', 0, 300, 400, 60, 10)], [], state.at, 0.6, 1)
+    const entering = scheduler.timeline('home', '2:p')!
+    const seen = [scheduler.frame(state.at).cursors.find(cursor => cursor.role === 'copy')?.opacity ?? 0]
+    while (scheduler.frame(state.at).time < entering.depart) seen.push(run(16).cursors.find(cursor => cursor.role === 'copy')?.opacity ?? 0)
+    // It fades in over the 0.3 s before it departs, which starts up to 0.3 s after the unit arrived.
+    expect(seen[0]).toBeLessThan(1)
+    expect(seen.at(-1)).toBeGreaterThan(0.9)
+    expect(run(16).cursors.map(cursor => cursor.role)).toEqual(['copy'])
+    // Removing the cursor's earlier unit keeps it entering for the same unit.
+    scheduler.units('home', [], ['0:h1'], state.at, 0.6)
+    expect(run(16).cursors.map(cursor => [cursor.role, cursor.opacity])).toEqual([['copy', 1]])
   })
 })
 
@@ -435,6 +492,8 @@ describe('colors', () => {
     expect(run(16).status.map(item => item.color)).toEqual(['red', 'blue', 'red'])
     scheduler.complete(16)
     run(4000)
+    // A cursor whose units all left fades out with the others.
+    scheduler.units('home', [], ['2:table'], 4016, 0.6)
     scheduler.board(PHONE, 4016, false, 0.6)
     scheduler.units('phone', [unit('0:h1', 'heading', 0, 0, 100, 40, 3)], [], 4016, 0.6)
     expect(run(16).status.at(-1)!.color).toBe('red')

@@ -15,8 +15,7 @@ export interface BuildSettings extends BuildTiming {
 
 /** Values while the Host sends no Config; the Config defaults. */
 export const ABSENT_BUILD_SETTINGS: BuildSettings = {
-  updateInterval: 150, unitLimit: 400, speed: 1.4, catchUpLimit: 3, lagSeconds: 3, finishSeconds: 2, replaySeconds: 4,
-  settleMs: 400, holdLimitMs: 2000,
+  updateInterval: 150, unitLimit: 400, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, settleMs: 400, holdLimitMs: 2000,
 }
 
 /**
@@ -30,8 +29,8 @@ export const MIN_UNIT_SIZE = 6
 
 /** The synced Config fields of the build animation; the plugin's `SyncedConfig` has them. */
 export type BuildConfig = Readonly<Record<
-  'buildUpdateInterval' | 'buildUnitLimit' | 'buildSpeed' | 'buildCatchUpLimit' | 'buildLagSeconds' | 'buildFinishSeconds'
-  | 'buildReplaySeconds' | 'buildSettleMs' | 'buildHoldLimitMs',
+  'buildUpdateInterval' | 'buildUnitLimit' | 'buildSpeed' | 'buildCatchUpLimit' | 'buildLagSeconds' | 'buildSettleMs'
+  | 'buildHoldLimitMs',
   { readonly get: () => number | undefined }
 >>
 
@@ -48,8 +47,6 @@ export function buildSettings(config: BuildConfig): BuildSettings {
     speed: config.buildSpeed.get() ?? absent.speed,
     catchUpLimit: config.buildCatchUpLimit.get() ?? absent.catchUpLimit,
     lagSeconds: config.buildLagSeconds.get() ?? absent.lagSeconds,
-    finishSeconds: config.buildFinishSeconds.get() ?? absent.finishSeconds,
-    replaySeconds: config.buildReplaySeconds.get() ?? absent.replaySeconds,
     settleMs: config.buildSettleMs.get() ?? absent.settleMs,
     holdLimitMs: config.buildHoldLimitMs.get() ?? absent.holdLimitMs,
   }
