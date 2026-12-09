@@ -422,6 +422,9 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  /* Centred from left: 50%, the bar would otherwise shrink to the half of the canvas right of its left edge and
+     squeeze the segmented control's equal-width segments below their labels. */
+  width: max-content;
   max-width: calc(100% - 24px);
   padding: 4px;
   white-space: nowrap;
