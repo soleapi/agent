@@ -101,7 +101,10 @@ export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: A
   const viewport = vi.fn()
   const connect = vi.fn((...[, , , access]: Parameters<ArtifactData['hub']['connect']>) => {
     if (access.mode === 'interactive') handlers.push(access.handlers)
-    return { disconnect, inspect, theme, viewport, draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => undefined) }
+    return {
+      disconnect, inspect, theme, viewport, draft: vi.fn(), skeleton: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(),
+      scan: vi.fn(async () => undefined),
+    }
   })
   const openLink = vi.fn()
   let stored = [...comments]

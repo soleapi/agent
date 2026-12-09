@@ -60,7 +60,7 @@ describe('build animation setting', () => {
 })
 
 describe('live calls', () => {
-  it('admits a call only while it runs, and opens a creation\'s canvas once', () => {
+  it('admits a call only while it runs, opens a creation\'s canvas once, and shows an edit once it names its artifact', () => {
     const { builds, openCall } = registry()
     const changed = vi.fn()
     builds.subscribe(changed)
@@ -75,9 +75,17 @@ describe('live calls', () => {
     builds.report(report('c1', { text: text({ title: 'Site 2' }) }))
     expect([openCall.mock.calls.length, call.text.title, builds.version()]).toEqual([1, 'Site 2', version])
     builds.report(report('edit', { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) }))
-    expect(openCall).toHaveBeenCalledTimes(1)
+    expect(openCall).toHaveBeenCalledTimes(2)
+    expect(openCall).toHaveBeenLastCalledWith(builds.call('edit'))
     expect(builds.call('edit')!.artifact).toBe('art_a')
     expect(changed).toHaveBeenCalled()
+    // An edit whose arguments have not named its artifact yet is shown once they do.
+    builds.report(report('later', { text: text({ toolName: 'artifact_edit' }) }))
+    expect(openCall).toHaveBeenCalledTimes(2)
+    builds.report(report('later', { text: text({ toolName: 'artifact_edit', artifact: 'art_a' }) }))
+    builds.report(report('later', { text: text({ toolName: 'artifact_edit', artifact: 'art_a', title: 'x' }) }))
+    expect(openCall).toHaveBeenCalledTimes(3)
+    expect(openCall).toHaveBeenLastCalledWith(builds.call('later'))
   })
 
   it('completes the stream session on publication and stops it on failure, once', () => {
@@ -121,6 +129,34 @@ describe('live calls', () => {
     board.attach(fakeLink().link)
     expect(late.waiting('b')).toBe(true)
     advance(2100)
+    expect(late.waiting('b')).toBe(false)
+  })
+
+  it('releases the held boards of its session\'s calls once their turn ends, before or after the stream starts', () => {
+    const { builds, advance } = registry()
+    builds.report(report('early'))
+    builds.report(report('other', { sessionId: 't' }))
+    const early = builds.call('early')!
+    const stream = builds.session(early, 'stream')
+    const held = stream.board({ id: 'b', name: 'B', width: 100, height: 100 }, { frame: false })
+    held.lacking(true)
+    held.attach(fakeLink().link)
+    builds.report(report('early', { written: true }))
+    advance(5000)
+    expect(stream.waiting('b')).toBe(true)
+    builds.endTurn('s')
+    builds.endTurn('s')
+    advance(500)
+    expect([stream.waiting('b'), early.turnOver, builds.call('other')!.turnOver]).toEqual([false, true, false])
+    // A stream that starts after its turn ended waits for no linked file.
+    builds.report(report('late'))
+    builds.endTurn('s')
+    const late = builds.session(builds.call('late')!, 'stream')
+    const board = late.board({ id: 'b', name: 'B', width: 100, height: 100 }, { frame: false })
+    board.attach(fakeLink().link)
+    board.lacking(true)
+    builds.report(report('late', { written: true }))
+    advance(500)
     expect(late.waiting('b')).toBe(false)
   })
 
@@ -324,7 +360,7 @@ describe('camera', () => {
     board, id, color: '#000', phase: 'drawing', rect: { x: 10, y, width: 100, height: 40 }, reveal: 0, opacity: 1,
   })
   const frame = (fields: Partial<BuildFrame>): BuildFrame => ({
-    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], done: false,
+    time: 0, cursors: [], units: [], badges: [], status: [], reveals: [], skeletons: [], done: false,
     boards: [{ id: 'a', name: 'A', width: 1200, avatars: [], drawn: 0, total: 1 }], ...fields,
   })
 

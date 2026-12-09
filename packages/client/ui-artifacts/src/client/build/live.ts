@@ -3,12 +3,14 @@
  * with what each has written so far and the build animations that show it. The plugin instance owns one
  * {@link LiveBuilds}; tool cards report their calls to it, and artifact views and cards read it.
  *
- * A call enters when its card first reports it running, so a transcript loaded after the call settled never animates.
- * A creation opens its canvas beside the conversation once, when it enters. A call's stream session draws its draft
- * boards once the call is written, that is, once its arguments are complete or it published, so each call's units come
- * from its finished, styled pages (see `session.ts`); its replay session replays the published version's boards that
- * the draft could not show, at most once. The drawing keeps its pace after the call ends, so it may outlive the call
- * and its turn, and the next call is written while the earlier one draws.
+ * A call enters when its card first reports it running, so a transcript loaded after the call settled never animates. A
+ * creation opens its canvas beside the conversation once, when it enters; an edit shows in the tab already showing its
+ * artifact once its arguments name it, so every call of one artifact shows in one tab. A call's stream session draws
+ * its draft boards once the call is written, that is, once its arguments are complete or it published, so each call's
+ * units come from its finished, styled pages (see `session.ts`); its replay session replays the published version's
+ * boards that the draft could not show, at most once. The drawing keeps its pace after the call ends, so it may outlive
+ * the call and its turn, and the next call is written while the earlier one draws. When the turn ends, its calls stop
+ * waiting for files that a later call of the turn would write (`endTurn`).
  *
  * The sessions of one artifact's calls share the stage that still plays (see `session.ts`): a later call that starts
  * while an earlier call's drawing goes on joins its stage once its arguments name the artifact, and the same cursors
@@ -101,6 +103,8 @@ export class LiveCall {
   replay: BuildSession | undefined
   /** Whether a view started the published version's replay, or found it had nothing to replay. */
   replayed = false
+  /** Whether the turn of the call ended, so no later call brings the files its pages link. */
+  turnOver = false
   /** Canvas scale of the view showing the call, which the sessions measure on-screen distances with. */
   zoom: () => number = () => 1
   /** The stream session's boards by canvas board id. */
@@ -162,7 +166,10 @@ export class LiveCall {
 
 /** What the registry needs from the plugin instance. */
 export interface LiveBuildsOptions {
-  /** Open a creation's canvas beside the conversation of its session. */
+  /**
+   * Show a running call beside the conversation of its session: a creation's canvas when it enters, and an edit's
+   * artifact once its arguments name it, in the tab already showing that artifact.
+   */
   readonly openCall: (call: LiveCall) => void
   /** Build animation Config values now. */
   readonly settings: () => BuildSettings
@@ -200,8 +207,9 @@ export class LiveBuilds {
   }
 
   /**
-   * Take a card's report. A call enters only while running; a creation then opens its canvas. A call whose arguments
-   * are complete, or that published, completes its stream session; a failed one stops it.
+   * Take a card's report. A call enters only while running; a creation then opens its canvas, and an edit is shown
+   * once its arguments name its artifact. A call whose arguments are complete, or that published, completes its stream
+   * session; a failed one stops it.
    * @param report - the call's id, session, phase, whether its arguments are complete, text, and publication.
    */
   report(report: CallReport): void {
@@ -212,13 +220,17 @@ export class LiveBuilds {
       call.written = report.written
       this.calls.set(report.callId, call)
       this.changed()
-      if (report.text.toolName === 'artifact_create') this.options.openCall(call)
+      if (report.text.toolName === 'artifact_create' || call.artifact !== undefined) this.options.openCall(call)
       this.join(call)
       call.changed()
       return
     }
     const textChanged = !sameCall(call.text, report.text)
-    if (textChanged) call.text = report.text
+    if (textChanged) {
+      const named = call.artifact === undefined && report.text.artifact !== undefined && call.phase === 'running'
+      call.text = report.text
+      if (named) this.options.openCall(call)
+    }
     if (call.phase !== 'running' || report.phase === 'running') {
       const written = call.phase === 'running' && report.written && !call.written
       if (written) this.markWritten(call)
@@ -309,6 +321,7 @@ export class LiveBuilds {
         this.changed()
       })
     }
+    if (mode === 'stream' && call.turnOver) session.release()
     if (mode === 'stream' && call.phase === 'failed') session.stop()
     else if (mode === 'stream' && call.written) session.complete()
     call.changed()
@@ -369,6 +382,19 @@ export class LiveBuilds {
       }
     }
     return found
+  }
+
+  /**
+   * End a turn of a session: no later call of the turn will bring the files the pages of its calls link, so their
+   * stream sessions stop waiting for them (see `session.ts`).
+   * @param sessionId - the session whose turn ended.
+   */
+  endTurn(sessionId: string): void {
+    for (const call of this.calls.values()) {
+      if (call.sessionId !== sessionId) continue
+      call.turnOver = true
+      call.stream?.release()
+    }
   }
 
   /**

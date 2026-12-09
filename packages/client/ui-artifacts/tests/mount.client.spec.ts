@@ -13,6 +13,7 @@ import { apply, inject } from '../src/client/index.ts'
 import { LibraryIcon } from '../src/client/LibraryIcon.tsx'
 import { LibraryPage, type LibraryInjected } from '../src/client/LibraryPage.tsx'
 import { LiveBuilds } from '../src/client/build/live.ts'
+import { artifactAddress, callAddress } from '../src/client/address.ts'
 import { LIBRARY_PANEL } from '../src/client/mount.ts'
 import { Config, apply as hostApply } from '../src/index.ts'
 
@@ -28,8 +29,13 @@ type Outcome = { ok: true; value: unknown } | { ok: false; error: { message: str
 async function fixture() {
   const ctx = new Context()
   // A Service root lets `ctx.remote.artifacts` resolve the provided `remote.artifacts` namespace.
+  const status: ((sessionId: string, running: boolean) => void)[] = []
   class Remote extends Service {
     constructor() { super(ctx, 'remote') }
+    $on(_event: 'api-session/status', listener: (sessionId: string, running: boolean) => void): () => void {
+      status.push(listener)
+      return () => { status.splice(status.indexOf(listener), 1) }
+    }
   }
   new Remote()
   const ok = (value: unknown) => vi.fn(async (..._args: unknown[]): Promise<Outcome> => ({ ok: true, value }))
@@ -44,7 +50,8 @@ async function fixture() {
   const register = vi.fn((_definition: { readonly canOpen: (address: string) => boolean; readonly title: () => string }) => unregister)
   ctx.provide('sidebarRightTabs', { register } as never)
   const openResource = vi.fn()
-  ctx.provide('sidebarRight', { openResource } as never)
+  const openTabs = createSnapshotStore<readonly { sessionId: string; tabId: string; kind: string; contentId: string }[]>([])
+  ctx.provide('sidebarRight', { openResource, openTabs, mounted: createSnapshotStore('s') } as never)
   ctx.provide('locale', new LocaleRuntime(ctx))
   // The plugin waits for the theme service, whose owner publishes the `useTheme` prop its components read.
   ctx.provide('theme', {} as never)
@@ -56,7 +63,7 @@ async function fixture() {
     'sidebar.right.pane.tab': { kind: 'keyed', scope: 'root' },
     'sidebar.right.pane.tab.title': { kind: 'keyed', scope: 'root' },
   } } as never, () => null)
-  return { ctx, remote, register, unregister, openResource }
+  return { ctx, remote, register, unregister, openResource, openTabs, status }
 }
 
 function entry(ctx: Context, slot: string, component: object) {
@@ -110,7 +117,7 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     const builds = card!.builds!
     const text = { toolName: 'artifact_create', title: 'T', artifact: undefined, written: new Map([['index.html', '<h1>']]), writing: 'index.html', boards: [], filesEnded: false, edits: false }
     builds.report({ callId: 'call_1', sessionId: 's', phase: 'running', written: false, text })
-    expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1')
+    expect(b.openResource).toHaveBeenLastCalledWith('dsh-resource://artifact/call/call_1', {})
     await vi.waitFor(() => { expect(builds.boardDefaults()).toEqual({ width: 1280, height: 800, gap: 80 }) })
     builds.streamBoard(builds.call('call_1')!, { id: 'main', name: 'T', kind: 'html', entry: 'index.html', width: 1280, height: 800, x: 0, y: 0, text: '<h1>', scriptBuilt: false }, true)
     expect(builds.settings().unitLimit).toBeGreaterThan(0)
@@ -192,6 +199,63 @@ it('opens artifacts beside the conversation, unwraps Remote results, and reports
     expect(startSession).toHaveBeenCalledWith(undefined, { prompt: 'Keep going', whenDraftExists: 'append' })
   } finally {
     opened.mockRestore()
+    await b.ctx.fiber.dispose()
+  }
+})
+
+it('shows a creation and every later edit of its artifact, in this turn or a later one, in one tab', async () => {
+  const b = await fixture()
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+  try {
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ thumbnailLoads: 2, liveThumbnails: 6, pageHeightLimit: 5000 }))
+    const card: Partial<ArtifactToolCardInjected> | undefined = entry(b.ctx, 'tool.call.toolview', ArtifactToolCard)?.inject?.()
+    const builds = card!.builds!
+    const id = 'art_k1_0123abcd'
+    const text = (toolName: string, artifact?: string) => ({
+      toolName, title: 'T', artifact, written: new Map([['index.html', '<h1>']]), writing: 'index.html', boards: [], filesEnded: true, edits: false,
+    })
+    // The sidebar keeps the tab each open settles on.
+    b.openResource.mockImplementation((address: string, options: { replaceTab?: string } = {}) => {
+      const tabs = b.openTabs.getSnapshot().filter(tab => tab.tabId !== options.replaceTab)
+      if (!tabs.some(tab => tab.contentId === address)) tabs.push({ sessionId: 's', tabId: `t${String(b.openResource.mock.calls.length)}`, kind: 'artifact', contentId: address })
+      b.openTabs.set(tabs)
+    })
+    const run = (callId: string, toolName: string, artifact?: string): void => {
+      builds.report({ callId, sessionId: 's', phase: 'running', written: true, text: text(toolName, artifact) })
+      builds.report({ callId, sessionId: 's', phase: 'published', written: true, text: text(toolName, artifact), published: { id, version: 1 } })
+      card!.open!(id)
+    }
+    run('create', 'artifact_create')
+    run('edit_1', 'artifact_edit', id)
+    run('edit_2', 'artifact_edit', id)
+    // The turn ends; an edit in the next turn shows in the same tab.
+    for (const listener of b.status) listener('s', false)
+    expect(builds.call('edit_2')!.turnOver).toBe(true)
+    expect(builds.call('create')!.turnOver).toBe(true)
+    for (const listener of b.status) listener('other', false)
+    for (const listener of b.status) listener('s', true)
+    run('edit_3', 'artifact_edit', id)
+    expect(new Set(b.openResource.mock.calls.map(([address]) => String(address)))).toEqual(new Set([callAddress('create')]))
+    expect(b.openTabs.getSnapshot()).toHaveLength(1)
+    // A tab the user opened at the artifact's own address takes the artifact's next calls.
+    b.openTabs.set([{ sessionId: 's', tabId: 'odd', kind: 'artifact', contentId: 'elsewhere' }, { sessionId: 's', tabId: 'mine', kind: 'artifact', contentId: artifactAddress(id) }])
+    builds.report({ callId: 'edit_4', sessionId: 's', phase: 'running', written: false, text: text('artifact_edit', id) })
+    expect(b.openResource).toHaveBeenLastCalledWith(artifactAddress(id))
+    // With the tab closed, an edit opens nothing; opening the artifact from its card opens one tab.
+    b.openTabs.set([])
+    const opens = b.openResource.mock.calls.length
+    builds.report({ callId: 'edit_5', sessionId: 's', phase: 'running', written: false, text: text('artifact_edit', id) })
+    expect(b.openResource).toHaveBeenCalledTimes(opens)
+    card!.open!(id)
+    expect(b.openResource).toHaveBeenLastCalledWith(callAddress('create'))
+    // A creation retried after a failed one takes its canvas.
+    b.openTabs.set([{ sessionId: 's', tabId: 'failed', kind: 'artifact', contentId: callAddress('broken') }, { sessionId: 'other', tabId: 'x', kind: 'artifact', contentId: callAddress('x') }])
+    builds.report({ callId: 'broken', sessionId: 's', phase: 'running', written: false, text: text('artifact_create') })
+    builds.report({ callId: 'broken', sessionId: 's', phase: 'failed', written: false, text: text('artifact_create') })
+    builds.report({ callId: 'retry', sessionId: 's', phase: 'running', written: false, text: text('artifact_create') })
+    expect(b.openResource).toHaveBeenLastCalledWith(callAddress('retry'), { replaceTab: 'failed' })
+  } finally {
+    vi.unstubAllGlobals()
     await b.ctx.fiber.dispose()
   }
 })

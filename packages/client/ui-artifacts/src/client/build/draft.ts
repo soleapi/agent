@@ -7,6 +7,7 @@
  */
 import type { ArtifactBoard, ArtifactBoardDefaults, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import type { ToolArgs } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { libraryOfScript } from '../frame/libraries.ts'
 import { items } from '../live-call.ts'
 
 /** Size and spacing the Host gives boards whose call omits them; see the Host's `boardDefaults` Remote method. */
@@ -126,6 +127,66 @@ export function scriptBuilt(entry: string, html: string, complete: boolean): boo
   for (const element of doc.body.querySelectorAll('script, noscript, template, style')) element.remove()
   if (doc.body.textContent.trim() !== '') return false
   return doc.body.querySelector('img, svg, canvas, video, picture, input, button, select, textarea, iframe, object, embed, hr') === null
+}
+
+/** Origin the paths of an artifact's files resolve against, as in its frames. */
+const FILES = 'https://artifact.invalid/'
+
+/** The artifact path a reference names, or undefined for an address outside the artifact or a malformed one. */
+function localPath(reference: string, from: URL): string | undefined {
+  if (!URL.canParse(reference, from)) return undefined
+  const url = new URL(reference, from)
+  if (url.origin !== from.origin) return undefined
+  try {
+    return decodeURIComponent(url.pathname.slice(1))
+  } catch (_malformed) {
+    // A malformed percent escape names no file of the artifact.
+    return undefined
+  }
+}
+
+/** References of a stylesheet's `@import` rules. */
+function imports(css: string): string[] {
+  return [...css.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/giu)].map(match => match[1] as string)
+}
+
+/**
+ * Files of the artifact a page needs to show as it will be published that the files at hand lack: the stylesheets it
+ * links with `<link rel="stylesheet">` or imports with `@import`, the stylesheets those import in turn, and, for a page
+ * its scripts build, the scripts it loads by `src` other than the bundled libraries. Addresses outside the artifact
+ * are not counted.
+ * @param entry - the page's path.
+ * @param html - the page's text.
+ * @param files - text of the files at hand by path.
+ * @param built - whether the page builds itself by script (see {@link scriptBuilt}).
+ * @returns the missing paths, each once, in the order the page names them.
+ */
+export function missingFiles(entry: string, html: string, files: ReadonlyMap<string, string>, built: boolean): readonly string[] {
+  const base = new URL(entry, FILES)
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const named: [string, URL][] = []
+  for (const link of doc.querySelectorAll('link[href]')) {
+    if ((link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/u).includes('stylesheet')) named.push([link.getAttribute('href') as string, base])
+  }
+  for (const style of doc.querySelectorAll('style')) named.push(...imports(style.textContent).map((reference): [string, URL] => [reference, base]))
+  if (built) {
+    for (const script of doc.querySelectorAll('script[src]')) {
+      const src = script.getAttribute('src') as string
+      if (libraryOfScript(src) === undefined) named.push([src, base])
+    }
+  }
+  const missing = new Set<string>()
+  const seen = new Set<string>()
+  for (let index = 0; index < named.length; index++) {
+    const [reference, from] = named[index] as [string, URL]
+    const path = localPath(reference, from)
+    if (path === undefined || seen.has(path)) continue
+    seen.add(path)
+    const text = files.get(path)
+    if (text === undefined) missing.add(path)
+    else if (/\.css$/iu.test(path)) named.push(...imports(text).map((inner): [string, URL] => [inner, new URL(path, FILES)]))
+  }
+  return [...missing]
 }
 
 /**

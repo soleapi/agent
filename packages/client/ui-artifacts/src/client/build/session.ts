@@ -7,16 +7,20 @@
  * sessions that joined before (see `scheduler.ts`). A stage completes once each of its sessions expects no more units,
  * and is over once its cursors finished and faded out, or when it is stopped.
  *
- * Frames report their units to their session; the stage plans them and sends each frame the reveals of its units as
- * the cursors release them. A session finishes once it expects no more units, every unit it added has been revealed,
- * and no unit report arrived for the settle time; its frames' builds then end, which shows anything still hidden.
- * Every session of a stage finishes when the stage is over.
+ * Frames report their units to their session; the stage plans them and sends each frame the placeholders of its units
+ * as the scheduler shows the skeleton, and the reveals of its units as the cursors release them. A session finishes
+ * once it expects no more units, every unit it added has been revealed, and no unit report arrived for the settle time;
+ * its frames' builds then end, which shows anything still hidden. Every session of a stage finishes when the stage is
+ * over.
  *
  * A board's units wait until its page settles, that is, until no unit report arrived for the settle time after its
  * first report, or until the hold limit passes without any; the stage then plans them in document order. A streamed
  * board starts settling only once its call is written, when its draft frame has every file of the call, so its units
  * take the rectangles of the finished, styled page and none is drawn while the call is still being written; units its
- * page reports after it settled, such as after a web font loaded, are drawn as they arrive. A replayed board settles
+ * page reports after it settled, such as after a web font loaded, are drawn as they arrive. A streamed board whose page
+ * links files the artifact does not have yet, such as a stylesheet a later call writes, does not settle until they
+ * arrive, the session is released, or the link wait passes after its call was written, so its unstyled page is never
+ * drawn. A replayed board settles
  * from its first report; it then shows the units that did not change at once, which also ends the page's hold, and
  * replays the others. Once every board settled, the session expects no more units.
  */
@@ -98,6 +102,8 @@ interface Member {
   readonly complete: () => boolean
   /** Units of the session released at a frame, on one board, by their own ids. */
   readonly reveal: (board: string, units: readonly Reveal[]) => void
+  /** Units of the session whose placeholder showed at a frame, on one board, by their own ids. */
+  readonly skeleton: (board: string, units: readonly string[]) => void
   /** A new frame was published. */
   readonly frame: () => void
   /** The stage is over. */
@@ -242,25 +248,31 @@ export class BuildStage implements BuildFrames {
 
   private tick(): void {
     const frame = this.scheduler.frame(this.options.clock.now())
-    const reveals = new Map<Member, Map<string, Reveal[]>>()
-    for (const { board, id, ms } of frame.reveals) {
-      // The board's own frame is drawn over the canvas, not in the page.
-      const slash = id.indexOf('/')
-      if (slash < 0) continue
-      // A session that left took its units out of the scheduler, so whoever's units are released is still here.
-      const member = this.members[Number(id.slice(0, slash))] as Member
-      const boards = reveals.get(member) ?? new Map<string, Reveal[]>()
-      reveals.set(member, boards)
-      boards.set(board, [...boards.get(board) ?? [], { id: id.slice(slash + 1), ms }])
-    }
-    for (const [member, boards] of reveals) {
-      for (const [board, units] of boards) member.reveal(board, units)
-    }
+    for (const [member, board, units] of this.byMember(frame.skeletons)) member.skeleton(board, units.map(unit => unit.id))
+    for (const [member, board, units] of this.byMember(frame.reveals)) member.reveal(board, units)
     this.last = frame
     for (const listener of [...this.listeners]) listener(frame)
     for (const member of [...this.members]) member?.frame()
     if (frame.done) this.finish()
     else this.run()
+  }
+
+  /**
+   * Sort a frame's unit events by the session and board they belong to, under the session's own unit ids. The board's
+   * own frame is drawn over the canvas, not in the page, so its events go to no session.
+   */
+  private byMember<T extends { readonly board: string; readonly id: string }>(events: readonly T[]): [Member, string, T[]][] {
+    const out = new Map<Member, Map<string, T[]>>()
+    for (const event of events) {
+      const slash = event.id.indexOf('/')
+      if (slash < 0) continue
+      // A session that left took its units out of the scheduler, so whoever's units these are is still here.
+      const member = this.members[Number(event.id.slice(0, slash))] as Member
+      const boards = out.get(member) ?? new Map<string, T[]>()
+      out.set(member, boards)
+      boards.set(event.board, [...boards.get(event.board) ?? [], { ...event, id: event.id.slice(slash + 1) }])
+    }
+    return [...out].flatMap(([member, boards]) => [...boards].map(([board, units]): [Member, string, T[]] => [member, board, units]))
   }
 
   private finish(): void {
@@ -291,6 +303,11 @@ export interface BuildSessionOptions extends BuildStageOptions {
   readonly settleMs: number
   /** Longest a page waits for its first unit report before its units are planned, in milliseconds. */
   readonly holdLimitMs: number
+  /**
+   * Longest a written call's board waits for files its page links that the artifact does not have yet, in
+   * milliseconds, counted from when the call was written.
+   */
+  readonly linkWaitMs: number
 }
 
 /** How one board takes part. */
@@ -314,6 +331,13 @@ export interface BuildBoardHandle extends FrameBuildHandlers {
    * to show at once.
    */
   readonly attach: (link: FrameLink | undefined) => void
+  /**
+   * Say whether the board's page links files the artifact does not have yet, such as a stylesheet a later call writes.
+   * While it does, a streamed board does not settle, so none of its units is planned and its draft shows nothing; it
+   * settles once the files arrive, or once the session stops waiting for files (see {@link BuildSession.release}).
+   * @param lacking - whether files are missing.
+   */
+  readonly lacking: (lacking: boolean) => void
 }
 
 interface BoardState {
@@ -327,8 +351,12 @@ interface BoardState {
   replayed: ReadonlySet<string>
   cancelSettle: (() => void) | undefined
   ended: boolean
+  /** Whether the page links files the artifact does not have yet. */
+  lacking: boolean
   /** Units revealed so far; a frame attached later, such as a draft frame rebuilt for a new size, shows them at once. */
   readonly shown: Set<string>
+  /** Units whose placeholder showed; a frame attached later shows the placeholders of those not revealed yet. */
+  readonly sketched: Set<string>
   /** Units the session added to the stage and that are still on the page. */
   readonly drawn: Set<string>
 }
@@ -362,6 +390,10 @@ export class BuildSession implements BuildFrames {
   private written: boolean
   /** Time of the completion or the last unit report after it, whichever is later. */
   private quietSince = 0
+  /** Whether boards no longer wait for files their pages link. */
+  private released = false
+  /** Cancels the timer that ends the wait for linked files. */
+  private cancelRelease: (() => void) | undefined
 
   /** @param options - mode, the stage to join, timing, palette, reduced motion, clock, zoom, and replay waits. */
   constructor(private readonly options: BuildSessionOptions) {
@@ -372,6 +404,7 @@ export class BuildSession implements BuildFrames {
     this.seat = this.stage.join({
       complete: () => this.completed,
       reveal: (board, units) => { this.reveal(this.boards.get(board) as BoardState, units) },
+      skeleton: (board, units) => { this.sketch(this.boards.get(board) as BoardState, units) },
       frame: () => {
         if (this.over) return
         const frame = this.stage.current as BuildFrame
@@ -405,7 +438,8 @@ export class BuildSession implements BuildFrames {
     const spec = { ...board, id }
     const state: BoardState = {
       spec, options, link: undefined, pending: new Map(), settled: this.over,
-      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), drawn: new Set(),
+      replayed: new Set(), cancelSettle: undefined, ended: false, shown: new Set(), sketched: new Set(), drawn: new Set(),
+      lacking: false,
     }
     this.boards.set(id, state)
     if (!this.over && this.options.mode === 'stream') {
@@ -419,13 +453,25 @@ export class BuildSession implements BuildFrames {
         if (link === undefined) return
         if (this.over) { this.endBoard(state); return }
         if (!state.settled) {
-          if (this.written) this.waitForSettle(state, this.options.holdLimitMs)
-        } else if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
+          this.startSettle(state, this.options.holdLimitMs)
+          return
+        }
+        const placeholders = [...state.sketched].filter(unit => !state.shown.has(unit))
+        if (placeholders.length > 0) link.skeleton(placeholders)
+        if (state.shown.size > 0) link.reveal([...state.shown].map(unit => ({ id: unit, ms: 0 })))
       },
       onUnits: (batch) => { this.receive(state, batch) },
       onMalformed: () => {
         // A frame that cannot report its units shows them without the animation.
         this.endBoard(state)
+      },
+      lacking: (lacking) => {
+        if (state.settled || state.lacking === lacking) return
+        state.lacking = lacking
+        if (!lacking) { this.startSettle(state, state.link === undefined ? this.options.holdLimitMs : this.options.settleMs); return }
+        state.cancelSettle?.()
+        state.cancelSettle = undefined
+        this.watchLinks()
       },
     }
   }
@@ -439,9 +485,25 @@ export class BuildSession implements BuildFrames {
     if (this.written) return
     this.written = true
     for (const state of this.boards.values()) {
-      if (!state.settled) this.waitForSettle(state, state.link === undefined ? this.options.holdLimitMs : this.options.settleMs)
+      if (!state.settled) this.startSettle(state, state.link === undefined ? this.options.holdLimitMs : this.options.settleMs)
     }
+    this.watchLinks()
     this.completeSettled()
+  }
+
+  /**
+   * Stop waiting for files the boards' pages link, as once the turn that wrote the call ended or the session's link
+   * wait passed: each written board that waited for them settles and is drawn without them.
+   */
+  release(): void {
+    if (this.released) return
+    this.released = true
+    this.cancelRelease?.()
+    this.cancelRelease = undefined
+    for (const state of this.boards.values()) {
+      if (state.settled || !state.lacking) continue
+      this.startSettle(state, state.link === undefined ? this.options.holdLimitMs : this.options.settleMs)
+    }
   }
 
   /**
@@ -500,7 +562,7 @@ export class BuildSession implements BuildFrames {
     if (!state.settled) {
       for (const id of batch.removed) state.pending.delete(id)
       for (const unit of batch.units) state.pending.set(unit.id, unit)
-      if (this.written) this.waitForSettle(state, this.options.settleMs)
+      this.startSettle(state, this.options.settleMs)
       return
     }
     if (this.completed) this.quietSince = this.options.clock.now()
@@ -514,6 +576,22 @@ export class BuildSession implements BuildFrames {
     for (const id of batch.removed) state.drawn.delete(id)
     for (const unit of drawn) state.drawn.add(unit.id)
     this.seat.units(state.spec.id, drawn, batch.removed, this.options.zoom())
+  }
+
+  /** Wait for a board to settle once the call is written and the board waits for no linked file. */
+  private startSettle(state: BoardState, ms: number): void {
+    if (!this.written || (state.lacking && !this.released)) return
+    this.waitForSettle(state, ms)
+  }
+
+  /** End the wait for linked files after the link wait, once the call is written and a board waits for them. */
+  private watchLinks(): void {
+    if (!this.written || this.released || this.over || this.cancelRelease !== undefined) return
+    if (![...this.boards.values()].some(state => !state.settled && state.lacking)) return
+    this.cancelRelease = this.options.clock.after(this.options.linkWaitMs, () => {
+      this.cancelRelease = undefined
+      this.release()
+    })
   }
 
   private waitForSettle(state: BoardState, ms: number): void {
@@ -557,6 +635,12 @@ export class BuildSession implements BuildFrames {
     if ([...this.boards.keys()].every(board => this.drawn(board))) this.finish()
   }
 
+  /** Show units' placeholders in a board's frame, remembering them for a frame attached later. */
+  private sketch(state: BoardState, units: readonly string[]): void {
+    for (const id of units) state.sketched.add(id)
+    state.link?.skeleton(units)
+  }
+
   /** Reveal units in a board's frame, remembering them for a frame attached later. */
   private reveal(state: BoardState, units: readonly Reveal[]): void {
     for (const { id } of units) state.shown.add(id)
@@ -578,6 +662,8 @@ export class BuildSession implements BuildFrames {
   private finish(): void {
     if (this.over) return
     this.over = true
+    this.cancelRelease?.()
+    this.cancelRelease = undefined
     for (const state of this.boards.values()) this.endBoard(state)
     // The stage may complete now that this session expects nothing more.
     this.completed = true

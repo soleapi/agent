@@ -17,11 +17,17 @@ export interface BuildSettings extends BuildTiming {
    * stays hidden meanwhile.
    */
   readonly holdLimitMs: number
+  /**
+   * Longest a written call's page waits for files it links that the artifact does not have yet, such as a stylesheet a
+   * later call writes, in milliseconds; the end of the turn also ends the wait.
+   */
+  readonly linkWaitMs: number
 }
 
 /** Values while the Host sends no Config; the Config defaults. */
 export const ABSENT_BUILD_SETTINGS: BuildSettings = {
   updateInterval: 150, unitLimit: 400, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60, settleMs: 400, holdLimitMs: 2000,
+  linkWaitMs: 120_000,
 }
 
 /**
@@ -36,7 +42,7 @@ export const MIN_UNIT_SIZE = 6
 /** The synced Config fields of the build animation; the plugin's `SyncedConfig` has them. */
 export type BuildConfig = Readonly<Record<
   'buildUpdateInterval' | 'buildUnitLimit' | 'buildSpeed' | 'buildCatchUpLimit' | 'buildLagSeconds' | 'buildSettleMs'
-  | 'buildHoldLimitMs',
+  | 'buildHoldLimitMs' | 'buildLinkWaitMs',
   { readonly get: () => number | undefined }
 >>
 
@@ -55,5 +61,6 @@ export function buildSettings(config: BuildConfig): BuildSettings {
     lagSeconds: config.buildLagSeconds.get() ?? absent.lagSeconds,
     settleMs: config.buildSettleMs.get() ?? absent.settleMs,
     holdLimitMs: config.buildHoldLimitMs.get() ?? absent.holdLimitMs,
+    linkWaitMs: config.buildLinkWaitMs.get() ?? absent.linkWaitMs,
   }
 }

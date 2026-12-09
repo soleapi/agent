@@ -42,4 +42,9 @@ export interface ArtifactsUiConfig {
    * stays hidden meanwhile.
    */
   buildHoldLimitMs: Volatile<number>
+  /**
+   * Longest a written call's page waits for files it links that the artifact does not have yet, such as a stylesheet a
+   * later call writes, in milliseconds; the end of the turn also ends the wait, and the page is then drawn without them.
+   */
+  buildLinkWaitMs: Volatile<number>
 }

@@ -2,6 +2,11 @@
  * How an artifact view shows its live calls (see `build/live.ts`): which calls it shows, their draft boards and their
  * frames over the published ones, the boards still waiting for their frame to be drawn, the cursors over the canvas,
  * the camera that follows them, and the Follow and Skip animation buttons.
+ *
+ * Each call's draft carries the files of the later written calls of its chain. A written call's board whose page links a
+ * stylesheet, or a module script that builds the page, that its draft lacks is held (`BuildBoardHandle.lacking`) until
+ * a later call writes the file, its turn ends, or the link wait passes; a covered board names the file being written by
+ * the call it waits for.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
@@ -11,7 +16,7 @@ import type { Box } from './board-arrange.ts'
 import { fitView, type CanvasFollow } from './BoardCanvas.tsx'
 import { BoardAvatars, BuildOverlay } from './BuildOverlay.tsx'
 import { cameraGoal } from './build/camera.ts'
-import { draftOf, type CallDraft, type DraftBoard } from './build/draft.ts'
+import { draftOf, missingFiles, type CallDraft, type DraftBoard } from './build/draft.ts'
 import type { LiveBuilds, LiveCall, StreamBoard } from './build/live.ts'
 import type { BuildFrames, BuildSession, BuildStage } from './build/session.ts'
 import { MIN_UNIT_SIZE } from './build/settings.ts'
@@ -191,7 +196,14 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   const creator = calls.find(item => item.text.toolName === 'artifact_create')
   const drawn = useDrawnBoards(creator?.stream?.stage)
   const defaults = input?.builds.boardDefaults()
-  const drafts = new Map(calls.map(item => [item, defaults === undefined ? NO_DRAFT : draftOf(item.text, defaults, input?.base)]))
+  // A call's drafts also have the files the later written calls of the chain wrote, such as the stylesheet its page
+  // links that a later call brought.
+  const drafts = new Map(calls.map((item, index): [LiveCall, CallDraft] => {
+    if (defaults === undefined) return [item, NO_DRAFT]
+    const draft = draftOf(item.text, defaults, input?.base)
+    const later = calls.slice(index + 1).filter(other => other.written).flatMap(other => [...other.text.written])
+    return [item, later.length === 0 ? draft : { ...draft, files: new Map([...draft.files, ...later]) }]
+  }))
   const stages = [...new Set(calls.flatMap(item => item.active() ?? []))]
   // Which board each call finished drawing, as the stages' frames reveal its units, and whose units still wait for the
   // call to be written; a board's part belongs to the call's stream.
@@ -243,6 +255,20 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       for (const board of (drafts.get(item) as CallDraft).boards) input.builds.streamBoard(item, board, creating)
     }
   }, [unjoined])
+  // A written call's board whose page links files the artifact does not have yet waits for them; only boards whose
+  // units still wait are read.
+  const waits = calls.flatMap(item => item.written
+    ? (drafts.get(item) as CallDraft).boards.flatMap((board) => {
+      const part = item.streamBoards.get(board.id)
+      if (part === undefined || !held(item, part)) return []
+      const files = (drafts.get(item) as CallDraft).files
+      return [{ key: layerKey(item, board.id), part, lacking: missingFiles(board.entry, board.text, files, board.scriptBuilt).length > 0 }]
+    })
+    : [])
+  const waitsKey = waits.map(wait => `${wait.key}\n${String(wait.lacking)}`).join('\t')
+  useLayoutEffect(() => {
+    for (const wait of waits) wait.part.handle.lacking(wait.lacking)
+  }, [waitsKey])
   const playing = stages.length > 0
   const fit = input?.fit
   // An animation the camera followed to its end leaves every board in view.
@@ -278,6 +304,7 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
   // covered until its units are planned.
   const shownLayer = (board: string, layers: readonly Layer[]): Layer | undefined =>
     layers.find(item => !held(item.call, item.part)) ?? layers.find(item => !input.shown.has(board) || onScreen(item.call))
+  const writer = calls.findLast(item => item.phase === 'running' && !item.written)
   const layer = (board: ArtifactBoard): ReactNode => {
     const layers = layersOf(board.id)
     if (layers.length === 0) return null
@@ -289,7 +316,8 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       const draft = drafts.get(owner) as CallDraft
       // A held layer is covered, so the page being written never shows before its units are planned.
       const covered = held(owner, part)
-      const writing = (covered ? !owner.written : shown.scriptBuilt && streaming) ? draft.writing : undefined
+      // A covered board names the file being written by the call it waits for: its own, or a later one's.
+      const writing = covered ? writer?.text.writing : shown.scriptBuilt && streaming ? draft.writing : undefined
       // Only the shown layer reports its page's size, until the published frame took over.
       const sizes = !visible || (onScreen(owner) && input.loaded.has(board.id))
         ? undefined

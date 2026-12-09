@@ -52,18 +52,20 @@ async function registry() {
 type ViewInput = Omit<LiveCanvasInput, 'live' | 'builds' | 't'>
 
 /** A canvas that shows what the hook returns: each draft board's layer and label extra, the overlay, and the buttons. */
-function Canvas({ builds, callId, id, view, out }: {
+function Canvas({ builds, callId, id, view, out, published }: {
   builds: LiveBuilds | undefined
   callId: string | undefined
   id?: string | undefined
   view: ViewInput
   out: { current: LiveCanvas | undefined }
+  /** The published boards on the canvas, in place of the view's call's drafts. */
+  published?: readonly ArtifactBoard[] | undefined
 }) {
   const calls = useLiveCalls(builds, callId, id)
   const live = useLiveCanvas(calls === undefined || builds === undefined ? undefined : { ...view, builds, live: calls, t })
   out.current = live
   if (live === undefined) return null
-  const boards: readonly ArtifactBoard[] = live.draft.boards
+  const boards: readonly ArtifactBoard[] = published ?? live.draft.boards
   return (
     <div>
       {boards.map(board => <section key={board.id} data-board={board.id}>{live.labelExtra(board)}{live.layer(board)}</section>)}
@@ -300,6 +302,92 @@ describe('calls in a row', () => {
     expect([held.getAttribute('data-waiting'), held.textContent]).toEqual([null, ''])
     act(() => { advance(2100) })
     expect(shown.container.querySelector('[data-held]')).toBeNull()
+  })
+
+  it('holds a page that links a stylesheet the artifact lacks until a later call writes it, then draws its styled units', async () => {
+    const { builds, advance } = await registry()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const page = '<link rel="stylesheet" href="styles.css"><h1>Hi</h1>'
+    builds.report(report('a', { text: text({ written: new Map([['index.html', page]]) }) }))
+    const out: { current: LiveCanvas | undefined } = { current: undefined }
+    const shown = render(<Canvas builds={builds} callId="a" id="art_a" view={view()} out={out} />)
+    const a = builds.call('a')!
+    const { link, revealed } = fakeLink()
+    act(() => {
+      frames.at(-1)!.handle.attach(link)
+      frames.at(-1)!.handle.onUnits({ units: [unit('0:h1', 0)], removed: [] })
+      builds.report(report('a', { written: true, text: a.text }))
+    })
+    act(() => { advance(5000) })
+    // Written, but its stylesheet is missing: the board stays covered and nothing of the page is drawn.
+    expect([a.stream!.waiting('main'), link.skeleton, revealed()]).toEqual([true, link.skeleton, []])
+    expect(link.skeleton).not.toHaveBeenCalled()
+    expect(shown.container.querySelector('[data-held]')).not.toBeNull()
+    const base = { boards: [main], files: new Map([['index.html', page]]) }
+    act(() => { builds.report(report('a', { phase: 'published', written: true, text: a.text, published: { id: 'art_a', version: 1 } })) })
+    const onScreen = view({ base, version: 1, shown: new Set(['main']), loaded: new Set(['main']) })
+    shown.rerender(<Canvas builds={builds} callId="a" id="art_a" view={onScreen} out={out} published={[main]} />)
+    // The next call writes the stylesheet; the cover names it while it is written.
+    act(() => {
+      builds.report(report('b', { text: text({ toolName: 'artifact_edit', artifact: 'art_a', written: new Map([['styles.css', 'h1{font-size:64px}']]), writing: 'styles.css' }) }))
+      advance(3000)
+    })
+    expect(shown.container.querySelector('[data-held]')?.textContent).toBe('Writing styles.css…')
+    expect(frames.findLast(props => props.artifact === 'a')!.files.has('styles.css')).toBe(false)
+    expect(revealed()).toEqual([])
+    act(() => { builds.report(report('b', { written: true, text: builds.call('b')!.text })) })
+    // Its completion gives the held page the stylesheet; the page reflows, and its styled units are drawn.
+    expect(frames.findLast(props => props.artifact === 'a')!.files.get('styles.css')).toBe('h1{font-size:64px}')
+    const styled = { ...unit('0:h1', 0), height: 80 }
+    const rects: number[] = []
+    act(() => {
+      frames.findLast(props => props.artifact === 'a')!.handle.onUnits({ units: [styled], removed: [] })
+      for (let step = 0; step < 400 && revealed().length === 0; step++) {
+        advance(16)
+        for (const item of a.stream!.stage.current?.units ?? []) if (item.id !== '#board') rects.push(item.rect.height)
+      }
+    })
+    expect(vi.mocked(link.skeleton).mock.calls).toEqual([[['0:h1']]])
+    expect(vi.mocked(link.skeleton).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(link.reveal).mock.invocationCallOrder[0]!)
+    // The box is dragged to the styled height, 80, with the drag's small overshoot, never to the unstyled 30.
+    expect(revealed()).toEqual(['0:h1'])
+    expect(Math.max(...rects)).toBeGreaterThanOrEqual(80)
+    expect(Math.max(...rects)).toBeLessThan(84)
+  })
+
+  it('names the file being written over a script-built page whose frame cannot report its units', async () => {
+    const { builds } = await registry()
+    builds.report(report('a', { text: text({ written: new Map([['index.html', '<div id="root"></div><script src="app.js"></script>']]), writing: 'app.js' }) }))
+    const out: { current: LiveCanvas | undefined } = { current: undefined }
+    const shown = render(<Canvas builds={builds} callId="a" view={view()} out={out} />)
+    expect(shown.container.querySelector('[data-held]')?.textContent).toBe('Writing app.js…')
+    act(() => { frames.at(-1)!.handle.onMalformed() })
+    expect(builds.call('a')!.stream!.waiting('main')).toBe(false)
+    shown.rerender(<Canvas builds={builds} callId="a" view={view()} out={out} />)
+    expect(shown.container.querySelector('[data-held]')).toBeNull()
+    expect(shown.container.textContent).toContain('Writing app.js…')
+  })
+
+  it('draws a page whose linked stylesheet never comes once its turn ends', async () => {
+    const { builds, advance } = await registry()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    builds.report(report('a', { text: text({ written: new Map([['index.html', '<link rel="stylesheet" href="styles.css"><h1>Hi</h1>']]) }) }))
+    const out: { current: LiveCanvas | undefined } = { current: undefined }
+    render(<Canvas builds={builds} callId="a" view={view()} out={out} />)
+    const a = builds.call('a')!
+    const { link, revealed } = fakeLink()
+    act(() => {
+      frames.at(-1)!.handle.attach(link)
+      frames.at(-1)!.handle.onUnits({ units: [unit('0:h1', 0)], removed: [] })
+      builds.report(report('a', { written: true, text: a.text }))
+    })
+    act(() => { advance(3000) })
+    expect(revealed()).toEqual([])
+    act(() => {
+      builds.endTurn('s')
+      advance(8000)
+    })
+    expect(revealed()).toEqual(['0:h1'])
   })
 
   it('skips every animation of the artifact at once', async () => {

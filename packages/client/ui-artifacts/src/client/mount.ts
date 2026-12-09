@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { SidebarRightOpenTab } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
@@ -19,7 +19,7 @@ import { ARTIFACT_PATTERN, artifactAddress, callAddress, parseArtifactAddress, p
 import { ArtifactTab, ArtifactTabTitle, type ArtifactTabInjected } from './ArtifactTab.tsx'
 import { ArtifactToolCard, type ArtifactToolCardInjected } from './ArtifactToolCard.tsx'
 import { BOARD_VIEWS_KEY, createBoardViews } from './board-views.ts'
-import { BUILD_ANIMATION_KEY, createBuildAnimation, LiveBuilds } from './build/live.ts'
+import { BUILD_ANIMATION_KEY, createBuildAnimation, LiveBuilds, type LiveCall } from './build/live.ts'
 import { browserClock } from './build/session.ts'
 import { BUILD_PALETTE, buildSettings } from './build/settings.ts'
 import type { ArtifactData } from './data.ts'
@@ -41,6 +41,9 @@ const PANEL_ORDER = 35
 
 /** Sidebar tab type id, also the key of its body and title. */
 const TAB_ID = '@deepseek-ai/dsh-client-ui-artifacts'
+
+/** Kind of the artifact tabs. */
+const TAB_KIND = 'artifact'
 
 /** Remote call outcome as the generated client returns it. */
 type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: { readonly message: string } }
@@ -97,8 +100,31 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     },
   }
   const hooks = { library: library.state }
-  const builds = new LiveBuilds({
-    openCall: (call) => { ctx.sidebarRight.openResource(callAddress(call.callId)) },
+  // One tab shows each artifact: every call of it, in this turn or a later one, shows in the tab already showing it.
+  const tabsOfSession = (): readonly SidebarRightOpenTab[] => {
+    const session = ctx.sidebarRight.mounted.getSnapshot()
+    return ctx.sidebarRight.openTabs.getSnapshot().filter(tab => tab.sessionId === session && tab.kind === TAB_KIND)
+  }
+  const liveOf = (address: string): LiveCall | undefined => {
+    const callId = parseCallAddress(address)
+    return callId === undefined ? undefined : builds.call(callId)
+  }
+  const tabOf = (id: string): string | undefined =>
+    tabsOfSession().find(tab => (parseArtifactAddress(tab.contentId) ?? liveOf(tab.contentId)?.artifact) === id)?.contentId
+  const builds: LiveBuilds = new LiveBuilds({
+    openCall: (call) => {
+      if (call.text.toolName === 'artifact_create') {
+        // A creation retried after a failed one takes the failed one's canvas.
+        const failed = tabsOfSession().find((tab) => {
+          const earlier = liveOf(tab.contentId)
+          return earlier?.phase === 'failed' && earlier.text.toolName === 'artifact_create'
+        })
+        ctx.sidebarRight.openResource(callAddress(call.callId), failed === undefined ? {} : { replaceTab: failed.tabId })
+        return
+      }
+      const shown = tabOf(call.artifact as string)
+      if (shown !== undefined) ctx.sidebarRight.openResource(shown)
+    },
     settings: () => buildSettings(config),
     animation: createBuildAnimation(createSnapshotStore<unknown>(true, { persist: { name: BUILD_ANIMATION_KEY } })),
     defaults: () => unwrap(remote.boardDefaults()),
@@ -106,9 +132,13 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     palette: BUILD_PALETTE,
   })
+  // A page waiting for a file a later call of its turn would write is drawn without it once the turn ends.
+  ctx.effect(() => ctx.remote.$on('api-session/status', (sessionId, running) => {
+    if (!running) builds.endTurn(sessionId)
+  }), 'artifacts: turn ends')
 
   ctx.effect(() => ctx.sidebarRightTabs.register({
-    id: TAB_ID, kind: 'artifact', patterns: [ARTIFACT_PATTERN], priority: 'builtin', keepMounted: true,
+    id: TAB_ID, kind: TAB_KIND, patterns: [ARTIFACT_PATTERN], priority: 'builtin', keepMounted: true,
     canOpen: address => parseArtifactAddress(address) !== undefined || parseCallAddress(address) !== undefined,
     title: () => t('tabTitle'),
   }), 'artifacts: sidebar type')
@@ -129,10 +159,10 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
     name: 'sidebar.right.pane.tab.title', key: TAB_ID, inject: () => ({ hooks, builds }),
   }, ArtifactTabTitle))
 
-  // An artifact a live creation published shows in the canvas that creation opened.
+  // An artifact shows in the tab already showing it, else in the canvas its live creation opened.
   const openArtifact = (id: string): void => {
     const creator = builds.creator(id)
-    ctx.sidebarRight.openResource(creator === undefined ? artifactAddress(id) : callAddress(creator.callId))
+    ctx.sidebarRight.openResource(tabOf(id) ?? (creator === undefined ? artifactAddress(id) : callAddress(creator.callId)))
   }
   // Both tools' cards of one Session share its turn groups, for the registration's lifetime.
   const turnCards = new Map<SessionId, TurnCards>()

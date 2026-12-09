@@ -3,7 +3,7 @@
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { describe, expect, it } from 'vitest'
-import { callDraft, readCall, sameCall, scriptBuilt } from '../src/client/build/draft.ts'
+import { callDraft, missingFiles, readCall, sameCall, scriptBuilt } from '../src/client/build/draft.ts'
 
 const DEFAULTS = { width: 1280, height: 800, gap: 160 }
 
@@ -124,5 +124,20 @@ describe('readings', () => {
     const edit = '{"id":"art_a","write":[{"path":"index.html","content":"x"}]'
     expect(sameCall(read(edit, 'artifact_edit'), read(`${edit},"edits":[`, 'artifact_edit'))).toBe(false)
     expect(sameCall(read(edit, 'artifact_edit'), read(edit.replace('art_a', 'art_b'), 'artifact_edit'))).toBe(false)
+  })
+})
+
+describe('linked files', () => {
+  it('names the stylesheets a page links or imports, theirs in turn, and a built page\'s scripts, that the files lack', () => {
+    const page = `<link rel="preload stylesheet" href="css/site.css"><link rel="icon" href="icon.png"><link rel="stylesheet" href="https://cdn.example/x.css">
+      <link rel=stylesheet href="../theme.css"><link rel="stylesheet" href="css/site.css"><link rel="stylesheet" href="%zz.css"><link rel="stylesheet" href="http://["><link href="x.css">
+      <style>@import url("fonts.css"); @import 'data:text/css,'; h1{}</style><script src="app.js"></script><script src="tailwindcss"></script>`
+    const files = new Map([['css/site.css', '@import "parts/a.css"; @import url(../theme.css);'], ['theme.css', 'h1{}'], ['pages/index.html', page]])
+    // References resolve against the page, and a stylesheet's imports against the stylesheet.
+    expect(missingFiles('pages/index.html', page, files, false)).toEqual(['pages/css/site.css', 'pages/fonts.css'])
+    expect(missingFiles('index.html', page, files, false)).toEqual(['fonts.css', 'css/parts/a.css'])
+    expect(missingFiles('index.html', page, files, true)).toEqual(['fonts.css', 'app.js', 'css/parts/a.css'])
+    expect(missingFiles('index.html', page, new Map([...files, ['app.js', 'go()']]), true)).toEqual(['fonts.css', 'css/parts/a.css'])
+    expect(missingFiles('index.html', '<h1>Hi</h1>', new Map(), true)).toEqual([])
   })
 })

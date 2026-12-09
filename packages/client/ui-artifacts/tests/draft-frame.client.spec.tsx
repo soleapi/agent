@@ -28,11 +28,11 @@ const BOARD: DraftBoard = { id: 'home', name: 'Home', kind: 'html', entry: 'inde
 function fixture() {
   const link: FrameLink = {
     disconnect: vi.fn(), inspect: vi.fn(async () => undefined), theme: vi.fn(), viewport: vi.fn(),
-    draft: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => undefined),
+    draft: vi.fn(), skeleton: vi.fn(), reveal: vi.fn(), endBuild: vi.fn(), scan: vi.fn(async () => undefined),
   }
   const connect = vi.fn((..._args: Parameters<FrameHub['connect']>) => link)
   const hub = { connect } as Pick<FrameHub, 'connect'> as FrameHub
-  const handle: BuildBoardHandle = { board: 'main', attach: vi.fn(), onUnits: vi.fn(), onMalformed: vi.fn() }
+  const handle: BuildBoardHandle = { board: 'main', attach: vi.fn(), onUnits: vi.fn(), onMalformed: vi.fn(), lacking: vi.fn() }
   return { link, connect, hub, handle }
 }
 

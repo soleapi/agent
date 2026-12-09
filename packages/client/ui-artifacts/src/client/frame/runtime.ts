@@ -30,8 +30,8 @@
  *
  * When its init names a build, the runtime also installs the build runtime of `build.ts`, passed to it as an argument,
  * which reports the page's build units and hides them until the parent reveals them, or answers the parent's scans;
- * the parent's `draft`, `build-reveal`, `build-end`, and `build-scan` messages go to it, and without a build they are
- * ignored.
+ * the parent's `draft`, `build-skeleton`, `build-reveal`, `build-end`, and `build-scan` messages go to it, and without
+ * a build they are ignored.
  */
 
 import type { artifactBuildRuntime, BuildParentMessage, FrameBuildInit, FrameScannedMessage, FrameUnitsMessage } from './build.ts'
@@ -418,6 +418,7 @@ export function artifactFrameRuntime(
         setViewport(message.viewport)
         return
       case 'draft':
+      case 'build-skeleton':
       case 'build-reveal':
       case 'build-end':
       case 'build-scan':

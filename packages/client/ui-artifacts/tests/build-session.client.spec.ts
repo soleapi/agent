@@ -12,7 +12,7 @@ type Time = ReturnType<typeof fakeClock>
 function options(time: Time, fields: Partial<BuildSessionOptions> = {}): BuildSessionOptions {
   return {
     mode: 'stream', palette: BUILD_PALETTE, reducedMotion: false, speed: 1.4, catchUpLimit: 1.5, lagSeconds: 60,
-    settleMs: 400, holdLimitMs: 2000, clock: time.clock, zoom: () => 0.6, ...fields,
+    settleMs: 400, holdLimitMs: 2000, linkWaitMs: 120_000, clock: time.clock, zoom: () => 0.6, ...fields,
   }
 }
 
@@ -147,6 +147,107 @@ describe('streams', () => {
     const rebuilt = fakeLink()
     handle.attach(rebuilt.link)
     expect(rebuilt.link.reveal).toHaveBeenCalledWith([{ id: '0:p', ms: 0 }, { id: '1:p', ms: 0 }])
+    built.stop()
+  })
+
+  it('shows a group\'s whole skeleton at the styled rectangles before any of its content, and replaces each placeholder on its release', () => {
+    const { built, frames, advance } = session()
+    const handle = built.board(HOME, { frame: false })
+    const first = fakeLink()
+    handle.attach(first.link)
+    const section = { ...unit('0:section', 0), kind: 'section' as const, height: 400, width: 1280 }
+    // Unstyled first, then the styled page the call settles with.
+    handle.onUnits({ units: [section, unit('0.0:h1', 10), unit('0.1:p', 40), unit('1:p', 900)], removed: [] })
+    handle.onUnits({ units: [unit('0.0:h1', 100), unit('0.1:p', 200)], removed: [] })
+    built.complete()
+    advance(400)
+    const sketchedAt = new Map<string, number>()
+    const startedAt = new Map<string, number>()
+    let step = 0
+    while (first.revealed().length < 2) {
+      advance(16)
+      step += 1
+      for (const [ids] of vi.mocked(first.link.skeleton).mock.calls) for (const id of ids) if (!sketchedAt.has(id)) sketchedAt.set(id, step)
+      for (const view of frames.at(-1)?.units ?? []) if (!startedAt.has(view.id)) startedAt.set(view.id, step)
+    }
+    // Layout units get no placeholder; every content unit's placeholder shows before any content unit starts.
+    expect([...sketchedAt.keys()].sort()).toEqual(['0.0:h1', '0.1:p', '1:p'])
+    const content = [...startedAt].filter(([id]) => id !== '0/0:section').map(([, at]) => at)
+    expect(Math.max(...sketchedAt.values())).toBeLessThan(Math.min(...content))
+    // The placeholders inside the section show once its box is drawn; the one outside shows at once.
+    expect(sketchedAt.get('1:p')).toBeLessThan(sketchedAt.get('0.0:h1')!)
+    expect(sketchedAt.get('0.0:h1')).toBeGreaterThan(startedAt.get('0/0:section')!)
+    // A frame attached later shows the placeholders not revealed yet, then the reveals so far.
+    const rebuilt = fakeLink()
+    handle.attach(rebuilt.link)
+    const shown = first.revealed()
+    expect(vi.mocked(rebuilt.link.skeleton).mock.calls.flatMap(([ids]) => ids).sort()).toEqual(['0.0:h1', '0.1:p', '1:p'].filter(id => !shown.includes(id)))
+    expect(rebuilt.revealed()).toEqual(shown)
+    // The boxes are drawn at the styled page's rectangles.
+    const tops = new Map(frames.flatMap(frame => frame?.units ?? []).map(view => [view.id, view.rect.y]))
+    expect(tops.get('0/0.0:h1')).toBe(100)
+    built.stop()
+  })
+
+  it('holds a board whose page lacks linked files until they arrive, the session is released, or the link wait passes', () => {
+    const { built, advance } = session({ linkWaitMs: 10_000 })
+    const home = built.board(HOME, { frame: false })
+    const phone = built.board({ ...HOME, id: 'phone' }, { frame: false })
+    const tablet = built.board({ ...HOME, id: 'tablet' }, { frame: false })
+    const links = [fakeLink(), fakeLink(), fakeLink()]
+    for (const [index, handle] of [home, phone, tablet].entries()) {
+      handle.attach(links[index]!.link)
+      handle.onUnits({ units: [unit('0:p', 0)], removed: [] })
+    }
+    home.lacking(true)
+    home.lacking(true)
+    built.complete()
+    phone.lacking(true)
+    advance(5000)
+    expect([built.waiting('home'), built.waiting('phone'), built.waiting('tablet')]).toEqual([true, true, false])
+    home.onUnits({ units: [unit('0:p', 10)], removed: [] })
+    advance(1000)
+    expect(built.waiting('home')).toBe(true)
+    // The stylesheet arrives: the board settles and is drawn.
+    home.lacking(false)
+    advance(500)
+    expect([built.waiting('home'), built.waiting('phone')]).toEqual([false, true])
+    // The settled board goes on drawing what changes while the others wait.
+    home.onUnits({ units: [], removed: ['9:p'] })
+    home.lacking(true)
+    expect(built.waiting('home')).toBe(false)
+    // The phone's file never comes: the link wait ends the hold.
+    advance(4000)
+    expect(built.waiting('phone')).toBe(false)
+    built.release()
+    while (!built.finished) advance(100)
+    expect(links.map(link => link.revealed())).toEqual([['0:p'], ['0:p'], ['0:p']])
+  })
+
+  it('releases held boards at once, and drops the link wait when it stops', () => {
+    const { built, advance } = session()
+    const home = built.board(HOME, { frame: false })
+    home.lacking(true)
+    home.attach(fakeLink().link)
+    built.complete()
+    advance(3000)
+    expect(built.waiting('home')).toBe(true)
+    built.release()
+    advance(2500)
+    expect(built.waiting('home')).toBe(false)
+    const other = session()
+    const held = other.built.board(HOME, { frame: false })
+    const unlinked = other.built.board({ ...HOME, id: 'phone' }, { frame: false })
+    held.lacking(true)
+    unlinked.lacking(true)
+    other.built.complete()
+    // Boards without a frame wait out the hold limit.
+    held.lacking(false)
+    other.built.release()
+    other.advance(1000)
+    expect([other.built.waiting('home'), other.built.waiting('phone')]).toEqual([true, true])
+    other.built.stop()
+    expect(other.pending()).toBe(0)
     built.stop()
   })
 

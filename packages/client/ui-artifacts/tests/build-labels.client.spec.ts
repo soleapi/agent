@@ -29,7 +29,7 @@ describe('labels', () => {
 
 describe('settings', () => {
   it('reads each Config value, with the defaults while the Host sends none', () => {
-    const absent: BuildConfig = Object.fromEntries(['buildUpdateInterval', 'buildUnitLimit', 'buildSpeed', 'buildCatchUpLimit', 'buildLagSeconds', 'buildSettleMs', 'buildHoldLimitMs']
+    const absent: BuildConfig = Object.fromEntries(['buildUpdateInterval', 'buildUnitLimit', 'buildSpeed', 'buildCatchUpLimit', 'buildLagSeconds', 'buildSettleMs', 'buildHoldLimitMs', 'buildLinkWaitMs']
       .map(key => [key, { get: () => undefined }])) as Record<keyof BuildConfig, { get: () => undefined }>
     expect(buildSettings(absent)).toEqual(ABSENT_BUILD_SETTINGS)
     expect(buildSettings(Config({ buildSpeed: 2, buildSettleMs: 50 }))).toEqual({ ...ABSENT_BUILD_SETTINGS, speed: 2, settleMs: 50 })
@@ -48,6 +48,7 @@ describe('settings', () => {
     ['buildLagSeconds', [0.5, 600], [0.4, 601]],
     ['buildSettleMs', [50, 5000], [49, 5001, 60.5]],
     ['buildHoldLimitMs', [100, 10_000], [99, 10_001]],
+    ['buildLinkWaitMs', [1000, 600_000], [999, 600_001]],
   ] as const)('validates %s', (key, accepted, rejected) => {
     for (const value of accepted) expect(Config({ [key]: value })[key].get()).toBe(value)
     for (const value of [...rejected, Number.NaN]) expect(() => Config({ [key]: value })).toThrow()
