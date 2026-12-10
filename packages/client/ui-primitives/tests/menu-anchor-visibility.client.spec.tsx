@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 /** A portalled menu follows its anchor's interactive lifetime. */
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Menu } from '../src/client/Menu.tsx'
@@ -168,4 +170,34 @@ it('returns focus to the input that opened an external-anchor menu', () => {
   expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Copy' }))
   fireEvent.keyDown(document, { key: 'Escape' })
   expect(document.activeElement).toBe(input)
+})
+
+it('leaves no update pending after each commit of a closed menu with an external anchor, so a run of sync commits stays under the nested-update limit', () => {
+  // Outside act, each flushSync commit flushes its passive effects at once, as a commit from a store subscription does.
+  const actEnvironment: unknown = Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', false)
+  const listeners = new Set<() => void>()
+  let revision = 0
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+  const anchorRef = { current: null }
+  function Fixture() {
+    useSyncExternalStore(subscribe, () => revision)
+    return <Menu open={false} portal anchor={null} anchorRef={anchorRef} onClose={() => {}} items={[{ id: 'copy', label: 'Copy' }]} />
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    flushSync(() => { root.render(<Fixture />) })
+    for (let index = 0; index < 60; index++) {
+      flushSync(() => {
+        revision += 1
+        for (const listener of listeners) listener()
+      })
+    }
+  } finally {
+    flushSync(() => { root.unmount() })
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', actEnvironment)
+  }
 })

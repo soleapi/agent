@@ -2,8 +2,9 @@
  * Local artifacts: versioned pages, images, and documents an Agent makes for the user to look at beside the
  * conversation. The `artifact_create`, `artifact_edit`, `artifact_read`, and `artifact_list` tools are added for an
  * Agent after the bundled `artifacts` skill loads. Every change publishes a new immutable version; a version holds one
- * or more boards, shown as a single page or side by side on a canvas. The `artifacts` Remote namespace follows the
- * library and reads versions and page storage for the Client, which renders boards in a sandbox.
+ * or more boards, shown side by side on a canvas. Board positions the user sets by moving boards
+ * are kept per artifact instead of as versions. The `artifacts` Remote namespace follows the library and reads
+ * versions and page storage for the Client, which renders boards in a sandbox.
  * @module @deepseek-ai/dsh-artifacts
  */
 import { readFile } from 'node:fs/promises'
@@ -20,11 +21,13 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { applyEdits, checkPath } from './edit.ts'
 import { PageAsk } from './ask.ts'
+import { editBoards, layOutBoards, placeBoard, type BoardRequest } from './boards.ts'
 import { ArtifactError, ArtifactVersionConflictError } from './error.ts'
 import { ArtifactStore, BOARD_EXTENSIONS, type VersionInput } from './store.ts'
 import type {
-  ArtifactBoard, ArtifactComment, ArtifactCommentInput, ArtifactId, ArtifactProblem, ArtifactRecord, ArtifactSnapshot,
-  ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary, BoardKind,
+  ArtifactAuthor, ArtifactBoardDefaults, ArtifactBoardLayout, ArtifactComment, ArtifactCommentInput, ArtifactId,
+  ArtifactProblem, ArtifactRecord, ArtifactSnapshot, ArtifactStorageWrite, ArtifactUserChange, ArtifactVersion, ArtifactVersionSummary,
+  BoardKind,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -111,10 +114,10 @@ const BOARD_ITEM = {
     name: { type: 'string', required: true, description: 'Label shown above the board.' },
     kind: { type: 'string', enum: BOARD_KINDS, required: true },
     entry: { type: 'string', required: true, description: 'File this board renders: .html for html, .svg for svg, .md for markdown.' },
-    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop.' },
-    height: { type: 'integer', description: 'Viewport height in CSS pixels, 120 to 4096; the page scrolls inside it.' },
-    x: { type: 'integer', description: 'Left edge on the canvas; omit to place boards left to right.' },
-    y: { type: 'integer', description: 'Top edge on the canvas; omit to place boards left to right.' },
+    width: { type: 'integer', description: 'Viewport width in CSS pixels, 120 to 4096; for example 390 for a phone or 1280 for a desktop. Omit to keep an existing board\'s width, including a width the user set.' },
+    height: { type: 'integer', description: 'First-screen height in CSS pixels, 120 to 4096, for example 844 for a phone or 800 for a desktop. html and markdown boards grow below it to show the whole page; svg boards keep it. Omit to keep an existing board\'s height, including a height the user set.' },
+    x: { type: 'integer', description: 'Left edge on the canvas. Omit to keep an existing board\'s x, including where the user moved it; a new board without x goes to the right of the other boards.' },
+    y: { type: 'integer', description: 'Top edge on the canvas. Omit to keep an existing board\'s y, including where the user moved it; a new board without y goes at 0.' },
   },
 } as const
 
@@ -135,20 +138,12 @@ const RESULT_OUTPUT = {
     files: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
       path: { type: 'string', required: true }, bytes: { type: 'integer', required: true },
     } } },
+    note: { type: 'string' },
+    changedFiles: { type: 'integer' },
+    turn: { type: 'integer' },
+    addedBoards: { type: 'array', items: { type: 'string' } },
   },
 } as const
-
-/** A board as the model writes it: size and position may be omitted. */
-interface BoardArgs {
-  id: string
-  name: string
-  kind: BoardKind
-  entry: string
-  width?: number
-  height?: number
-  x?: number
-  y?: number
-}
 
 interface FileArgs {
   path: string
@@ -158,7 +153,7 @@ interface FileArgs {
 interface CreateArgs {
   title: string
   files: FileArgs[]
-  boards?: BoardArgs[]
+  boards?: BoardRequest[]
   note?: string
 }
 
@@ -168,7 +163,7 @@ interface EditArgs {
   edits?: { path?: string; old_text: string; new_text: string }[]
   write?: FileArgs[]
   remove?: string[]
-  boards?: BoardArgs[]
+  boards?: BoardRequest[]
   title?: string
   note?: string
 }
@@ -191,13 +186,28 @@ interface ListArgs {
   limit?: number
 }
 
-/** Canonical result of `artifact_create` and `artifact_edit`; also the Client card's presentation metadata. */
+/**
+ * Canonical result of `artifact_create` and `artifact_edit`; also the Client card's presentation metadata, which the
+ * session log keeps. `note`, `changedFiles`, `turn`, and `addedBoards` were added later: results recorded before them
+ * lack them, so a reader treats each as optional.
+ */
 export type ArtifactPublishResult = {
   id: string
   version: number
   title: string
   boards: { id: string; name: string; kind: BoardKind }[]
   files: { path: string; bytes: number }[]
+  /** The version note, when its author gave one. */
+  note?: string
+  /** Files an edit added, removed, or changed relative to its base version; absent on a creation. */
+  changedFiles?: number
+  /**
+   * Number of the Session turn whose call published the version; the Client shows one card per artifact per turn.
+   * Absent when the call ran outside a turn.
+   */
+  turn?: number
+  /** Ids of the boards an edit added relative to its base version, in board order; absent when it added none. */
+  addedBoards?: string[]
 }
 
 /** Artifact tools, the store, and the `artifacts` Remote namespace. */
@@ -228,11 +238,14 @@ export default class Artifacts extends TypertRemoteService {
   private readonly asks: PageAsk | undefined
   /** Problems each board reported in the user's view, for the newest version reported; kept in memory only. */
   private readonly problems = new Map<ArtifactId, { version: number; boards: Map<string, ArtifactProblem[]> }>()
+  /** The size of a board whose call omits it, and the gap beside a board placed without `x`. */
+  private readonly boardSpacing: ArtifactBoardDefaults
 
   constructor(ctx: Context, private readonly config: ResolvedConfig) {
     super(ctx, 'artifacts', { namespace: 'artifacts' })
     if (!isAbsolute(config.root)) throw new Error('artifacts: root must be an absolute path')
     if (config.maxFileBytes > config.maxVersionBytes) throw new Error('artifacts: maxFileBytes must not exceed maxVersionBytes')
+    this.boardSpacing = { width: config.defaultBoardWidth, height: config.defaultBoardHeight, gap: config.boardGap }
     this.store = new ArtifactStore(config.root, {
       maxFiles: config.maxFiles, maxFileBytes: config.maxFileBytes, maxVersionBytes: config.maxVersionBytes,
       maxBoards: config.maxBoards, storageQuotaBytes: config.storageQuotaBytes,
@@ -276,7 +289,7 @@ export default class Artifacts extends TypertRemoteService {
    * Read one version with every file's text.
    * @param id - artifact id.
    * @param version - version number; the newest when omitted.
-   * @returns the record, the version, and its files.
+   * @returns the record, the version as stored, its files, and the user's board layout.
    */
   @Remote
   async snapshot(id: string, version?: number): Promise<ArtifactSnapshot> {
@@ -344,6 +357,41 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
+   * Read the size and spacing new boards take when a call omits them, so the Client lays out a call's boards while the
+   * call is still being written as the published version will lay them out.
+   * @returns the default board width and height and the gap beside a board placed without `x`, in CSS pixels.
+   */
+  @Remote
+  boardDefaults(): Promise<ArtifactBoardDefaults> {
+    return Promise.resolve(this.boardSpacing)
+  }
+
+  /**
+   * Read the board layout the user set on the canvas.
+   * @param id - artifact id.
+   * @returns one entry per board the user moved or resized, in board id order; it may name boards the newest version
+   *   no longer has.
+   */
+  @Remote
+  async layout(id: string): Promise<ArtifactBoardLayout[]> {
+    return await this.remote(id, undefined, async () => await this.store.layout(id))
+  }
+
+  /**
+   * Keep board positions and viewing sizes for every version of the artifact without publishing a version, in one
+   * write. The library is notified, so other views of the artifact read the new layout.
+   * @param id - artifact id.
+   * @param entries - one to `maxBoards` entries applied in order, each naming a board of the newest version and
+   *   replacing that board's whole layout; an entry with only the board id drops it. Positions are integers within
+   *   ±100000 given as both `x` and `y`, and sizes integers from 120 to 4096.
+   * @returns the whole layout after the change.
+   */
+  @Remote
+  async arrangeBoards(id: string, entries: ArtifactBoardLayout[]): Promise<ArtifactBoardLayout[]> {
+    return await this.remote(id, undefined, async () => await this.store.arrange(id, entries))
+  }
+
+  /**
    * Publish a version the user changed directly, authored by the user.
    * @param id - artifact id.
    * @param baseVersion - the version the change was made from; it must still be the newest.
@@ -370,7 +418,8 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /**
-   * Publish an earlier version's title, boards, and files again as the newest version.
+   * Publish an earlier version's title, boards, and files again as the newest version. The board layout the user set
+   * stays in effect.
    * @param id - artifact id.
    * @param version - version to restore.
    * @param baseVersion - the newest version the user saw; it must still be the newest.
@@ -379,9 +428,9 @@ export default class Artifacts extends TypertRemoteService {
   @Remote
   async restore(id: string, version: number, baseVersion: number): Promise<ArtifactVersion> {
     return await this.remote(id, version, async () => {
-      const old = await this.store.snapshot(id, version)
+      const [old, stored] = await Promise.all([this.store.snapshot(id, version), this.store.version(id, version)])
       const published = await this.store.publish(id, baseVersion, () => ({
-        title: old.version.title, boards: old.version.boards, files: new Map(old.files.map(file => [file.path, file.text])),
+        title: stored.title, boards: stored.boards, files: new Map(old.files.map(file => [file.path, file.text])),
         author: { kind: 'restore', from: version },
       }))
       return published.version
@@ -513,8 +562,8 @@ export default class Artifacts extends TypertRemoteService {
       description: 'Create an artifact the user views beside the conversation: a page, an SVG graphic, or a Markdown document, as one board or several boards on a canvas. Returns its id and version 1.',
       parameters: {
         title: { type: 'string', required: true, description: 'Short name shown in the library.' },
-        files: { type: 'array', required: true, items: FILE_ITEM, description: 'Every file of the artifact. An html board can load the other files by relative path.' },
         boards: { type: 'array', items: BOARD_ITEM, description: 'Omit for one board rendering the first .html, .svg, or .md file. Give several to show variants side by side, for example a phone and a desktop layout.' },
+        files: { type: 'array', required: true, items: FILE_ITEM, description: 'Every file of the artifact. An html board can load the other files by relative path.' },
         note: { type: 'string', description: 'One line on what this version contains.' },
       },
       output: publishOutput,
@@ -528,6 +577,7 @@ export default class Artifacts extends TypertRemoteService {
       parameters: {
         id: { type: 'string', required: true },
         base_version: { type: 'integer', required: true, description: 'The newest version, from the last create, edit, or read result.' },
+        boards: { type: 'array', items: BOARD_ITEM, description: 'The complete new board list; omit to keep the boards.' },
         edits: { type: 'array', description: 'Replacements applied in order; each old_text must occur exactly once in its file at that point.', items: {
           type: 'object', additionalProperties: false, properties: {
             path: { type: 'string', description: 'File to edit; may be omitted when the artifact has one board, to edit that board\'s entry.' },
@@ -537,12 +587,11 @@ export default class Artifacts extends TypertRemoteService {
         } },
         write: { type: 'array', items: FILE_ITEM, description: 'Files to add or replace whole, applied after edits.' },
         remove: { type: 'array', items: { type: 'string' }, description: 'Paths of files to delete.' },
-        boards: { type: 'array', items: BOARD_ITEM, description: 'The complete new board list; omit to keep the boards.' },
         title: { type: 'string' },
         note: { type: 'string', description: 'One line on what changed.' },
       },
       output: publishOutput,
-      execute: async (args, exec) => await this.edit(args, exec),
+      execute: async (args, exec) => await this.edit(ctx, args, exec),
       presentCall: args => ({ card: 'generic', title: `Edit artifact ${args.id}`, kind: 'edit' }),
     })), 'artifacts.artifact_edit')
     ctx.effect(() => tools.register(defineTool({
@@ -574,7 +623,7 @@ export default class Artifacts extends TypertRemoteService {
     })), 'artifacts.artifact_list')
     ctx.effect(() => tools.register(defineTool({
       name: 'artifact_check',
-      description: 'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, missing files, or requests the offline sandbox blocked.',
+      description: 'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, JSX syntax errors, imports of packages that are not bundled, missing files, or requests the offline sandbox blocked.',
       parameters: { id: { type: 'string', required: true } },
       output: TEXT_OUTPUT,
       isConcurrencySafe: () => true,
@@ -602,22 +651,26 @@ export default class Artifacts extends TypertRemoteService {
     const { agent, signal } = exec
     if (agent === undefined) throw new ToolContextUnavailableError('artifact_create runs only in an Agent step')
     const files = filesOf(args.files)
-    const boards = this.boardsOf(args.boards ?? [this.defaultBoard(args.title, files)])
+    const boards = layOutBoards(args.boards ?? [this.defaultBoard(args.title, files)], this.boardSpacing, [])
     const workspace = await ctx.workingDirectory.ensure(agent, signal)
+    const author = agentAuthor(ctx, agent, exec)
     const { version } = await this.store.create({
-      title: args.title, boards, files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
+      title: args.title, boards, files, author,
       ...args.note === undefined ? {} : { note: args.note },
     }, { sessionId: agent.session.id, workspace })
-    return resultOf(version)
+    return resultOf(version, author.turn)
   }
 
-  private async edit(args: EditArgs, exec: ToolExecution): Promise<ArtifactPublishResult> {
+  private async edit(ctx: Context, args: EditArgs, exec: ToolExecution): Promise<ArtifactPublishResult> {
     const { agent } = exec
     if (agent === undefined) throw new ToolContextUnavailableError('artifact_edit runs only in an Agent step')
     const changes = (args.edits?.length ?? 0) + (args.write?.length ?? 0) + (args.remove?.length ?? 0)
     if (changes === 0 && args.boards === undefined && args.title === undefined) {
       throw new ArtifactError('Give at least one of edits, write, remove, boards, or title.', 'ARTIFACT_INVALID_REQUEST')
     }
+    let changedFiles = 0
+    let addedBoards: string[] = []
+    const author = agentAuthor(ctx, agent, exec)
     const { version } = await this.store.publish(args.id, args.base_version, (base): VersionInput => {
       const only = base.version.boards.length === 1 ? base.version.boards[0]?.entry : undefined
       const files = applyEdits(base.files, (args.edits ?? []).map(edit => ({
@@ -627,14 +680,18 @@ export default class Artifacts extends TypertRemoteService {
       for (const path of args.remove ?? []) {
         if (!files.delete(path)) throw new ArtifactError(`remove: the version has no file "${path}".`, 'ARTIFACT_INVALID_REQUEST')
       }
+      changedFiles = [...new Set([...base.files.keys(), ...files.keys()])].filter(path => base.files.get(path) !== files.get(path)).length
+      const before = new Set(base.version.boards.map(board => board.id))
+      addedBoards = (args.boards ?? []).flatMap(board => before.has(board.id) ? [] : [board.id])
+      const boards = args.boards === undefined
+        ? { boards: base.version.boards, replaces: [] }
+        : editBoards(args.boards, this.boardSpacing, { boards: base.version.boards, layout: base.layout })
       return {
-        title: args.title ?? base.version.title,
-        boards: args.boards === undefined ? base.version.boards : this.boardsOf(args.boards),
-        files, author: { kind: 'agent', sessionId: agent.session.id, callId: exec.callId },
+        title: args.title ?? base.version.title, ...boards, files, author,
         ...args.note === undefined ? {} : { note: args.note },
       }
     })
-    return resultOf(version)
+    return { ...resultOf(version, author.turn), changedFiles, ...addedBoards.length === 0 ? {} : { addedBoards } }
   }
 
   private async read(args: ReadArgs): Promise<string> {
@@ -642,10 +699,21 @@ export default class Artifacts extends TypertRemoteService {
     const { artifact, version } = snapshot
     const heading = `${artifact.id} "${version.title}", version ${String(version.version)} of ${String(artifact.head)}`
     if (args.path === undefined) {
+      const layout = new Map(snapshot.layout.map(entry => [entry.board, entry]))
+      const resized = version.boards.some(board => layout.get(board.id)?.width !== undefined || layout.get(board.id)?.height !== undefined)
       return [
         heading,
         'Boards:',
-        ...version.boards.map(board => `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})`),
+        ...version.boards.map((own) => {
+          const entry = layout.get(own.id)
+          const board = placeBoard(own, entry)
+          const notes = [
+            ...entry?.x === undefined ? [] : ['placed there by the user'],
+            ...entry?.width === undefined && entry?.height === undefined ? [] : [`resized by the user from its own ${String(own.width)}x${String(own.height)}`],
+          ]
+          return `- ${board.id} "${board.name}": ${board.kind}, ${board.entry}, ${String(board.width)}x${String(board.height)} at (${String(board.x)}, ${String(board.y)})${notes.map(note => `, ${note}`).join('')}`
+        }),
+        ...resized ? ['The user resized boards to view them at other sizes; a width or height you give a board in artifact_edit replaces the user\'s.'] : [],
         'Files:',
         ...version.files.map(file => `- ${file.path} (${String(file.bytes)} bytes)`),
         ...version.author.kind === 'user' ? ['The user edited this version directly.'] : [],
@@ -706,28 +774,13 @@ export default class Artifacts extends TypertRemoteService {
   }
 
   /** One board for an artifact created without boards: the first renderable file, html before svg before markdown. */
-  private defaultBoard(title: string, files: ReadonlyMap<string, string>): BoardArgs {
+  private defaultBoard(title: string, files: ReadonlyMap<string, string>): BoardRequest {
     for (const kind of BOARD_KINDS) {
       const paths = [...files.keys()].filter(path => BOARD_EXTENSIONS[kind].some(extension => path.toLowerCase().endsWith(extension)))
       const entry = paths.find(path => /^index\.html?$/iu.test(path)) ?? paths[0]
       if (entry !== undefined) return { id: 'main', name: title, kind, entry }
     }
     throw new ArtifactError('No file can be shown: include an .html, .svg, or .md file, or give boards.', 'ARTIFACT_INVALID_REQUEST')
-  }
-
-  /** Fill omitted sizes with the configured defaults and omitted positions left to right after the boards before. */
-  private boardsOf(boards: readonly BoardArgs[]): ArtifactBoard[] {
-    let nextX = 0
-    return boards.map((board) => {
-      const width = board.width ?? this.config.defaultBoardWidth
-      const x = board.x ?? nextX
-      const resolved: ArtifactBoard = {
-        id: board.id, name: board.name, kind: board.kind, entry: board.entry,
-        width, height: board.height ?? this.config.defaultBoardHeight, x, y: board.y ?? 0,
-      }
-      nextX = Math.max(nextX, x + width + this.config.boardGap)
-      return resolved
-    })
   }
 }
 
@@ -742,12 +795,34 @@ const skillProvider: SkillProvider = {
   },
 }
 
-/** Tool result and presentation metadata of one published version. */
-function resultOf(version: ArtifactVersion): ArtifactPublishResult {
+/**
+ * The author of a version an Agent's tool call publishes, with the Session turn the call runs in.
+ * @param ctx - plugin Context, whose Agent registry reads the Session's turn boundaries.
+ * @param agent - the calling Agent.
+ * @param exec - the tool call.
+ * @returns the author; without `turn` when no turn is open, as for a call made outside the agent loop.
+ */
+function agentAuthor(ctx: Context, agent: Agent, exec: ToolExecution): Extract<ArtifactAuthor, { kind: 'agent' }> {
+  const boundary = ctx.agents.turnBoundaryOf(agent.session)
+  return {
+    kind: 'agent', sessionId: agent.session.id, callId: exec.callId,
+    ...boundary.openTurnStartSeq === null ? {} : { turn: boundary.lastTurn },
+  }
+}
+
+/**
+ * Tool result and presentation metadata of one version an Agent published.
+ * @param version - the published version.
+ * @param turn - the Session turn of the publishing call, when one was open.
+ * @returns the result.
+ */
+function resultOf(version: ArtifactVersion, turn: number | undefined): ArtifactPublishResult {
   return {
     id: version.artifact, version: version.version, title: version.title,
     boards: version.boards.map(board => ({ id: board.id, name: board.name, kind: board.kind })),
     files: version.files.map(file => ({ path: file.path, bytes: file.bytes })),
+    ...version.note === undefined ? {} : { note: version.note },
+    ...turn === undefined ? {} : { turn },
   }
 }
 

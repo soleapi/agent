@@ -10,6 +10,7 @@ import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-sessi
 // Retains ui-session's Context and Slot prop declarations for every consumer of this face.
 export type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionReadState } from '../types.ts'
 import { SessionReadModel } from './model.ts'
 
 /** Independent UI status facts for one Session identity. */
@@ -116,6 +117,18 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
   readonly subscribe: (listener: () => void) => () => void = (listener) => {
     this.statusListeners.add(listener)
     return () => { this.statusListeners.delete(listener) }
+  }
+
+  /**
+   * Read the Host reading record of one Session: the turns after its `readTurn` through its `completedTurn` ended
+   * without the user seeing them.
+   * @param sessionId - Session identity.
+   * @returns the record while the current reading baseline is ready ({@link UiSessionStatus.readingReady}); undefined
+   * before the baseline arrives, while reconnecting, and for a Session without a record.
+   */
+  readingOf(sessionId: SessionId): SessionReadState | undefined {
+    const snapshot = this.reading.state.getSnapshot()
+    return snapshot.ready ? snapshot.items[sessionId] : undefined
   }
 
   /**

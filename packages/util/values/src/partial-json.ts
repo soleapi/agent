@@ -44,7 +44,7 @@ type Entry =
   | { readonly kind: 'value'; readonly start: number; end: number; parsed: JsonValue | undefined; invalid: boolean }
 
 type ReadKind = 'closed' | 'keys' | 'has' | 'complete' | 'text' | 'value'
-  | `length:${number}:${number}` | `prefix:${number}` | `exceeds:${number}`
+  | `length:${number}:${number}` | `prefix:${number}` | `exceeds:${number}` | `raw:${number}`
 
 /** One answered question, kept to detect whether later text changes the answer. */
 interface Read {
@@ -290,6 +290,23 @@ export class PartialArguments {
     return this.remember('value', key, () => this.valueNow(key))
   }
 
+  /**
+   * Read a non-string field's JSON source so far, including a nested value that is still streaming, for a reader that
+   * parses partial structure itself. The text is materialized on every call; change detection compares only its
+   * length, so a streaming view reports a change when the rounded-up length step moves.
+   * @param key - argument name.
+   * @param options - change granularity in characters; defaults to 1.
+   * @returns the value's source from its first character through its closing delimiter, or through the scanned end
+   * while it streams, never past an indexing error; the JSON text of the field on an object-backed view; undefined
+   * when absent or a string.
+   */
+  rawValue(key: string, options?: { readonly step?: number }): string | undefined {
+    const step = Math.max(1, Math.floor(options?.step ?? 1))
+    this.remember(`raw:${step}`, key, () => this.rawLengthNow(key),
+      length => length === undefined ? undefined : Math.ceil(length / step))
+    return this.rawNow(key)
+  }
+
   /** Answer a question and, on a streaming view, remember it for change detection. */
   private remember<T>(
     kind: ReadKind,
@@ -400,6 +417,26 @@ export class PartialArguments {
       }
     }
     return entry.parsed
+  }
+
+  /** End of a non-string entry's available source: its close, else the scanned end, never past an indexing error. */
+  private rawEnd(entry: Extract<Entry, { kind: 'value' }>): number {
+    return Math.min(entry.end < 0 ? this.#consumed : entry.end, this.#invalidAt ?? Number.POSITIVE_INFINITY)
+  }
+
+  private rawLengthNow(key: string): number | undefined {
+    if (this.object !== undefined) return this.rawNow(key)?.length
+    const entry = this.#entries.get(key)
+    return entry?.kind === 'value' ? this.rawEnd(entry) - entry.start : undefined
+  }
+
+  private rawNow(key: string): string | undefined {
+    if (this.object !== undefined) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : undefined
+      return field === undefined || typeof field === 'string' ? undefined : JSON.stringify(field)
+    }
+    const entry = this.#entries.get(key)
+    return entry?.kind === 'value' ? this.slice(entry.start, this.rawEnd(entry)) : undefined
   }
 
   private chunkAt(at: number): number {

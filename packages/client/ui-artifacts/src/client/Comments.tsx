@@ -1,10 +1,23 @@
 /** Comment pins and point capture on a board, and the list of an artifact's comments. */
-import { useState, type ReactNode } from 'react'
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ArtifactBoard, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NS } from './locales.ts'
+import { timeAgo } from './Toolbar.tsx'
 import css from './ArtifactView.module.css'
+
+/**
+ * Point a click on a layer over a board hit, in the board's CSS pixels whatever the canvas scale.
+ * @param event - the click on a layer as large as the board.
+ * @returns the point from the board's top-left corner.
+ */
+export function boardPoint(event: ReactMouseEvent<HTMLElement>): { readonly x: number; readonly y: number } {
+  const rect = event.currentTarget.getBoundingClientRect()
+  // The canvas scales the board with a transform; the layout width undoes that scale.
+  const scale = rect.width === 0 ? 1 : event.currentTarget.offsetWidth / rect.width
+  return { x: (event.clientX - rect.left) * scale, y: (event.clientY - rect.top) * scale }
+}
 
 /** Inputs of one board's surface. */
 export interface BoardSurfaceProps extends PropsLocale<typeof NS> {
@@ -30,16 +43,14 @@ export function BoardSurface({ board, pins, commenting, onPick, onPin, children,
     <div className={css.surface}>
       {children}
       {pins.map(({ comment, number }) => (
-        <button key={comment.id} type="button" className={css.pin} style={{ left: comment.anchor.x, top: comment.anchor.y }}
+        <button key={comment.id} type="button" className={css.pin} data-pin="" style={{ left: comment.anchor.x, top: comment.anchor.y }}
           aria-label={t('pinLabel', { number, text: comment.text })} onClick={() => { onPin(comment) }}>{number}</button>
       ))}
       {commenting && (
         <div className={css.capture} role="button" tabIndex={-1} aria-label={t('commentHere', { board: board.name })}
           onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            // The canvas scales the board with a transform; the layout width undoes that scale.
-            const scale = rect.width === 0 ? 1 : event.currentTarget.offsetWidth / rect.width
-            onPick(board, (event.clientX - rect.left) * scale, (event.clientY - rect.top) * scale)
+            const point = boardPoint(event)
+            onPick(board, point.x, point.y)
           }} />
       )}
     </div>
@@ -68,12 +79,13 @@ export function CommentList({ comments, boards, focused, onResolve, onSend, t }:
   const open = comments.filter(comment => !comment.resolved)
   const resolved = comments.filter(comment => comment.resolved)
   const name = (id: string): string => boards.find(board => board.id === id)?.name ?? id
+  const now = Date.now()
   const item = (comment: ArtifactComment, number: number | undefined) => (
     <li key={comment.id} className={css.comment}
       data-focused={comment.id === focused || undefined} data-resolved={comment.resolved || undefined}>
       <div className={css.commentHead}>
         {number !== undefined && <span className={css.commentNumber}>{number}</span>}
-        <span>{name(comment.board)} · {t('versionShort', { version: comment.version })}</span>
+        <span>{name(comment.board)} · {timeAgo(comment.createdAt, now, t)}</span>
         <Button size="sm" variant="ghost" onClick={() => { onResolve(comment, !comment.resolved) }}>
           {comment.resolved ? t('reopen') : t('resolve')}
         </Button>

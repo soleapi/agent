@@ -72,6 +72,19 @@ const LIBREOFFICE_PACKAGES = new Set([
 ])
 
 /**
+ * Font packages the artifact frames bundle under the SIL Open Font License 1.1, which permits bundling the fonts with
+ * software when every copy carries their copyright notice and license and the fonts are not sold by themselves. The
+ * notices check accepts only these package identities at those terms.
+ */
+const BUNDLED_FONT_PACKAGES = new Set([
+  '@fontsource-variable/archivo',
+  '@fontsource-variable/inter',
+  '@fontsource-variable/inter-tight',
+  '@fontsource-variable/jetbrains-mono',
+  '@fontsource-variable/libre-franklin',
+])
+
+/**
  * Whether a non-permissive runtime declaration has an identity-scoped owner
  * authorization. This does not reclassify its terms as permissive.
  * @param name - exact npm package identity.
@@ -720,7 +733,8 @@ export function isPermissive(license: string): boolean {
 export function assertRuntimeLicenses(dependencies: readonly { name: string; license: string }[]): void {
   const rejected = dependencies.filter(dep => !isPermissive(dep.license)
     && !isOwnerAuthorizedRuntime(dep.name)
-    && !(LIBREOFFICE_PACKAGES.has(dep.name) && dep.license === 'MPL-2.0'))
+    && !(LIBREOFFICE_PACKAGES.has(dep.name) && dep.license === 'MPL-2.0')
+    && !(BUNDLED_FONT_PACKAGES.has(dep.name) && dep.license === 'OFL-1.1'))
   if (rejected.length > 0) {
     throw new Error(`gen-third-party-notices: runtime ${rejected.map(dep => `${dep.name} (${dep.license})`).join(', ')} is not a permissive license; review the distribution terms and record the decision before regenerating.`)
   }
@@ -782,6 +796,7 @@ export async function render(): Promise<string> {
   const runtimeDeps = npm.filter(dep => dep.runtime)
   const devDeps = npm.filter(dep => !dep.runtime)
   const kitRuntime = runtimeDeps.some(dep => dep.name === LIBREOFFICE_KIT_PACKAGE)
+  const fonts = runtimeDeps.filter(dep => BUNDLED_FONT_PACKAGES.has(dep.name))
   const vendored = collectVendored()
   const python = collectPython()
   const bundledPython = collectBundledPythonDependencies(primaryRuntimeLock.pythonPackages)
@@ -837,7 +852,11 @@ ${[...LIBREOFFICE_PACKAGES].map(name => `\`${name}\``).join(', ')} declare MPL-2
 
 The [kit repository](https://github.com/deepseek-ai/dsh-libreoffice-kit) supplies the corresponding LibreOffice source pin, modifications, build instructions, Node API, and artifact validation. Its engine packages retain their license and third-party notices; the Node API retains its MPL-2.0 declaration and NOTICE. Recipients must have access to those corresponding sources and notices.
 ` : ''}
+${fonts.length > 0 ? `
+## Bundled fonts
 
+${fonts.map(dep => `\`${dep.name}\``).join(', ')} declare OFL-1.1, the SIL Open Font License 1.1, which remains outside the permissive-license allowlist; the notices check accepts only these package identities at those terms. The Artifacts Client bundles their upright Latin and Latin Extended faces, and every Client chunk, artifact frame document, and standalone download that carries a font's data starts that data with the font's copyright notice and license text. The fonts are not offered for sale by themselves.
+` : ''}
 ## Development-only npm dependencies
 
 External packages **directly declared** for development, tests, types, or tooling, without a runtime installation or distribution inside a Host or browser bundle. A package here may still be pulled in transitively by a runtime dependency — \`pnpm-lock.yaml\` is the authority on that full closure.

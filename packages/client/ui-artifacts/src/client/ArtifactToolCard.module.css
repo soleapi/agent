@@ -36,6 +36,11 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+/* The drawing progress above the artifact row is its own bordered block. */
+.live + .row {
+  margin-top: 8px;
+}
+
 .glyph {
   display: grid;
   place-items: center;
@@ -62,6 +67,9 @@
 }
 
 .detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
 }
@@ -70,4 +78,131 @@
   flex: none;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
+}
+
+.live {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+
+.liveHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.liveFile {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.livePath {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.liveSize {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A static picture: the page cannot be clicked, focused, or scrolled. */
+.preview {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 240px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-card-fill);
+  pointer-events: none;
+}
+
+/* Twelve 16px lines inside 8px padding; the newest line stays in view. */
+.tail {
+  box-sizing: border-box;
+  max-height: 208px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: hidden auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-card-fill);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: pre;
+}
+
+/* The team drawing each board while the build animation plays. */
+.team {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-card-fill);
+  font-size: 12px;
+}
+
+.teamBoard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.teamHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.teamCount {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.worker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.workerDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.workerRole {
+  flex: none;
+  min-width: 48px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.workerStatus {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

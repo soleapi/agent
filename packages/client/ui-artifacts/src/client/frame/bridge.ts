@@ -2,10 +2,22 @@
  * Parent side of the artifact frame channel. Each frame gets its own `MessageChannel`; the parent listens only on its
  * end, never on window messages, so a frame can reach the parent through no other path. Every message from a frame is
  * untrusted and validated here. Page storage writes are forwarded to the Host and echoed to the artifact's other open
- * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them.
+ * frames as `storage-changed`; model requests go to the frame's owner, which asks the user before sending them; content
+ * height reports go to the owner, which sizes the board; canvas keys, wheel events, and middle-button drags the page
+ * forwards go to the owner, which moves the canvas. The owner announces application theme and board viewport changes
+ * to every frame, read-only or not. A read-only frame, such as a library thumbnail, reaches neither the Host nor an
+ * owner, and is never asked to forward input. A frame connected with build handlers reports its build units to them,
+ * each batch validated field by field, and its content heights, and receives the page text of a draft, unit reveals,
+ * and the build's end; a frame without build handlers has its unit reports dropped. A published page with a build in
+ * `scan` mode answers the owner's scans with its units, validated the same way.
  */
 import type { ArtifactStorageWrite } from '@deepseek-ai/dsh-artifacts/types'
-import type { ParentMessage, PortHandover } from './runtime.ts'
+import { canvasShortcut, zoomDirection, type KeyInput, type WheelInput } from '../canvas-input.ts'
+import { parseUnitBatch, type BuildUnit, type UnitBatch } from '../build/units.ts'
+import type { PageSize } from '../page-height.ts'
+import type { BuildParentMessage } from './build.ts'
+import type { FrameTheme, ParentMessage, PortHandover } from './runtime.ts'
+import type { FrameViewport } from './viewport.ts'
 
 /** Largest batch of storage writes one message may carry. */
 const MAX_WRITES = 1000
@@ -16,8 +28,28 @@ const MAX_PROMPT = 100_000
 /** Longest selector and snippet kept from an inspection. */
 const MAX_SELECTOR = 500
 const MAX_SNIPPET = 200
-/** How long an inspection waits for the frame before giving up. */
+/** How long an inspection or a scan waits for the frame before giving up. */
 const INSPECT_TIMEOUT_MS = 1000
+/** Largest pointer or screen coordinate a forwarded event may carry, in CSS pixels. */
+const MAX_COORDINATE = 1_000_000
+/** Largest wheel distance a forwarded wheel event may carry, in its own unit. */
+const MAX_WHEEL_DELTA = 10_000
+/** Longest `key` or `code` of a forwarded key press. */
+const MAX_KEY_NAME = 32
+
+/**
+ * Input a page forwarded because it did not use it:
+ *
+ * - `key`: a canvas shortcut pressed while the page had focus outside an editable element, with `repeat` set for the
+ *   operating system's repeats of a held key; `up` arrives only for Space and the zoom keys.
+ * - `wheel`: a Ctrl/⌘ wheel or pinch, or a scroll the page could not use; `clientX` and `clientY` are in the frame's CSS
+ *   pixels, and the deltas are as the page received them.
+ * - `pan`: a middle-button drag over the page, in screen coordinates.
+ */
+export type FrameInput =
+  | ({ readonly kind: 'key'; readonly phase: 'down' | 'up'; readonly repeat: boolean } & KeyInput)
+  | ({ readonly kind: 'wheel' } & WheelInput)
+  | { readonly kind: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
 
 /** What a frame reports about the element at a point. */
 export interface FrameInspection {
@@ -39,6 +71,49 @@ export interface FrameLink {
    * @returns the element description, or undefined when the frame does not answer in time.
    */
   readonly inspect: (x: number, y: number) => Promise<FrameInspection | undefined>
+  /**
+   * Tell the frame the application theme, which its runtime sets as `data-theme` on the page's root element.
+   * @param theme - the resolved light or dark application theme.
+   */
+  readonly theme: (theme: FrameTheme) => void
+  /**
+   * Tell the frame the viewport size its page is laid out for, which viewport-relative lengths, `innerWidth`,
+   * `innerHeight`, and the visual viewport then report however tall the frame grows.
+   * @param viewport - the board's set size, or null for a page that follows its frame's own size.
+   */
+  readonly viewport: (viewport: FrameViewport | null) => void
+  /**
+   * Send a draft frame the page's text so far, which its runtime sanitizes and merges into the page (see `build.ts`).
+   * @param draft - the page's text, the stylesheets it may link by path, the bundled fonts' stylesheet, and library
+   *   classic scripts by name; a script name already sent is not run again.
+   */
+  readonly draft: (draft: Omit<Extract<BuildParentMessage, { type: 'draft' }>, 'type'>) => void
+  /**
+   * Reveal build units; the first reveal also ends the hold of a published page being replayed.
+   * @param units - unit ids, each with its wipe's duration in milliseconds, 0 for at once.
+   */
+  readonly reveal: (units: readonly { readonly id: string; readonly ms: number }[]) => void
+  /** End the frame's build: every unit shows and no more units are reported. */
+  readonly endBuild: () => void
+  /**
+   * Ask a published page with a build in `scan` mode for its units now.
+   * @returns the validated units in document order, or undefined when the frame does not answer in time or answers
+   *   with a malformed list.
+   */
+  readonly scan: () => Promise<readonly BuildUnit[] | undefined>
+}
+
+/** Where a frame that takes part in a build animation reports its units. */
+export interface FrameBuildHandlers {
+  /** A validated batch of new and changed units, and removed unit ids. */
+  readonly onUnits: (batch: UnitBatch) => void
+  /** The frame sent a malformed batch, which was dropped. */
+  readonly onMalformed: () => void
+  /**
+   * The document's content height and the viewport height it was measured at, for a frame whose access drops them,
+   * such as a draft; both finite and not negative.
+   */
+  readonly onPageSize?: ((size: PageSize) => void) | undefined
 }
 
 /** One problem a frame reported. */
@@ -56,7 +131,28 @@ export interface FrameHandlers {
   readonly onOpenLink: (url: string) => void
   /** A model request the page made; the owner asks the user before sending it and rejects when refused. */
   readonly onAsk: (prompt: string) => Promise<string>
+  /** The document's content height and the viewport height it was measured at, both finite and not negative. */
+  readonly onPageSize: (size: PageSize) => void
+  /** Input the page forwarded, validated: a canvas shortcut, coordinates and distances finite and bounded. */
+  readonly onInput: (input: FrameInput) => void
 }
+
+/**
+ * What a connected frame may cause outside itself:
+ *
+ * - `interactive`: a frame the user works with; its storage writes are saved and echoed, and its problems, link
+ *   requests, model requests, content heights, and forwarded input reach the owner's handlers. The hub asks it to
+ *   forward canvas input as soon as it connects.
+ * - `read-only`: a preview; its storage writes are acknowledged but neither saved nor echoed, its model requests are
+ *   refused, and its link requests, problems, content heights, and forwarded input are dropped. It still receives other frames' saved
+ *   writes.
+ */
+export type FrameAccess =
+  | { readonly mode: 'interactive'; readonly handlers: FrameHandlers }
+  | { readonly mode: 'read-only' }
+
+/** Refusal a read-only frame receives for each model request. */
+export const READ_ONLY_ASK_ERROR = 'This preview cannot send model requests. Open the artifact to use them.'
 
 /** Host access the hub forwards storage writes to. */
 export interface FrameStorageHost {
@@ -66,13 +162,16 @@ export interface FrameStorageHost {
 
 interface Connection {
   readonly port: MessagePort
-  readonly handlers: FrameHandlers
+  readonly access: FrameAccess
+  readonly build: FrameBuildHandlers | undefined
   readonly inspections: Map<number, (inspection: FrameInspection | undefined) => void>
+  readonly scans: Map<number, (units: readonly BuildUnit[] | undefined) => void>
 }
 
-/** Storage writes of one frame waiting to be saved, newest value per key. */
+/** Storage writes of one interactive frame waiting to be saved, newest value per key. */
 interface StorageBatch {
   readonly from: Connection
+  readonly handlers: FrameHandlers
   readonly writes: Map<string, string | null>
   /** Newest storage message number of the frame merged into this batch. */
   seq: number
@@ -144,12 +243,15 @@ export class FrameHub {
    * @param artifact - artifact the frame renders.
    * @param target - the frame's window.
    * @param nonce - the nonce embedded in the frame's document.
-   * @param handlers - diagnostics, link requests, and model requests of this frame.
+   * @param access - whether the frame is interactive, with the handlers of its problems, link requests, and model
+   *   requests, or read-only.
+   * @param build - where the units of a frame that takes part in a build animation go; without it, unit reports are
+   *   dropped.
    * @returns the frame's link, whose disconnector closes the channel.
    */
-  connect(artifact: string, target: Window, nonce: string, handlers: FrameHandlers): FrameLink {
+  connect(artifact: string, target: Window, nonce: string, access: FrameAccess, build?: FrameBuildHandlers): FrameLink {
     const channel = new MessageChannel()
-    const connection: Connection = { port: channel.port1, handlers, inspections: new Map() }
+    const connection: Connection = { port: channel.port1, access, build, inspections: new Map(), scans: new Map() }
     const peers = this.frames.get(artifact) ?? new Set<Connection>()
     this.frames.set(artifact, peers)
     peers.add(connection)
@@ -157,7 +259,10 @@ export class FrameHub {
     const handover: PortHandover = { type: 'dsh-artifact-port', nonce }
     // An opaque-origin frame has no origin to target; the nonce and the transferred port bind the channel to it.
     target.postMessage(handover, '*', [channel.port2])
+    // A page forwards canvas input only once asked, so a preview never withholds a wheel or key from its own owner.
+    if (access.mode === 'interactive') this.reply(connection, { type: 'forward-input' })
     let nextInspection = 0
+    let nextScan = 0
     return {
       disconnect: () => {
         channel.port1.onmessage = null
@@ -166,6 +271,8 @@ export class FrameHub {
         if (peers.size === 0) this.frames.delete(artifact)
         for (const settle of connection.inspections.values()) settle(undefined)
         connection.inspections.clear()
+        for (const settle of connection.scans.values()) settle(undefined)
+        connection.scans.clear()
       },
       inspect: (x, y) => new Promise((resolve) => {
         nextInspection += 1
@@ -175,34 +282,80 @@ export class FrameHub {
         const message: ParentMessage = { type: 'inspect', id, x, y }
         channel.port1.postMessage(message)
       }),
+      theme: (theme) => { this.reply(connection, { type: 'theme', theme }) },
+      viewport: (viewport) => { this.reply(connection, { type: 'viewport', viewport }) },
+      draft: (draft) => { this.reply(connection, { type: 'draft', ...draft }) },
+      reveal: (units) => { this.reply(connection, { type: 'build-reveal', units }) },
+      endBuild: () => { this.reply(connection, { type: 'build-end' }) },
+      scan: () => new Promise((resolve) => {
+        nextScan += 1
+        const id = nextScan
+        const timer = setTimeout(() => { connection.scans.delete(id); resolve(undefined) }, INSPECT_TIMEOUT_MS)
+        connection.scans.set(id, (units) => { clearTimeout(timer); resolve(units) })
+        this.reply(connection, { type: 'build-scan', id })
+      }),
     }
   }
 
   private receive(artifact: string, from: Connection, data: unknown): void {
     if (typeof data !== 'object' || data === null || !('type' in data)) return
+    const handlers = from.access.mode === 'interactive' ? from.access.handlers : undefined
     switch (data.type) {
       case 'storage': {
         const writes = 'writes' in data ? parseWrites(data.writes) : undefined
         const seq = 'seq' in data && typeof data.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq > 0 ? data.seq : undefined
         if (writes === undefined || seq === undefined) {
-          from.handlers.onDiagnostic({ level: 'error', message: 'The page sent a malformed storage write.' })
+          handlers?.onDiagnostic({ level: 'error', message: 'The page sent a malformed storage write.' })
           return
         }
-        this.enqueue(artifact, from, seq, writes)
+        // A read-only frame keeps its writes in its own memory; the acknowledgement lets it accept later echoes.
+        if (handlers === undefined) this.reply(from, { type: 'storage-saved', seq })
+        else this.enqueue(artifact, from, handlers, seq, writes)
         return
       }
       case 'diagnostic': {
+        if (handlers === undefined) return
         const level = 'level' in data && data.level === 'warning' ? 'warning' : 'error'
         const message = 'message' in data && typeof data.message === 'string' ? data.message.slice(0, MAX_TEXT) : ''
         if (message === '') return
         const source = 'source' in data && typeof data.source === 'string' ? data.source.slice(0, MAX_TEXT) : undefined
         const line = 'line' in data && typeof data.line === 'number' && Number.isInteger(data.line) ? data.line : undefined
-        from.handlers.onDiagnostic({ level, message, ...source === undefined ? {} : { source }, ...line === undefined ? {} : { line } })
+        handlers.onDiagnostic({ level, message, ...source === undefined ? {} : { source }, ...line === undefined ? {} : { line } })
         return
       }
       case 'open-link': {
         const url = 'url' in data && typeof data.url === 'string' ? safeLink(data.url) : undefined
-        if (url !== undefined) from.handlers.onOpenLink(url)
+        if (url !== undefined) handlers?.onOpenLink(url)
+        return
+      }
+      case 'size': {
+        const height = 'height' in data ? measure(data.height) : undefined
+        const viewport = 'viewport' in data ? measure(data.viewport) : undefined
+        if (height === undefined || viewport === undefined) return
+        if (handlers === undefined) from.build?.onPageSize?.({ height, viewport })
+        else handlers.onPageSize({ height, viewport })
+        return
+      }
+      case 'key':
+      case 'wheel':
+      case 'pan': {
+        const input = parseInput(data)
+        if (input !== undefined) handlers?.onInput(input)
+        return
+      }
+      case 'units': {
+        if (from.build === undefined) return
+        const batch = parseUnitBatch(data)
+        if (batch === undefined) from.build.onMalformed()
+        else from.build.onUnits(batch)
+        return
+      }
+      case 'scanned': {
+        const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
+        const settle = id === undefined ? undefined : from.scans.get(id)
+        if (id === undefined || settle === undefined) return
+        from.scans.delete(id)
+        settle(parseUnitBatch({ units: 'units' in data ? data.units : undefined, removed: [] })?.units)
         return
       }
       case 'inspected': {
@@ -217,11 +370,15 @@ export class FrameHub {
         const id = 'id' in data && typeof data.id === 'number' ? data.id : undefined
         const prompt = 'prompt' in data && typeof data.prompt === 'string' ? data.prompt : undefined
         if (id === undefined) return
+        if (handlers === undefined) {
+          this.reply(from, { type: 'ask-result', id, ok: false, error: READ_ONLY_ASK_ERROR })
+          return
+        }
         if (prompt === undefined || prompt.length > MAX_PROMPT) {
           this.reply(from, { type: 'ask-result', id, ok: false, error: 'The request must be text of at most 100000 characters.' })
           return
         }
-        from.handlers.onAsk(prompt).then(
+        handlers.onAsk(prompt).then(
           (text) => { this.reply(from, { type: 'ask-result', id, ok: true, text }) },
           (error: unknown) => { this.reply(from, { type: 'ask-result', id, ok: false, error: error instanceof Error ? error.message : String(error) }) },
         )
@@ -250,10 +407,10 @@ export class FrameHub {
     if (lane.views === 0 && !lane.saving && lane.queue.length === 0 && this.lanes.get(artifact) === lane) this.lanes.delete(artifact)
   }
 
-  private enqueue(artifact: string, from: Connection, seq: number, writes: readonly ArtifactStorageWrite[]): void {
+  private enqueue(artifact: string, from: Connection, handlers: FrameHandlers, seq: number, writes: readonly ArtifactStorageWrite[]): void {
     const lane = this.lane(artifact)
     const last = lane.queue.at(-1)
-    const batch = last?.from === from ? last : { from, writes: new Map<string, string | null>(), seq }
+    const batch = last?.from === from ? last : { from, handlers, writes: new Map<string, string | null>(), seq }
     if (batch !== last) lane.queue.push(batch)
     batch.seq = Math.max(batch.seq, seq)
     for (const write of writes) {
@@ -271,7 +428,7 @@ export class FrameHub {
       const done: ParentMessage = { type: 'storage-saved', seq: batch.seq }
       try { await this.host.writeStorage(artifact, writes) }
       catch (error) {
-        batch.from.handlers.onDiagnostic({ level: 'error', message: `Page data was not saved: ${error instanceof Error ? error.message : String(error)}` })
+        batch.handlers.onDiagnostic({ level: 'error', message: `Page data was not saved: ${error instanceof Error ? error.message : String(error)}` })
         this.reply(batch.from, done)
         continue
       }
@@ -290,6 +447,84 @@ export class FrameHub {
     }
     lane.saving = false
     this.drop(artifact, lane)
+  }
+}
+
+/** A page-reported length: a finite number that is not negative. */
+function measure(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** A forwarded coordinate: finite and within {@link MAX_COORDINATE}. */
+function coordinate(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_COORDINATE ? value : undefined
+}
+
+/** A forwarded wheel distance: finite and within {@link MAX_WHEEL_DELTA}. */
+function wheelDelta(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_WHEEL_DELTA ? value : undefined
+}
+
+/** A forwarded key name: a string of 0 to {@link MAX_KEY_NAME} characters. */
+function keyName(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= MAX_KEY_NAME ? value : undefined
+}
+
+/** A modifier flag: exactly `true` or `false`. */
+function flag(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
+/**
+ * Validate input a page forwarded.
+ * @param data - a `key`, `wheel`, or `pan` message.
+ * @returns the input, or undefined when a field is missing, malformed, or out of range, or a key is no canvas shortcut.
+ */
+export function parseInput(data: object & { readonly type: unknown }): FrameInput | undefined {
+  const field = (name: string): unknown => (name in data ? Reflect.get(data, name) : undefined)
+  switch (data.type) {
+    case 'key': {
+      const phase = field('phase')
+      const key = keyName(field('key'))
+      const code = keyName(field('code'))
+      const shiftKey = flag(field('shiftKey'))
+      const ctrlKey = flag(field('ctrlKey'))
+      const metaKey = flag(field('metaKey'))
+      const altKey = flag(field('altKey'))
+      const repeat = flag(field('repeat'))
+      if ((phase !== 'down' && phase !== 'up') || key === undefined || code === undefined || shiftKey === undefined
+        || ctrlKey === undefined || metaKey === undefined || altKey === undefined || repeat === undefined) return undefined
+      const valid = { key, code, shiftKey, ctrlKey, metaKey, altKey }
+      const shortcut = canvasShortcut(valid)
+      // Only Space and the zoom keys are held, so only their releases matter; a release is never a repeat.
+      if (shortcut === undefined) return undefined
+      const held = shortcut.kind === 'space' || zoomDirection(shortcut) !== undefined
+      if (phase === 'up' && (repeat || !held)) return undefined
+      return { kind: 'key', phase, repeat, ...valid }
+    }
+    case 'wheel': {
+      const clientX = coordinate(field('clientX'))
+      const clientY = coordinate(field('clientY'))
+      const deltaX = wheelDelta(field('deltaX'))
+      const deltaY = wheelDelta(field('deltaY'))
+      const deltaMode = field('deltaMode')
+      const ctrlKey = flag(field('ctrlKey'))
+      const metaKey = flag(field('metaKey'))
+      const shiftKey = flag(field('shiftKey'))
+      if (clientX === undefined || clientY === undefined || deltaX === undefined || deltaY === undefined
+        || (deltaMode !== 0 && deltaMode !== 1 && deltaMode !== 2) || ctrlKey === undefined || metaKey === undefined
+        || shiftKey === undefined) return undefined
+      return { kind: 'wheel', clientX, clientY, deltaX, deltaY, deltaMode, ctrlKey, metaKey, shiftKey }
+    }
+    case 'pan': {
+      const phase = field('phase')
+      const screenX = coordinate(field('screenX'))
+      const screenY = coordinate(field('screenY'))
+      if ((phase !== 'start' && phase !== 'move' && phase !== 'end') || screenX === undefined || screenY === undefined) return undefined
+      return { kind: 'pan', phase, screenX, screenY }
+    }
+    default:
+      return undefined
   }
 }
 

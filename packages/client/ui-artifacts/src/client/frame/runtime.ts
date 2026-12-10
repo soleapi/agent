@@ -6,10 +6,39 @@
  * `document.cookie`. The runtime replaces them: `localStorage` reads a snapshot the parent embedded and sends each
  * write to the parent; `sessionStorage` and cookies live in memory; `indexedDB` throws an error that names the
  * alternative. It answers `fetch` of the artifact's own files from embedded text, reports errors and CSP violations,
- * asks the parent to open outbound links, answers the parent's questions about the element at a point, and forwards
- * `window.dsh.ask` model requests. Messages travel only over the `MessagePort` the parent transfers with
- * the matching nonce; until it arrives, outgoing messages queue.
+ * reports the document's content height, asks the parent to open outbound links, answers the parent's questions about
+ * the element at a point, forwards `window.dsh.ask` model requests, and sets the `data-theme` attribute of the root
+ * element to the application theme the parent announces. Once the parent asks, it forwards to the parent the input the
+ * page leaves to the canvas: key presses that may be canvas shortcuts, outside editable elements and not handled by
+ * the page, marked when they are key repeats; the release of Space, and of each zoom key whose press it forwarded,
+ * which it also sends when the page loses focus or takes a pointer press with the key down; Ctrl/⌘ wheel events and
+ * pinches, which it cancels so the browser never zooms the application; wheel events that no scroll container under
+ * the pointer can use in their main direction, which it cancels so the scroll does not chain to the application; and
+ * middle-button drags. It also cancels Safari's pinch gesture events, so a pinch never zooms the application. Space on
+ * a focused control is left to the control. Messages travel only over the `MessagePort` the parent transfers with the
+ * matching nonce; until it arrives, outgoing messages queue.
+ *
+ * While the parent sets a board viewport, the page is laid out as if its viewport had that size however tall the frame
+ * grows: viewport-relative lengths resolve to it, and `innerWidth`, `innerHeight`, and the visual viewport's `width`
+ * and `height` report it. The runtime passes the page's CSS through the unit rewriter of `viewport.ts`: style elements
+ * and style attributes as they are parsed, inserted, or changed, including inside shadow roots, and the text pages hand
+ * to `insertRule`, `replace`, `replaceSync`, `setProperty`, and `cssText`. A style element whose `type` is neither
+ * empty nor `text/css`, such as Tailwind's `text/tailwindcss` source, is not applied by the browser and stays as written.
+ * The rewritten lengths read custom properties the runtime defines on the root element in a style sheet the document
+ * adopts, which `document.styleSheets` does not list; without a board viewport they hold one native viewport unit, so
+ * the page follows its frame.
+ *
+ * When its init names a build, the runtime also installs the build runtime of `build.ts`, passed to it as an argument,
+ * which reports the page's build units and hides them until the parent reveals them, or answers the parent's scans;
+ * the parent's `draft`, `build-reveal`, `build-end`, and `build-scan` messages go to it, and without a build they are
+ * ignored.
  */
+
+import type { artifactBuildRuntime, BuildParentMessage, FrameBuildInit, FrameScannedMessage, FrameUnitsMessage } from './build.ts'
+import type { FrameViewport, rewriteViewportUnits } from './viewport.ts'
+
+/** Light or dark application theme a frame follows. */
+export type FrameTheme = 'light' | 'dark'
 
 /** Values the parent embeds for one frame. */
 export interface FrameRuntimeInit {
@@ -21,6 +50,10 @@ export interface FrameRuntimeInit {
   readonly files: Readonly<Record<string, string>>
   /** Path of the board's entry file, the base of relative references. */
   readonly entry: string
+  /** Viewport size the page is laid out for, or null when the page follows the frame's own size. */
+  readonly viewport: FrameViewport | null
+  /** Build animation of the frame (see `build.ts`); absent for a frame that takes no part in one. */
+  readonly build?: FrameBuildInit | undefined
 }
 
 /** One message the frame sends to the parent. */
@@ -30,6 +63,12 @@ export type FrameMessage =
   | { readonly type: 'storage'; readonly seq: number; readonly writes: readonly { readonly key: string; readonly value: string | null }[] }
   | { readonly type: 'diagnostic'; readonly level: 'error' | 'warning'; readonly message: string; readonly source?: string; readonly line?: number }
   | { readonly type: 'open-link'; readonly url: string }
+  /**
+   * The larger scroll height of the root and body elements, and the viewport height it was measured at, in CSS pixels.
+   * Sent after the document parses and loads, and whenever the root, the body, or the viewport resizes and either value
+   * changed; changes within one task are sent once.
+   */
+  | { readonly type: 'size'; readonly height: number; readonly viewport: number }
   | {
     readonly type: 'inspected'
     readonly id: number
@@ -41,6 +80,40 @@ export type FrameMessage =
     readonly scrollY: number
   }
   | { readonly type: 'ask'; readonly id: number; readonly prompt: string }
+  /**
+   * A key press the page left alone that may be a canvas shortcut; `up` is sent for Space, and for a zoom key whose press
+   * was sent, when it is released, the page loses focus, or the page takes a pointer press.
+   */
+  | {
+    readonly type: 'key'
+    readonly phase: 'down' | 'up'
+    readonly key: string
+    readonly code: string
+    readonly shiftKey: boolean
+    readonly ctrlKey: boolean
+    readonly metaKey: boolean
+    readonly altKey: boolean
+    /** Whether the press is the operating system's repeat of a held key; always false for `up`. */
+    readonly repeat: boolean
+  }
+  /** A wheel event the page left to the canvas, its pointer in the frame's CSS pixels. */
+  | {
+    readonly type: 'wheel'
+    readonly clientX: number
+    readonly clientY: number
+    readonly deltaX: number
+    readonly deltaY: number
+    readonly deltaMode: number
+    readonly ctrlKey: boolean
+    readonly metaKey: boolean
+    readonly shiftKey: boolean
+  }
+  /** One step of a middle-button drag over the page, in screen coordinates. */
+  | { readonly type: 'pan'; readonly phase: 'start' | 'move' | 'end'; readonly screenX: number; readonly screenY: number }
+  /** New and changed build units of the page, and removed ids; sent only by a frame with a build. */
+  | FrameUnitsMessage
+  /** The page's units at the parent's scan; sent only by a frame with a build. */
+  | FrameScannedMessage
 
 /** One message the parent sends to the frame. */
 export type ParentMessage =
@@ -51,6 +124,14 @@ export type ParentMessage =
   | { readonly type: 'inspect'; readonly id: number; readonly x: number; readonly y: number }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: true; readonly text: string }
   | { readonly type: 'ask-result'; readonly id: number; readonly ok: false; readonly error: string }
+  /** The application theme changed; the frame sets it as `data-theme` on its root element. */
+  | { readonly type: 'theme'; readonly theme: FrameTheme }
+  /** Forward the input the page leaves to the canvas from now on; sent only to frames shown on a canvas. */
+  | { readonly type: 'forward-input' }
+  /** The board viewport changed, or null when the page now follows the frame's own size. */
+  | { readonly type: 'viewport'; readonly viewport: FrameViewport | null }
+  /** A build message, which only a frame with a build acts on. */
+  | BuildParentMessage
 
 /** Message the frame runtime posts to the parent window to ask for the port. */
 export interface FrameHello {
@@ -68,8 +149,12 @@ export interface PortHandover {
  * Install the frame runtime. Serialized into the frame; also callable directly in tests against a window object.
  * @param init - values the parent embedded.
  * @param win - the frame window.
+ * @param rewrite - the viewport unit rewriter, passed in because the runtime closes over nothing.
+ * @param build - the build runtime, passed in when `init.build` is set.
  */
-export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeof globalThis): void {
+export function artifactFrameRuntime(
+  init: FrameRuntimeInit, win: Window & typeof globalThis, rewrite: typeof rewriteViewportUnits, build?: typeof artifactBuildRuntime,
+): void {
   const queue: unknown[] = []
   let port: MessagePort | undefined
   const send = (message: unknown): void => {
@@ -148,6 +233,137 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
     configurable: true,
   })
 
+  let board = init.viewport
+  // Reads a size through the browser's own getter, found on the object or its prototype chain.
+  const own = (target: object, name: string): (() => number) => {
+    let holder: object | null = target
+    let descriptor: PropertyDescriptor | undefined
+    while (descriptor === undefined && holder !== null) {
+      descriptor = Object.getOwnPropertyDescriptor(holder, name)
+      holder = Object.getPrototypeOf(holder) as object | null
+    }
+    // A copy of the descriptor keeps the browser's getter after the property is redefined on `target`.
+    const original = Object.defineProperty({}, name, { ...descriptor })
+    return () => Number(Reflect.get(original, name, target))
+  }
+  // Make a size the page reads report the board viewport, or the browser's value without one; returns the latter.
+  const pin = (target: object, name: string, pick: (size: FrameViewport) => number): (() => number) => {
+    const read = own(target, name)
+    Object.defineProperty(target, name, { get: () => board === null ? read() : pick(board), configurable: true, enumerable: true })
+    return read
+  }
+  const frameWidth = pin(win, 'innerWidth', size => size.width)
+  const frameHeight = pin(win, 'innerHeight', size => size.height)
+  const visual = win.visualViewport
+  if (visual !== null) {
+    pin(visual, 'width', size => size.width)
+    pin(visual, 'height', size => size.height)
+  }
+  // The unit definitions live in a constructed sheet the document adopts, outside `document.styleSheets`, so the page's
+  // own sheets keep their indexes and rules. Captured before the CSSOM methods are wrapped, whose rewriting would turn
+  // `1vh` into a reference to the property being defined.
+  const page = win.document
+  const units = new win.CSSStyleSheet()
+  const replaceUnits = Reflect.get(win.CSSStyleSheet.prototype, 'replaceSync')
+  type AdoptedSheets = PropertyDescriptor & { readonly set: (this: Document, sheets: Iterable<CSSStyleSheet>) => void }
+  const adopted = Object.getOwnPropertyDescriptor(win.Document.prototype, 'adoptedStyleSheets') as AdoptedSheets
+  // A page that assigns the document's adopted sheets keeps the unit definitions among them.
+  Object.defineProperty(win.Document.prototype, 'adoptedStyleSheets', {
+    ...adopted,
+    set(this: Document, value: Iterable<CSSStyleSheet>) {
+      const sheets = this === page ? [...value] : undefined
+      adopted.set.call(this, sheets === undefined ? value : sheets.includes(units) ? sheets : [...sheets, units])
+    },
+  })
+  // A page may also remove the sheet from the adopted list in place.
+  const adoptUnits = (): void => {
+    if (!page.adoptedStyleSheets.includes(units)) page.adoptedStyleSheets = [...page.adoptedStyleSheets]
+  }
+  // One unit of each axis: a hundredth of the board viewport, or the native unit, which follows the frame.
+  const defineUnits = (): void => {
+    const unit = (length: number): string => `${String(length / 100)}px`
+    const values = board === null
+      ? { vw: '1vw', vh: '1vh', vmin: '1vmin', vmax: '1vmax' }
+      : {
+        vw: unit(board.width), vh: unit(board.height),
+        vmin: unit(Math.min(board.width, board.height)), vmax: unit(Math.max(board.width, board.height)),
+      }
+    Reflect.apply(replaceUnits, units, [`:root{${Object.entries(values).map(([axis, value]) => `--dsh-${axis}:${value}`).join(';')}}`])
+    adoptUnits()
+  }
+  defineUnits()
+  // The frame's size is read only for text that has a viewport-relative length.
+  const frameSize: FrameViewport = { get width() { return frameWidth() }, get height() { return frameHeight() } }
+  const fix = (css: string): string => rewrite(css, board ?? frameSize)
+  const fixStyle = (element: Element): void => {
+    const type = (element.getAttribute('type') ?? '').trim().toLowerCase()
+    if (type !== '' && type !== 'text/css') return
+    const text = element.textContent
+    const fixed = fix(text)
+    if (fixed !== text) element.textContent = fixed
+  }
+  const fixAttribute = (element: Element): void => {
+    const text = element.getAttribute('style')
+    const fixed = text === null ? null : fix(text)
+    if (fixed !== null && fixed !== text) element.setAttribute('style', fixed)
+  }
+  const isElement = (node: Node | null): node is Element => node?.nodeType === 1
+  const fixTree = (root: Element): void => {
+    for (const element of [root, ...root.querySelectorAll('style, [style]')]) {
+      if (element.localName === 'style') fixStyle(element)
+      fixAttribute(element)
+    }
+  }
+  const styles = new win.MutationObserver((records) => {
+    for (const record of records) {
+      const owner = record.type === 'characterData' ? record.target.parentNode : record.target
+      if (record.type === 'attributes') fixAttribute(record.target as Element)
+      else if (isElement(owner) && owner.localName === 'style') fixStyle(owner)
+      for (const node of record.addedNodes) {
+        if (isElement(node)) fixTree(node)
+      }
+    }
+    // The rewritten lengths keep their fallback while the definitions are not adopted.
+    adoptUnits()
+  })
+  const watch = (root: Node): void => {
+    styles.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] })
+  }
+  watch(win.document)
+  fixTree(win.document.documentElement)
+  const attachShadow = Reflect.get(win.Element.prototype, 'attachShadow')
+  win.Element.prototype.attachShadow = function (this: Element, options: ShadowRootInit): ShadowRoot {
+    const root = Reflect.apply(attachShadow, this, [options])
+    watch(root)
+    return root
+  }
+  // Rewrite the CSS text argument at `index` of a CSSOM method.
+  const rewriteArgument = (prototype: object, name: string, index: number): void => {
+    const method = Reflect.get(prototype, name) as (...args: unknown[]) => unknown
+    Reflect.set(prototype, name, function (this: unknown, ...args: unknown[]): unknown {
+      const text = args[index]
+      if (typeof text === 'string') args[index] = fix(text)
+      return Reflect.apply(method, this, args)
+    })
+  }
+  rewriteArgument(win.CSSStyleSheet.prototype, 'insertRule', 0)
+  rewriteArgument(win.CSSStyleSheet.prototype, 'replace', 0)
+  rewriteArgument(win.CSSStyleSheet.prototype, 'replaceSync', 0)
+  rewriteArgument(win.CSSGroupingRule.prototype, 'insertRule', 0)
+  rewriteArgument(win.CSSStyleDeclaration.prototype, 'setProperty', 1)
+  const cssText = Object.getOwnPropertyDescriptor(win.CSSStyleDeclaration.prototype, 'cssText')
+  Object.defineProperty(win.CSSStyleDeclaration.prototype, 'cssText', {
+    ...cssText,
+    set(this: CSSStyleDeclaration, value: unknown) { cssText?.set?.call(this, typeof value === 'string' ? fix(value) : value) },
+  })
+  const builder = init.build === undefined || build === undefined ? undefined : build(init.build, win, send, fix)
+  const setViewport = (viewport: FrameViewport | null): void => {
+    if (viewport?.width === board?.width && viewport?.height === board?.height) return
+    board = viewport
+    defineUnits()
+    win.dispatchEvent(new win.Event('resize'))
+  }
+
   const asks = new Map<number, { resolve: (text: string) => void; reject: (error: Error) => void }>()
   let nextAsk = 0
   const describe = (element: Element): string => {
@@ -192,6 +408,21 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
         else pending?.reject(new Error(message.error))
         return
       }
+      case 'theme':
+        win.document.documentElement.setAttribute('data-theme', message.theme)
+        return
+      case 'forward-input':
+        forwardInput()
+        return
+      case 'viewport':
+        setViewport(message.viewport)
+        return
+      case 'draft':
+      case 'build-reveal':
+      case 'build-end':
+      case 'build-scan':
+        builder?.receive(message)
+        return
     }
   }
 
@@ -223,6 +454,33 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
   win.document.addEventListener('securitypolicyviolation', (event) => {
     report('warning', `Blocked by the artifact sandbox: ${event.effectiveDirective} ${event.blockedURI || ''}`.trim())
   })
+  let measuring = false
+  let measured = ''
+  const measure = (): void => {
+    measuring = false
+    // The body is absent while the head parses and after a page removes it.
+    const body = win.document.body as HTMLElement | null
+    const height = Math.max(win.document.documentElement.scrollHeight, body?.scrollHeight ?? 0)
+    const viewport = frameHeight()
+    const key = `${String(height)}:${String(viewport)}`
+    if (key === measured) return
+    measured = key
+    send({ type: 'size', height, viewport })
+  }
+  const remeasure = (): void => {
+    if (measuring) return
+    measuring = true
+    win.setTimeout(measure, 0)
+  }
+  const resized = new win.ResizeObserver(remeasure)
+  resized.observe(win.document.documentElement)
+  win.document.addEventListener('DOMContentLoaded', () => {
+    const body = win.document.body as HTMLElement | null
+    if (body !== null) resized.observe(body)
+    remeasure()
+  })
+  win.addEventListener('load', remeasure)
+  win.addEventListener('resize', remeasure)
   win.document.addEventListener('click', (event) => {
     const target = event.target
     const anchor = target instanceof win.Element ? target.closest('a[href]') : null
@@ -234,6 +492,111 @@ export function artifactFrameRuntime(init: FrameRuntimeInit, win: Window & typeo
       if (url.origin !== base.origin) send({ type: 'open-link', url: url.href })
     }
   }, true)
+
+  /**
+   * Forward the input the page leaves to the canvas. The listeners are added when the parent asks, after the page's
+   * scripts ran, so the page's own listeners, on its window too, see each event first; a preview, which is never asked,
+   * keeps passive scrolling.
+   */
+  const forwardInput = (): void => {
+    const textless = ['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']
+    const editable = (target: EventTarget | null): boolean => {
+      if (target instanceof win.HTMLInputElement) return !textless.includes(target.type)
+      return target instanceof win.HTMLTextAreaElement || target instanceof win.HTMLSelectElement
+        || (target instanceof win.HTMLElement && target.isContentEditable)
+    }
+    const zoomKey = (event: KeyboardEvent): boolean => /^[+=_-]$/u.test(event.key) || event.code === 'NumpadAdd' || event.code === 'NumpadSubtract'
+    // A loose match of the canvas shortcuts; the parent checks each press exactly.
+    const canvasKey = (event: KeyboardEvent): boolean => {
+      if (event.altKey) return false
+      if (zoomKey(event)) return true
+      if (event.ctrlKey || event.metaKey) return false
+      if (event.shiftKey) return /^Digit[012]$/u.test(event.code) || event.key === '?'
+      // Space activates a focused control, so it pans only from elsewhere in the page.
+      if (event.key === ' ') {
+        return !(event.target instanceof win.Element
+          && event.target.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"]') !== null)
+      }
+      return event.key === 'Escape' || /^[vhc]$/iu.test(event.key) || /^Key[VHC]$/u.test(event.code)
+    }
+    const keyMessage = (event: KeyboardEvent, phase: 'down' | 'up') => ({
+      type: 'key', phase, key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+      altKey: event.altKey, repeat: phase === 'down' && event.repeat,
+    })
+    // Zoom keys whose press was forwarded and whose release was not, by physical key; a held zoom key zooms until released.
+    const heldZoom = new Map<string, ReturnType<typeof keyMessage>>()
+    win.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || editable(event.target) || !canvasKey(event)) return
+      // Ctrl/⌘ with + or - would zoom the whole application.
+      if (event.ctrlKey || event.metaKey) event.preventDefault()
+      const message = keyMessage(event, 'down')
+      if (zoomKey(event)) heldZoom.set(event.code, { ...message, phase: 'up', repeat: false })
+      send(message)
+    })
+    win.addEventListener('keyup', (event) => {
+      const release = heldZoom.get(event.code)
+      heldZoom.delete(event.code)
+      // The release repeats the press's key and modifiers, which may have changed while the key was held.
+      if (release !== undefined) send(release)
+      else if (event.key === ' ') send(keyMessage(event, 'up'))
+    })
+    // A page that loses focus never sees its held zoom keys released, and a pointer press ends a held key's zoom, so
+    // their release is sent now.
+    const releaseZoomKeys = (): void => {
+      for (const release of heldZoom.values()) send(release)
+      heldZoom.clear()
+    }
+    win.addEventListener('blur', releaseZoomKeys)
+    win.addEventListener('pointerdown', releaseZoomKeys, true)
+    /** Whether an element can scroll further along an axis in the direction of a distance. */
+    const scrollsFurther = (element: Element, vertical: boolean, distance: number): boolean => {
+      const root = element === win.document.scrollingElement
+      const overflow = vertical ? win.getComputedStyle(element).overflowY : win.getComputedStyle(element).overflowX
+      const scrollable = root ? overflow !== 'hidden' && overflow !== 'clip' : overflow === 'auto' || overflow === 'scroll'
+      if (!scrollable) return false
+      const position = vertical ? element.scrollTop : Math.abs(element.scrollLeft)
+      const end = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth
+      return distance > 0 ? position < end - 1 : position > 0
+    }
+    win.addEventListener('wheel', (event) => {
+      if (event.defaultPrevented) return
+      if (!event.ctrlKey && !event.metaKey) {
+        const sideways = event.shiftKey && event.deltaX === 0
+        const vertical = !sideways && Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+        const distance = sideways || vertical ? event.deltaY : event.deltaX
+        for (let node = event.target instanceof win.Element ? event.target : null; node !== null; node = node.parentElement) {
+          if (scrollsFurther(node, vertical, distance)) return
+        }
+      }
+      event.preventDefault()
+      send({
+        type: 'wheel', clientX: event.clientX, clientY: event.clientY, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
+        ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey,
+      })
+    }, { passive: false })
+    // Safari reports a trackpad pinch as gesture events instead of Ctrl + wheel; cancelled, it never zooms the application.
+    for (const type of ['gesturestart', 'gesturechange']) win.addEventListener(type, (event) => { event.preventDefault() })
+    let panPointer: number | undefined
+    const panMessage = (event: PointerEvent, phase: 'start' | 'move' | 'end') => ({ type: 'pan', phase, screenX: event.screenX, screenY: event.screenY })
+    win.addEventListener('pointerdown', (event) => {
+      if (event.button !== 1 || event.defaultPrevented) return
+      // Cancelling the press keeps the browser from starting its middle-button autoscroll.
+      event.preventDefault()
+      panPointer = event.pointerId
+      win.document.documentElement.setPointerCapture(event.pointerId)
+      send(panMessage(event, 'start'))
+    })
+    win.addEventListener('pointermove', (event) => {
+      if (event.pointerId === panPointer) send(panMessage(event, 'move'))
+    })
+    const endPan = (event: PointerEvent): void => {
+      if (event.pointerId !== panPointer) return
+      panPointer = undefined
+      send(panMessage(event, 'end'))
+    }
+    win.addEventListener('pointerup', endPan)
+    win.addEventListener('pointercancel', endPan)
+  }
 
   win.addEventListener('message', (event) => {
     const data = event.data as Partial<PortHandover> | null

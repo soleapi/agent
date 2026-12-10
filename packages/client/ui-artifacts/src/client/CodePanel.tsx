@@ -1,9 +1,11 @@
 /** Code of one version: read one file at a time, edit it into a user version, or compare it with another version. */
 import { useEffect, useRef, useState } from 'react'
 import type { ArtifactFileContent, ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
+import { entryOf, historyEntries } from './history.ts'
 import { Button, DiffBlock, MarkdownText, type DiffHunk } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NS } from './locales.ts'
+import { changeLabel, notesSummary, timeAgo } from './Toolbar.tsx'
 import css from './ArtifactView.module.css'
 
 /** Inputs of the code panel. */
@@ -12,7 +14,7 @@ export interface CodePanelProps extends PropsLocale<typeof NS> {
   readonly version: number
   /** The version's files; the panel opens the first. */
   readonly files: readonly [ArtifactFileContent, ...ArtifactFileContent[]]
-  /** Versions to compare with. */
+  /** The artifact's versions; the panel compares with the newest version of each other change (see {@link historyEntries}). */
   readonly history: readonly ArtifactVersionSummary[]
   /** Read another version's files. */
   readonly load: (version: number) => Promise<ReadonlyMap<string, string>>
@@ -29,7 +31,8 @@ type Compare =
   | { readonly state: 'failed'; readonly version: number }
 
 const LANGUAGES: Readonly<Record<string, string>> = {
-  html: 'html', htm: 'html', css: 'css', js: 'javascript', mjs: 'javascript', json: 'json', svg: 'xml', md: 'markdown', txt: 'text',
+  html: 'html', htm: 'html', css: 'css', js: 'javascript', mjs: 'javascript', jsx: 'jsx', tsx: 'tsx', json: 'json', svg: 'xml', md: 'markdown',
+  txt: 'text',
 }
 
 /**
@@ -49,7 +52,7 @@ export function versionDiff(before: ReadonlyMap<string, string>, after: Readonly
 
 /**
  * Show one file highlighted as a code block; edit it in place when the newest version is shown; or list every file
- * that differs from a picked version.
+ * that differs from another change the user picks, named by its notes and time rather than a version number.
  * @param props - the version, its files, history, loaders, the save action, and copy.
  * @returns the panel.
  */
@@ -87,6 +90,10 @@ export function CodePanel({ version, files, history, load, save, onEditing, t }:
     return () => { stale.abort() }
   }, [files, load, target, version])
 
+  const now = Date.now()
+  const entries = historyEntries(history)
+  const shownEntry = entryOf(entries, version)
+  const others = entries.filter(entry => entry !== shownEntry)
   const language = LANGUAGES[file.path.replace(/^.*\./su, '')] ?? 'text'
   const fence = '`'.repeat(Math.max(3, ...[...file.text.matchAll(/`+/gu)].map(match => match[0].length + 1)))
   const labels = {
@@ -118,8 +125,10 @@ export function CodePanel({ version, files, history, load, save, onEditing, t }:
             setCompare(value === '' ? { state: 'off' } : { state: 'loading', version: Number(value) })
           }}>
           <option value="">{t('compareOff')}</option>
-          {history.filter(entry => entry.version !== version).map(entry => (
-            <option key={entry.version} value={entry.version}>{t('compareWith', { version: entry.version })}</option>
+          {others.map(entry => (
+            <option key={entry.version} value={entry.version}>
+              {t('compareWith', { change: notesSummary(entry.notes, t) ?? changeLabel(entry.author, t), time: timeAgo(entry.createdAt, now, t) })}
+            </option>
           ))}
         </select>
         {save !== undefined && editing === null && compare.state === 'off' && (

@@ -12,6 +12,12 @@
       "path": "../../../vendor/cordis"
     },
     {
+      "path": "../config"
+    },
+    {
+      "path": "../../../vendor/schemastery"
+    },
+    {
       "path": "../../api/remotes/tsconfig.client.json"
     },
     {
@@ -31,6 +37,9 @@
     },
     {
       "path": "../../client/ui-sidebar"
+    },
+    {
+      "path": "../../client/ui-theme/tsconfig.client.json"
     },
     {
       "path": "../../client/ui-tool"
@@ -60,10 +69,16 @@
       "path": "../../util/crypto"
     },
     {
+      "path": "../../util/values"
+    },
+    {
       "path": "../../api/session-controller/tsconfig.client.json"
     },
     {
       "path": "../../client/ui-conversation/tsconfig.client.json"
+    },
+    {
+      "path": "../../client/ui-session-status/tsconfig.client.json"
     }
   ]
 }

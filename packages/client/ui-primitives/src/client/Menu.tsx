@@ -303,13 +303,17 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
   const positioned = !portal || anchorRef === undefined || externalAnchor !== null
   // External refs can attach after this component or replace their element
   // without changing ref identity. Publish the anchor after all refs commit.
+  // Each commit runs this effect, so it sets state only on a change: a set of
+  // the same value still schedules an update whenever the component has one
+  // pending, and React counts the updates that sync commits leave pending
+  // toward its nested-update limit (error #185).
   useEffect(() => {
     if (!open || !portal || anchorRef === undefined) {
-      setExternalAnchor(null)
+      if (externalAnchor !== null) setExternalAnchor(null)
       return
     }
     const element = anchorRef.current
-    setExternalAnchor(element)
+    if (element !== externalAnchor) setExternalAnchor(element)
     if (element === null) return
     const previous = element.style.getPropertyValue('anchor-name')
     const priority = element.style.getPropertyPriority('anchor-name')

@@ -87,6 +87,9 @@ describe('artifacts plugin', () => {
     await turn(agent)
     expect(declared(adapter.requests[0])).toEqual([])
     expect(declared(adapter.requests[1])).toEqual(TOOLS)
+    expect(adapter.requests[1]?.tools?.find(tool => tool.name === 'artifact_check')?.description).toBe(
+      'Report the errors and warnings an artifact\'s pages raised while the user viewed its newest version, such as script errors, JSX syntax errors, imports of packages that are not bundled, missing files, or requests the offline sandbox blocked.',
+    )
     const [created] = await ctx.artifacts.store.list()
     expect(created).toMatchObject({ title: 'Todo', head: 1, boards: 1, kinds: ['html'], sessionId: agent.session.id, workspace: root })
     const id = created!.id
@@ -113,6 +116,44 @@ describe('artifacts plugin', () => {
     expect(texts.at(-2)).toContain('- main "Todo": html, index.html, 1280x800 at (0, 0)')
     expect(texts.at(-1)).toMatch(new RegExp(`^- ${id} "Tasks": version 2, 1 board, updated `, 'u'))
     expect((await ctx.artifacts.store.snapshot(id)).files.find(file => file.path === 'index.html')?.text).toContain('<h1>Tasks</h1>')
+    const metas = agent.session.snapshotEvents().flatMap(event => event.type === 'tool/result' && event.data.meta !== undefined ? [event.data.meta] : [])
+    expect(metas).toEqual([
+      { id, version: 1, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 77 }], turn: 1 },
+      { id, version: 2, title: 'Tasks', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 78 }], note: 'Rename', changedFiles: 2, turn: 2 },
+    ])
+  })
+
+  it('records the turn of each Agent version and the boards an edit adds, and no turn for a call outside one', async () => {
+    const { ctx, agent, adapter } = await harness([
+      call('skill', { name: 'artifacts' }),
+      call('artifact_create', { title: 'Todo', files: [{ path: 'index.html', content: '<p>a</p>' }], note: 'Layout' }),
+    ])
+    let created: string | undefined
+    // The model writes the artifact in three calls of one turn; the edits need the id the creation returns.
+    ctx.artifacts.store.onChange((id) => {
+      if (created !== undefined) return
+      created = id
+      adapter.script.push(
+        call('artifact_edit', { id, base_version: 1, edits: [{ old_text: 'a', new_text: 'b' }], note: 'Copy' }),
+        call('artifact_edit', { id, base_version: 2, write: [{ path: 'phone.html', content: '<p>p</p>' }], note: 'Phone', boards: [
+          { id: 'main', name: 'Desktop', kind: 'html', entry: 'index.html' },
+          { id: 'phone', name: 'Phone', kind: 'html', entry: 'phone.html', width: 390, height: 844 },
+        ] }),
+        done,
+      )
+    })
+    await turn(agent)
+    const id = created!
+    expect((await ctx.artifacts.store.versions(id)).map(({ author }) => author.kind === 'agent' && [author.sessionId, author.turn]))
+      .toEqual([[agent.session.id, 1], [agent.session.id, 1], [agent.session.id, 1]])
+    const metas = agent.session.snapshotEvents().flatMap(event => event.type === 'tool/result' && event.data.meta !== undefined ? [event.data.meta] : [])
+    expect(metas).toMatchObject([{ version: 1, turn: 1 }, { version: 2, turn: 1 }, { version: 3, turn: 1, addedBoards: ['phone'] }])
+    expect(metas.map(meta => 'addedBoards' in (meta as object))).toEqual([false, false, true])
+    // The model-facing result still names the version to edit from.
+    expect(results(adapter.requests.at(-1)).at(-1)).toContain(`call artifact_edit with id ${id} and base_version 3.`)
+    const exec = { callId: brandString<ToolCallId>('call-direct'), signal: new AbortController().signal, agent } as ToolRunContext
+    await ctx.tools.get('artifact_edit')!.execute({ id, base_version: 3, title: 'Later' }, exec)
+    expect((await ctx.artifacts.store.version(id)).author).toEqual({ kind: 'agent', sessionId: agent.session.id, callId: 'call-direct' })
   })
 
   it('lays out boards left to right and pages long files', async () => {
@@ -132,6 +173,11 @@ describe('artifacts plugin', () => {
     adapter.script.push(call('artifact_read', { id: created!.id, path: 'phone.html', offset: 2, limit: 1 }), done)
     await turn(agent)
     expect(results(adapter.requests.at(-1)).at(-1)).toBe(`${created!.id} "Login", version 1 of 1, phone.html lines 2-2 of 3:\nb\nMore lines follow; read again with offset 3.`)
+  })
+
+  it('serves the board defaults the Client lays out a running call\'s boards with', async () => {
+    const { ctx } = await harness([], { defaultBoardWidth: 1024, defaultBoardHeight: 700, boardGap: 40 })
+    expect(await ctx.artifacts.boardDefaults()).toEqual({ width: 1024, height: 700, gap: 40 })
   })
 
   it('reports conflicts, bad edits, and invalid input to the model without publishing', async () => {
@@ -188,6 +234,138 @@ describe('artifacts plugin', () => {
     await expect(ctx.artifacts.delete(id)).rejects.toMatchObject({ code: 'artifacts/not-found' })
     lifetime.abort()
     await follow.return?.()
+  })
+
+  it('keeps board moves and resizes out of the version history and shows the model where boards are and their sizes', async () => {
+    const boards = [{ id: 'phone', name: 'Phone', kind: 'html', entry: 'a.html', width: 390, height: 844 }, { id: 'desktop', name: 'Desktop', kind: 'html', entry: 'b.html' }]
+    const { ctx, agent, adapter } = await harness([
+      call('skill', { name: 'artifacts' }),
+      call('artifact_create', { title: 'Login', files: [{ path: 'a.html', content: 'a' }, { path: 'b.html', content: 'b' }], boards }),
+      done,
+    ])
+    await turn(agent)
+    const [created] = await ctx.artifacts.store.list()
+    const id = created!.id
+    const lifetime = new AbortController()
+    const follow = ctx.artifacts.follow(lifetime.signal)[Symbol.asyncIterator]()
+    await follow.next()
+    expect(await ctx.artifacts.arrangeBoards(id, [{ board: 'desktop', x: 600, y: 120 }])).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    // A move reaches the library without changing the artifact's place in it.
+    expect(((await follow.next()).value as { id: string; head: number }[])[0])
+      .toMatchObject({ id, head: 1, updatedAt: created!.updatedAt, layoutRevision: 1 })
+    lifetime.abort()
+    await follow.return?.()
+    expect(await ctx.artifacts.versions(id)).toHaveLength(1)
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    const snapshot = await ctx.artifacts.snapshot(id)
+    // The snapshot carries the version as stored and the layout separately.
+    expect(snapshot.version.boards.map(board => [board.id, board.x, board.y])).toEqual([['phone', 0, 0], ['desktop', 470, 0]])
+    expect(snapshot.layout).toEqual([{ board: 'desktop', x: 600, y: 120 }])
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'tablet', x: 0, y: 0 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'phone', x: 0.5, y: 0 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [{ board: 'phone', width: 100 }])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards(id, [])).rejects.toMatchObject({ code: 'artifacts/invalid' })
+    await expect(ctx.artifacts.arrangeBoards('art_zz_0000000a', [{ board: 'phone' }])).rejects.toMatchObject({ code: 'artifacts/not-found' })
+    await expect(ctx.artifacts.layout('art_zz_0000000a')).rejects.toMatchObject({ code: 'artifacts/not-found' })
+
+    // One call moves the phone and resizes both boards for viewing.
+    expect(await ctx.artifacts.arrangeBoards(id, [
+      { board: 'phone', x: -50, y: 10, width: 430 },
+      { board: 'desktop', x: 600, y: 120, width: 1024, height: 768 },
+    ])).toEqual([{ board: 'desktop', x: 600, y: 120, width: 1024, height: 768 }, { board: 'phone', x: -50, y: 10, width: 430 }])
+    expect((await ctx.artifacts.store.get(id))?.layoutRevision).toBe(2)
+    adapter.script.push(
+      call('artifact_read', { id }),
+      call('artifact_edit', { id, base_version: 1, edits: [{ path: 'a.html', old_text: 'a', new_text: 'A' }], boards: [...boards.slice(0, 1), { ...boards[1], x: 2000 }] }),
+      call('artifact_read', { id }),
+      done,
+    )
+    await turn(agent)
+    let texts = results(adapter.requests.at(-1))
+    expect(texts.at(-3)).toContain([
+      'Boards:',
+      '- phone "Phone": html, a.html, 430x844 at (-50, 10), placed there by the user, resized by the user from its own 390x844',
+      '- desktop "Desktop": html, b.html, 1024x768 at (600, 120), placed there by the user, resized by the user from its own 1280x800',
+      'The user resized boards to view them at other sizes; a width or height you give a board in artifact_edit replaces the user\'s.',
+      'Files:',
+    ].join('\n'))
+    // The edit gives the phone's size, which drops the user's width, and the desktop board's x, which drops the user's
+    // position but keeps the user's y and size.
+    expect(texts.at(-1)).toContain([
+      'Boards:',
+      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
+      '- desktop "Desktop": html, b.html, 1024x768 at (2000, 120), resized by the user from its own 1280x800',
+    ].join('\n'))
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'desktop', width: 1024, height: 768 }, { board: 'phone', x: -50, y: 10 }])
+    expect((await ctx.artifacts.store.version(id, 2)).boards.map(board => [board.x, board.y])).toEqual([[0, 0], [2000, 120]])
+
+    const restored = await ctx.artifacts.restore(id, 1, 2)
+    expect(restored.boards.map(board => [board.id, board.x])).toEqual([['phone', 0], ['desktop', 470]])
+    expect((await ctx.artifacts.snapshot(id)).layout).toHaveLength(2)
+    // An explicit height clears only the user's height of that board.
+    adapter.script.push(call('artifact_edit', { id, base_version: 3, boards: [boards[0], { ...boards[1], height: 900 }] }), call('artifact_read', { id }), done)
+    await turn(agent)
+    texts = results(adapter.requests.at(-1))
+    expect(texts.at(-1)).toContain([
+      '- phone "Phone": html, a.html, 390x844 at (-50, 10), placed there by the user',
+      '- desktop "Desktop": html, b.html, 1024x900 at (470, 0), resized by the user from its own 1280x900',
+      'The user resized boards',
+    ].join('\n'))
+    // A y alone drops the user's position and keeps the user's x; the desktop board keeps the height version 4 gave it.
+    adapter.script.push(call('artifact_edit', { id, base_version: 4, boards: [{ ...boards[0], y: 5 }, { ...boards[1], width: 1280 }] }), call('artifact_read', { id }), done)
+    await turn(agent)
+    texts = results(adapter.requests.at(-1))
+    expect(texts.at(-1)).toContain('- phone "Phone": html, a.html, 390x844 at (-50, 5)\n- desktop "Desktop": html, b.html, 1280x900 at (470, 0)\nFiles:')
+    expect(await ctx.artifacts.layout(id)).toEqual([])
+  })
+
+  it('keeps the size and position of boards an edit restates, and places new boards beside every board shown', async () => {
+    const page = { kind: 'html', entry: 'index.html' }
+    const { ctx, agent, adapter } = await harness([
+      call('skill', { name: 'artifacts' }),
+      call('artifact_create', { title: 'Shop', files: [{ path: 'index.html', content: 'a' }, { path: 'bean.html', content: 'b' }], boards: [
+        { id: 'desktop', name: 'Desktop', ...page, width: 1280, height: 800 }, { id: 'mobile', name: 'Phone', ...page, width: 390, height: 844 },
+      ] }),
+      done,
+    ])
+    await turn(agent)
+    const id = (await ctx.artifacts.store.list())[0]!.id
+    const geometry = async () => (await ctx.artifacts.store.version(id)).boards
+      .map(board => [board.id, board.width, board.height, board.x, board.y])
+    // Renaming the boards restates them without sizes or positions; a board given only a width keeps its height and place.
+    adapter.script.push(call('artifact_edit', { id, base_version: 1, boards: [
+      { id: 'desktop', name: 'Landing desktop', ...page }, { id: 'mobile', name: 'Landing phone', ...page, width: 430 },
+    ] }), done)
+    await turn(agent)
+    expect(await geometry()).toEqual([['desktop', 1280, 800, 0, 0], ['mobile', 430, 844, 1360, 0]])
+    // New boards without positions go right of the board the user moved, one after the other.
+    await ctx.artifacts.arrangeBoards(id, [{ board: 'mobile', x: 3000, y: 900 }])
+    adapter.script.push(call('artifact_edit', { id, base_version: 2, boards: [
+      { id: 'desktop', name: 'Landing desktop', ...page }, { id: 'mobile', name: 'Landing phone', ...page },
+      { id: 'bean-desktop', name: 'Bean desktop', kind: 'html', entry: 'bean.html' },
+      { id: 'bean-mobile', name: 'Bean phone', kind: 'html', entry: 'bean.html', width: 390, height: 844 },
+    ] }), call('artifact_read', { id }), done)
+    await turn(agent)
+    expect(await geometry()).toEqual([
+      ['desktop', 1280, 800, 0, 0], ['mobile', 430, 844, 1360, 0], ['bean-desktop', 1280, 800, 3510, 0], ['bean-mobile', 390, 844, 4870, 0],
+    ])
+    expect(results(adapter.requests.at(-1)).at(-1)).toContain([
+      '- mobile "Landing phone": html, index.html, 430x844 at (3000, 900), placed there by the user',
+      '- bean-desktop "Bean desktop": html, bean.html, 1280x800 at (3510, 0)',
+      '- bean-mobile "Bean phone": html, bean.html, 390x844 at (4870, 0)',
+    ].join('\n'))
+    // A board that returns takes none of the layout the user gave it before an edit removed it.
+    await ctx.artifacts.arrangeBoards(id, [{ board: 'bean-mobile', x: -2000, y: 0, width: 600 }])
+    adapter.script.push(
+      call('artifact_edit', { id, base_version: 3, boards: [{ id: 'desktop', name: 'Landing desktop', ...page }] }),
+      call('artifact_edit', { id, base_version: 4, boards: [
+        { id: 'desktop', name: 'Landing desktop', ...page }, { id: 'bean-mobile', name: 'Bean phone', kind: 'html', entry: 'bean.html' },
+      ] }),
+      done,
+    )
+    await turn(agent)
+    expect(await geometry()).toEqual([['desktop', 1280, 800, 0, 0], ['bean-mobile', 1280, 800, 1360, 0]])
+    expect(await ctx.artifacts.layout(id)).toEqual([{ board: 'mobile', x: 3000, y: 900 }])
   })
 
   it('refuses a relative root at load', async () => {
@@ -271,6 +449,16 @@ describe('artifacts plugin', () => {
     expect(present('artifact_comments', { id: 'a' })).toMatchObject({ title: 'Read comments on a', kind: 'read' })
   })
 
+  it('asks for boards before files, so the Client draws every board while the files stream', async () => {
+    const { ctx } = await harness([])
+    const order = (name: string) => {
+      const properties = ctx.tools.get(name)?.parameters['properties']
+      return typeof properties === 'object' && properties !== null ? Object.keys(properties) : []
+    }
+    expect(order('artifact_create')).toEqual(['title', 'boards', 'files', 'note'])
+    expect(order('artifact_edit')).toEqual(['id', 'base_version', 'boards', 'edits', 'write', 'remove', 'title', 'note'])
+  })
+
   it('writes, removes, and re-lays out files, reads user versions, and pages the library', async () => {
     const two = [{ id: 'a', name: 'A', kind: 'html', entry: 'a.html' }, { id: 'b', name: 'B', kind: 'html', entry: 'b.html' }]
     const { ctx, agent, adapter } = await harness([
@@ -303,6 +491,11 @@ describe('artifacts plugin', () => {
     expect(texts.at(-2)).toContain(`Published ${pair!.id} "Pair" version 3, shown to the user beside the conversation as one board.`)
     expect(texts.at(-1)).toBe('No artifact title contains "zzz".')
     expect((await ctx.artifacts.store.snapshot(pair!.id)).files.map(file => [file.path, file.text])).toEqual([['a.html', 'a'], ['b.html', 'B'], ['c.js', 'c']])
+    const edits = agent.session.snapshotEvents().flatMap((event) => {
+      const meta = event.type === 'tool/result' ? event.data.meta : undefined
+      return typeof meta === 'object' && meta !== null && 'changedFiles' in meta ? [[meta.changedFiles, 'note' in meta]] : []
+    })
+    expect(edits).toEqual([[3, false], [0, false]])
 
     await ctx.artifacts.store.publish(solo!.id, 1, base => ({ title: base.version.title, boards: base.version.boards, files: new Map([['notes.md', '# user']]), author: { kind: 'user' } }))
     adapter.script.push(

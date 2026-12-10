@@ -167,6 +167,14 @@ describe('SegmentedControl', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('draws the default size unless asked for the small one, which a toolbar of small controls uses', () => {
+    mount('catalog')
+    expect(screen.getByRole('tablist').getAttribute('data-size')).toBe('md')
+    cleanup()
+    render(<SegmentedControl id="add" label="Add mode" value="catalog" options={OPTIONS} onChange={() => {}} size="sm" />)
+    expect(screen.getByRole('tablist').getAttribute('data-size')).toBe('sm')
+  })
+
   it('never submits a surrounding form', () => {
     const onSubmit = vi.fn((event: { preventDefault: () => void }) => { event.preventDefault() })
     render(

@@ -1,12 +1,13 @@
 /** Versioned storage, validation, conflicts, page storage, trash, and malformed records of the artifact store. */
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { applyEdits, checkPath } from '../src/edit.ts'
-import { ArtifactStore, type StoreLimits, type VersionInput } from '../src/store.ts'
-import type { ArtifactBoard } from '../src/types.ts'
+import { editBoards, layOutBoards, placeBoard, type BoardRequest } from '../src/boards.ts'
+import { ArtifactStore, type LayoutReplacement, type StoreLimits, type VersionInput } from '../src/store.ts'
+import type { ArtifactBoard, ArtifactBoardLayout } from '../src/types.ts'
 
 const LIMITS: StoreLimits = { maxFiles: 4, maxFileBytes: 64, maxVersionBytes: 128, maxBoards: 2, storageQuotaBytes: 64 }
 const AGENT = { kind: 'agent', sessionId: 's1', callId: 'c1' } as const
@@ -146,6 +147,202 @@ describe('artifact store', () => {
     expect((await s.list()).map(artifact => artifact.title)).toEqual(['A2', 'B'])
     await writeFile(join(root, 'items', first.artifact.id, 'artifact.json'), 'not json')
     expect((await s.list()).map(artifact => artifact.title)).toEqual(['B'])
+  })
+})
+
+describe('artifact board layout', () => {
+  const pair = (): VersionInput => input({ boards: [board(), board({ id: 'side', name: 'Side', x: 500 })] })
+  const replacing = (board: string, values: Partial<Omit<LayoutReplacement, 'board'>>): LayoutReplacement =>
+    ({ board, position: false, width: false, height: false, ...values })
+  const placed = (boards: readonly ArtifactBoard[], layout: readonly ArtifactBoardLayout[]) =>
+    boards.map(entry => placeBoard(entry, layout.find(candidate => candidate.board === entry.id)))
+  const positions = async (s: ArtifactStore, id: string, version?: number) => {
+    const { version: stored, layout } = await s.snapshot(id, version)
+    return placed(stored.boards, layout).map(entry => [entry.id, entry.x, entry.y])
+  }
+  const sizes = async (s: ArtifactStore, id: string) => {
+    const { version: stored, layout } = await s.snapshot(id)
+    return placed(stored.boards, layout).map(entry => [entry.id, entry.width, entry.height])
+  }
+  const move = async (s: ArtifactStore, id: string, board: string, x: number, y: number) =>
+    await s.arrange(id, [{ board, x, y }])
+
+  it('keeps moved positions for every version without publishing one, and across reopening', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    const changes: string[] = []
+    s.onChange((id) => { changes.push(id) })
+    await new Promise(resolve => setTimeout(resolve, 2))
+    expect(await move(s, artifact.id, 'side', 40, -900)).toEqual([{ board: 'side', x: 40, y: -900 }])
+    expect(await move(s, artifact.id, 'main', 1, 2)).toEqual([{ board: 'main', x: 1, y: 2 }, { board: 'side', x: 40, y: -900 }])
+    expect(changes).toEqual([artifact.id, artifact.id])
+    const record = await s.get(artifact.id)
+    expect(record?.head).toBe(1)
+    expect(record?.updatedAt).toBe(artifact.updatedAt)
+    expect([artifact.layoutRevision, record?.layoutRevision]).toEqual([0, 2])
+    expect(await s.versions(artifact.id)).toHaveLength(1)
+    const later = await s.create(input({ title: 'Later' }), {})
+    await new Promise(resolve => setTimeout(resolve, 2))
+    await move(s, artifact.id, 'main', 1, 2)
+    expect((await s.list()).map(entry => entry.id)).toEqual([later.artifact.id, artifact.id])
+    expect(await positions(s, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    expect((await s.version(artifact.id)).boards.map(entry => entry.x)).toEqual([0, 500])
+    expect(JSON.parse(await readFile(join(root, 'items', artifact.id, 'layout.json'), 'utf8'))).toEqual([{ board: 'main', x: 1, y: 2 }, { board: 'side', x: 40, y: -900 }])
+
+    const reopened = new ArtifactStore(root, LIMITS)
+    expect(await positions(reopened, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    await reopened.publish(artifact.id, 1, base => ({ ...pair(), boards: base.version.boards, title: 'Next' }))
+    expect(await positions(reopened, artifact.id)).toEqual([['main', 1, 2], ['side', 40, -900]])
+    expect(await positions(reopened, artifact.id, 1)).toEqual([['main', 1, 2], ['side', 40, -900]])
+  })
+
+  it('ignores the position of a board a version lacks and applies it again when the board returns', async () => {
+    const { store: s } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await move(s, artifact.id, 'side', 7, 8)
+    await s.publish(artifact.id, 1, () => input())
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0]])
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'side', x: 7, y: 8 }])
+    await expect(move(s, artifact.id, 'side', 1, 1)).rejects.toThrow('Version 2 has no board "side".')
+    await s.publish(artifact.id, 2, () => pair())
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0], ['side', 7, 8]])
+  })
+
+  it('drops the positions of boards a new version places explicitly', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    const unplaced = await s.publish(artifact.id, 1, () => ({ ...pair(), replaces: [replacing('side', { position: true })] }))
+    expect(await readdir(join(root, 'items', artifact.id))).not.toContain('layout.json')
+    expect(unplaced.artifact.layoutRevision).toBe(0)
+    await move(s, artifact.id, 'main', 3, 3)
+    await move(s, artifact.id, 'side', 9, 9)
+    const placed = await s.publish(artifact.id, 2, () => ({ ...pair(), replaces: [replacing('side', { position: true }), replacing('gone', { position: true }), replacing('main', {})] }))
+    expect(placed.artifact.layoutRevision).toBe(3)
+    expect((await s.get(artifact.id))?.layoutRevision).toBe(3)
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'main', x: 3, y: 3 }])
+    expect(await positions(s, artifact.id)).toEqual([['main', 3, 3], ['side', 500, 0]])
+  })
+
+  it('shows the boards of an Agent\'s edit where they are laid out, with the user\'s values the edit keeps over them', async () => {
+    const { store: s } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await s.arrange(artifact.id, [{ board: 'main', x: 40, y: -900, width: 600 }, { board: 'side', height: 300 }])
+    const page = { kind: 'html', entry: 'index.html' } as const
+    const calls: BoardRequest[][] = [
+      [{ id: 'main', name: 'Main', ...page, y: 5 }, { id: 'side', name: 'Side', ...page, width: 1000 }],
+      [{ id: 'main', name: 'Main', ...page }, { id: 'next', name: 'Next', ...page }],
+    ]
+    const defaults = { width: 1280, height: 800, gap: 80 }
+    for (const [index, boards] of calls.entries()) {
+      const before = await s.snapshot(artifact.id)
+      const shown = layOutBoards(boards, defaults, placed(before.version.boards, before.layout))
+      await s.publish(artifact.id, index + 1, base => ({
+        ...input(), ...editBoards(boards, defaults, { boards: base.version.boards, layout: base.layout }),
+      }))
+      const after = await s.snapshot(artifact.id)
+      expect(placed(after.version.boards, after.layout)).toEqual(shown)
+    }
+    expect(await sizes(s, artifact.id)).toEqual([['main', 600, 844], ['next', 1280, 800]])
+    expect(await positions(s, artifact.id)).toEqual([['main', 40, 5], ['next', 1580, 0]])
+  })
+
+  it('reads an artifact stored before board positions existed, then moves its boards', async () => {
+    const { store: s, root } = await store()
+    const id = 'art_old_0123abcd'
+    const dir = join(root, 'items', id)
+    await mkdir(join(dir, 'versions'), { recursive: true })
+    const blob = (await s.create(input(), {})).version.files[0]!
+    await writeFile(join(dir, 'artifact.json'), JSON.stringify({ id, title: 'Old', boards: 2, kinds: ['html'], head: 1, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }))
+    await writeFile(join(dir, 'versions', '1.json'), JSON.stringify({
+      artifact: id, version: 1, title: 'Old', boards: pair().boards, files: [blob], author: { kind: 'user' }, createdAt: 1,
+    }))
+    expect(await s.layout(id)).toEqual([])
+    expect(await positions(s, id)).toEqual([['main', 0, 0], ['side', 500, 0]])
+    expect((await s.get(id))?.layoutRevision).toBe(0)
+    await move(s, id, 'side', 10, 20)
+    expect(await positions(s, id)).toEqual([['main', 0, 0], ['side', 10, 20]])
+    expect(await s.get(id)).toMatchObject({ head: 1, updatedAt: 1, layoutRevision: 1 })
+  })
+
+  it('keeps the turn of an Agent version and reads Agent versions stored before turns were recorded without one', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(input({ author: { ...AGENT, turn: 3 } }), {})
+    expect((await s.version(artifact.id, 1)).author).toEqual({ ...AGENT, turn: 3 })
+    const id = 'art_old_0123abce'
+    const dir = join(root, 'items', id)
+    await mkdir(join(dir, 'versions'), { recursive: true })
+    const blob = (await s.version(artifact.id, 1)).files[0]!
+    await writeFile(join(dir, 'artifact.json'), JSON.stringify({ id, title: 'Old', boards: 1, kinds: ['html'], head: 2, pinned: false, openComments: 0, createdAt: 1, updatedAt: 1 }))
+    for (const version of [1, 2]) {
+      await writeFile(join(dir, 'versions', `${String(version)}.json`), JSON.stringify({
+        artifact: id, version, title: 'Old', boards: [board()], files: [blob], author: AGENT, createdAt: version,
+      }))
+    }
+    expect((await s.versions(id)).map(summary => summary.author)).toEqual([AGENT, AGENT])
+    // A turn that is not a positive integer makes the version unreadable, like any malformed author.
+    await writeFile(join(dir, 'versions', '2.json'), JSON.stringify({
+      artifact: id, version: 2, title: 'Old', boards: [board()], files: [blob], author: { ...AGENT, turn: 0 }, createdAt: 2,
+    }))
+    await expect(s.version(id, 2)).rejects.toThrow('is unreadable')
+  })
+
+  it('keeps resized widths and heights with positions, replaces whole entries, and reads them over the version', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    // One list saves several boards in one write.
+    expect(await s.arrange(artifact.id, [{ board: 'main', width: 1024 }, { board: 'side', x: 5, y: 6, height: 768 }]))
+      .toEqual([{ board: 'main', width: 1024 }, { board: 'side', x: 5, y: 6, height: 768 }])
+    expect((await s.get(artifact.id))?.layoutRevision).toBe(1)
+    expect(await sizes(s, artifact.id)).toEqual([['main', 1024, 844], ['side', 390, 768]])
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0], ['side', 5, 6]])
+    // An entry replaces the board's whole layout; one with only the board id drops it.
+    expect(await s.arrange(artifact.id, [{ board: 'main', height: 600 }, { board: 'side', x: 5, y: 6 }]))
+      .toEqual([{ board: 'main', height: 600 }, { board: 'side', x: 5, y: 6 }])
+    expect(await s.arrange(artifact.id, [{ board: 'main' }, { board: 'side' }])).toEqual([])
+    expect(JSON.parse(await readFile(join(root, 'items', artifact.id, 'layout.json'), 'utf8'))).toEqual([])
+    // A version that gives a size explicitly drops the user's value of that dimension only.
+    await s.arrange(artifact.id, [{ board: 'main', x: 1, y: 1, width: 900, height: 700 }, { board: 'side', width: 300 }])
+    const published = await s.publish(artifact.id, 1, () => ({ ...pair(), replaces: [replacing('main', { width: true }), replacing('side', { width: true })] }))
+    expect(published.artifact.layoutRevision).toBe(5)
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'main', x: 1, y: 1, height: 700 }])
+    await s.publish(artifact.id, 2, () => ({ ...pair(), replaces: [replacing('main', { position: true, height: true })] }))
+    expect(await s.layout(artifact.id)).toEqual([])
+  })
+
+  it('reads a layout.json written before sizes existed, then adds a size to its positions', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    await writeFile(join(root, 'items', artifact.id, 'layout.json'), JSON.stringify([{ board: 'main', x: 3, y: 4 }, { board: 'side', x: 9, y: 9 }]))
+    expect(await s.layout(artifact.id)).toEqual([{ board: 'main', x: 3, y: 4 }, { board: 'side', x: 9, y: 9 }])
+    expect(await sizes(s, artifact.id)).toEqual([['main', 390, 844], ['side', 390, 844]])
+    expect(await s.arrange(artifact.id, [{ board: 'side', x: 9, y: 9, width: 600 }])).toEqual([{ board: 'main', x: 3, y: 4 }, { board: 'side', x: 9, y: 9, width: 600 }])
+  })
+
+  it('refuses invalid layout changes and reads damaged entries as absent', async () => {
+    const { store: s, root } = await store()
+    const { artifact } = await s.create(pair(), {})
+    const invalid: unknown[] = [
+      [{ board: 'side', x: 1.5, y: 0 }], [{ board: 'side', x: 0, y: 100_001 }], [{ board: 'Side' }],
+      [{ board: 'side', x: 0, y: 0, z: 1 }], [{ board: 'side', width: 119 }], [{ board: 'side', height: 4097 }],
+      [{ board: 'side', width: 300.5 }], [{ board: 'side', x: 0 }], [], Array.from({ length: LIMITS.maxBoards + 1 }, () => ({ board: 'side' })),
+    ]
+    for (const entries of invalid) {
+      await expect(s.arrange(artifact.id, entries as ArtifactBoardLayout[])).rejects.toMatchObject({ code: 'ARTIFACT_INVALID_REQUEST' })
+    }
+    await expect(move(s, 'art_zz_0000000a', 'side', 0, 0)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(move(s, 'bad', 'side', 0, 0)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(s.layout('art_zz_0000000a')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    const file = join(root, 'items', artifact.id, 'layout.json')
+    for (const text of ['{"side":{"x":1,"y":1}}', 'null', '[{"board":"side"']) {
+      await writeFile(file, text)
+      expect(await s.layout(artifact.id)).toEqual([])
+    }
+    await writeFile(file, JSON.stringify([
+      { board: 'side', x: 1, y: 1 }, { board: 'main', x: 'a', y: 0 }, 5, { board: 'side', x: 2, y: 2 },
+      { board: 'main', x: 4 }, { board: 'main' }, { board: 'main', width: 50 },
+    ]))
+    expect(await positions(s, artifact.id)).toEqual([['main', 0, 0], ['side', 2, 2]])
+    expect(await sizes(s, artifact.id)).toEqual([['main', 390, 844], ['side', 390, 844]])
   })
 })
 

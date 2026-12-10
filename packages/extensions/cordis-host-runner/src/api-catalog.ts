@@ -447,7 +447,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: '@Remote async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>',
         description: 'Read one version with every file\'s text.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version number; the newest when omitted.' }],
-        returns: 'the record, the version, and its files.',
+        returns: 'the record, the version as stored, its files, and the user\'s board layout.',
       },
       {
         signature: '@Remote async versions(id: string): Promise<ArtifactVersionSummary[]>',
@@ -480,6 +480,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the stored bytes after the writes.',
       },
       {
+        signature: '@Remote boardDefaults(): Promise<ArtifactBoardDefaults>',
+        description: 'Read the size and spacing new boards take when a call omits them, so the Client lays out a call\'s boards while the call is still being written as the published version will lay them out.',
+        parameters: [],
+        returns: 'the default board width and height and the gap beside a board placed without `x`, in CSS pixels.',
+      },
+      {
+        signature: '@Remote async layout(id: string): Promise<ArtifactBoardLayout[]>',
+        description: 'Read the board layout the user set on the canvas.',
+        parameters: [{ name: 'id', description: 'artifact id.' }],
+        returns: 'one entry per board the user moved or resized, in board id order; it may name boards the newest version no longer has.',
+      },
+      {
+        signature: '@Remote async arrangeBoards(id: string, entries: ArtifactBoardLayout[]): Promise<ArtifactBoardLayout[]>',
+        description: 'Keep board positions and viewing sizes for every version of the artifact without publishing a version, in one write. The library is notified, so other views of the artifact read the new layout.',
+        parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'entries', description: 'one to `maxBoards` entries applied in order, each naming a board of the newest version and replacing that board\'s whole layout; an entry with only the board id drops it. Positions are integers within ±100000 given as both `x` and `y`, and sizes integers from 120 to 4096.' }],
+        returns: 'the whole layout after the change.',
+      },
+      {
         signature: '@Remote async publish(id: string, baseVersion: number, change: ArtifactUserChange): Promise<ArtifactVersion>',
         description: 'Publish a version the user changed directly, authored by the user.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'baseVersion', description: 'the version the change was made from; it must still be the newest.' }, { name: 'change', description: 'file, board, title, and note changes; the store validates paths, sizes, and boards.' }],
@@ -487,7 +505,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote async restore(id: string, version: number, baseVersion: number): Promise<ArtifactVersion>',
-        description: 'Publish an earlier version\'s title, boards, and files again as the newest version.',
+        description: 'Publish an earlier version\'s title, boards, and files again as the newest version. The board layout the user set stays in effect.',
         parameters: [{ name: 'id', description: 'artifact id.' }, { name: 'version', description: 'version to restore.' }, { name: 'baseVersion', description: 'the newest version the user saw; it must still be the newest.' }],
         returns: 'the published version, authored as a restore of `version`.',
       },
@@ -6888,11 +6906,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArtifactAuthor',
-    declaration: 'export type ArtifactAuthor = {\n    readonly kind: \'agent\';\n    readonly sessionId: string;\n    readonly callId: string;\n} | {\n    readonly kind: \'user\';\n} | {\n    readonly kind: \'restore\';\n    readonly from: number;\n};',
+    declaration: 'export type ArtifactAuthor = {\n    readonly kind: \'agent\';\n    readonly sessionId: string;\n    readonly callId: string;\n    readonly turn?: number;\n} | {\n    readonly kind: \'user\';\n} | {\n    readonly kind: \'restore\';\n    readonly from: number;\n};',
   },
   {
     name: 'ArtifactBoard',
     declaration: 'export interface ArtifactBoard {\n    readonly id: string;\n    readonly name: string;\n    readonly kind: BoardKind;\n    readonly entry: string;\n    readonly width: number;\n    readonly height: number;\n    readonly x: number;\n    readonly y: number;\n}',
+  },
+  {
+    name: 'ArtifactBoardDefaults',
+    declaration: 'export interface ArtifactBoardDefaults {\n    readonly width: number;\n    readonly height: number;\n    readonly gap: number;\n}',
+  },
+  {
+    name: 'ArtifactBoardLayout',
+    declaration: 'export interface ArtifactBoardLayout {\n    readonly board: string;\n    readonly x?: number;\n    readonly y?: number;\n    readonly width?: number;\n    readonly height?: number;\n}',
   },
   {
     name: 'ArtifactComment',
@@ -6924,11 +6950,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArtifactRecord',
-    declaration: 'export interface ArtifactRecord {\n    readonly id: ArtifactId;\n    readonly title: string;\n    readonly boards: number;\n    readonly kinds: readonly BoardKind[];\n    readonly head: number;\n    readonly sessionId?: string;\n    readonly workspace?: string;\n    readonly pinned: boolean;\n    readonly openComments: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+    declaration: 'export interface ArtifactRecord {\n    readonly id: ArtifactId;\n    readonly title: string;\n    readonly boards: number;\n    readonly kinds: readonly BoardKind[];\n    readonly head: number;\n    readonly sessionId?: string;\n    readonly workspace?: string;\n    readonly pinned: boolean;\n    readonly openComments: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly layoutRevision: number;\n}',
   },
   {
     name: 'ArtifactSnapshot',
-    declaration: 'export interface ArtifactSnapshot {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: readonly ArtifactFileContent[];\n}',
+    declaration: 'export interface ArtifactSnapshot {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: readonly ArtifactFileContent[];\n    readonly layout: readonly ArtifactBoardLayout[];\n}',
   },
   {
     name: 'ArtifactStorageWrite',
@@ -6936,7 +6962,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArtifactStore',
-    declaration: 'export class ArtifactStore {\n    constructor(private readonly root: string, private readonly limits: StoreLimits);\n    async create(input: VersionInput, origin: ArtifactOrigin): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async publish(id: string, baseVersion: number, change: (base: VersionBase) => VersionInput | Promise<VersionInput>): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async get(id: string): Promise<ArtifactRecord | undefined>;\n    async list(): Promise<ArtifactRecord[]>;\n    async version(id: string, version?: number): Promise<ArtifactVersion>;\n    async versions(id: string): Promise<ArtifactVersionSummary[]>;\n    async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>;\n    async setPinned(id: string, pinned: boolean): Promise<ArtifactRecord>;\n    async comments(id: string): Promise<ArtifactComment[]>;\n    async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>;\n    async resolveComments(id: string, commentIds: readonly string[], resolved: boolean): Promise<ArtifactComment[]>;\n    async remove(id: string): Promise<boolean>;\n    async readStorage(id: string): Promise<Record<string, string>>;\n    async writeStorage(id: string, writes: readonly ArtifactStorageWrite[]): Promise<number>;\n    onChange(listener: (id: ArtifactId) => void): () => void;\n    async appendAsk(id: string, record: object): Promise<void>;\n}',
+    declaration: 'export class ArtifactStore {\n    constructor(private readonly root: string, private readonly limits: StoreLimits);\n    async create(input: VersionInput, origin: ArtifactOrigin): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async publish(id: string, baseVersion: number, change: (base: VersionBase) => VersionInput | Promise<VersionInput>): Promise<{\n        artifact: ArtifactRecord;\n        version: ArtifactVersion;\n    }>;\n    async get(id: string): Promise<ArtifactRecord | undefined>;\n    async list(): Promise<ArtifactRecord[]>;\n    async version(id: string, version?: number): Promise<ArtifactVersion>;\n    async versions(id: string): Promise<ArtifactVersionSummary[]>;\n    async snapshot(id: string, version?: number): Promise<ArtifactSnapshot>;\n    async layout(id: string): Promise<ArtifactBoardLayout[]>;\n    async arrange(id: string, entries: readonly ArtifactBoardLayout[]): Promise<ArtifactBoardLayout[]>;\n    async setPinned(id: string, pinned: boolean): Promise<ArtifactRecord>;\n    async comments(id: string): Promise<ArtifactComment[]>;\n    async addComment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>;\n    async resolveComments(id: string, commentIds: readonly string[], resolved: boolean): Promise<ArtifactComment[]>;\n    async remove(id: string): Promise<boolean>;\n    async readStorage(id: string): Promise<Record<string, string>>;\n    async writeStorage(id: string, writes: readonly ArtifactStorageWrite[]): P /* …truncated — full shape in source */',
   },
   {
     name: 'ArtifactUserChange',
@@ -7125,6 +7151,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'BoardKind',
     declaration: 'export type BoardKind = \'html\' | \'svg\' | \'markdown\';',
+  },
+  {
+    name: 'Box',
+    declaration: 'export interface Box {\n    readonly x: number;\n    readonly y: number;\n    readonly width: number;\n    readonly height: number;\n}',
   },
   {
     name: 'BoxProps',
@@ -9021,6 +9051,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'KvUnitDescriptor',
     declaration: 'export interface KvUnitDescriptor {\n    readonly name: string;\n    readonly version: number;\n    readonly tables: readonly string[];\n    readonly hasGlobal: boolean;\n    readonly layout?: \'single\' | \'per-record\';\n    readonly compatibleVersions?: readonly number[];\n}',
+  },
+  {
+    name: 'LayoutReplacement',
+    declaration: 'export interface LayoutReplacement {\n    readonly board: string;\n    readonly position: boolean;\n    readonly width: boolean;\n    readonly height: boolean;\n}',
   },
   {
     name: 'LlmAdapter',
@@ -12316,11 +12350,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'VersionBase',
-    declaration: 'export interface VersionBase {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: ReadonlyMap<string, string>;\n}',
+    declaration: 'export interface VersionBase {\n    readonly artifact: ArtifactRecord;\n    readonly version: ArtifactVersion;\n    readonly files: ReadonlyMap<string, string>;\n    readonly layout: ReadonlyMap<string, ArtifactBoardLayout>;\n}',
   },
   {
     name: 'VersionInput',
-    declaration: 'export interface VersionInput {\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: ReadonlyMap<string, string>;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n}',
+    declaration: 'export interface VersionInput {\n    readonly title: string;\n    readonly boards: readonly ArtifactBoard[];\n    readonly files: ReadonlyMap<string, string>;\n    readonly author: ArtifactAuthor;\n    readonly note?: string;\n    readonly replaces?: readonly LayoutReplacement[];\n}',
   },
   {
     name: 'ViewerPluginAccess',
