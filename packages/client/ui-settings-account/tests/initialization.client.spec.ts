@@ -56,7 +56,7 @@ it.each(['accepted', 'refused', 'disconnected', 'pending'] as const)('initialize
     },
     remote: {
       $on: () => () => {},
-      session: { initializeDefaultModel },
+      models: { initializeDefaultModel },
       account: { getProfile: async () => ({ ok: true, value: null }), getBalance: async () => ({ ok: true, value: null }) },
       $stream: () => ({
         signal: abort.signal, dispose: () => { abort.abort(); release.resolve(undefined) },

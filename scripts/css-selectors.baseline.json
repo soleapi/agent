@@ -64,13 +64,6 @@
       ".text :global(.textLayer) > :not(:global(.markedContent))": 1
     }
   },
-  "packages/client/ui-sidebar/src/client/SidebarRoot.module.css": {
-    "has-outside-subject": {
-      ".panelEntry:has(:focus-visible) .panelUnpin": 1,
-      ".panelEntry:has(.panelUnpin):has(:focus-visible) .panelTrailing": 1,
-      ".panelEntry:has(.panelUnpin):hover .panelTrailing": 1
-    }
-  },
   "packages/client/ui-tool/src/client/tool/components/ToolRow.module.css": {
     "has-outside-subject": {
       ".row:not([aria-expanded=\"true\"]):has(.fileTargetLink:hover) .diffAdded": 1,

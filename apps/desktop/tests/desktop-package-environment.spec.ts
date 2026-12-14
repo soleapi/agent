@@ -7,6 +7,7 @@ import { resolveWindowsPackageSettings } from '../scripts/windows-package-settin
 
 const WINDOWS = { platform: 'win32', arch: 'x64' } as const
 const MACOS = { platform: 'darwin', arch: 'arm64' } as const
+const LINUX = { platform: 'linux', arch: 'x64' } as const
 const POLICY = { DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN: 'https://policy.example.com',
   DSH_DESKTOP_MANDATORY_UPDATE_CONFIG: JSON.stringify({ allowedAuthOrigins: ['https://login.example.com'] }) }
 const RELEASE = { ...POLICY, DSH_DESKTOP_APP_ID: 'com.example.desktop', DOWNLOAD_TEST_ORIGIN: 'https://updates.example.com',
@@ -23,6 +24,23 @@ async function withDirectory(action: (directory: string) => Promise<void>): Prom
 }
 
 describe('Desktop local packaging configuration', () => {
+  it('rejects unsupported packaging platforms', () => {
+    // @ts-expect-error JavaScript callers can supply unsupported platforms.
+    expect(() => loadDesktopPackageEnvironment('freebsd', {}, '.')).toThrow('Unsupported Desktop packaging platform: freebsd')
+  })
+
+  it('loads the Linux release file and rejects a Linux update feed', async () => {
+    await withDirectory(async (directory) => {
+      await writeFile(join(directory, '.env.linux'), 'DSH_DESKTOP_NPM_REGISTRY=https://registry.npmmirror.com\n')
+      const selected = loadDesktopPackageEnvironment('linux', {}, directory)
+      expect(selected).toEqual({ DSH_DESKTOP_NPM_REGISTRY: 'https://registry.npmmirror.com', DSH_DESKTOP_APP_ID: 'com.soleapi.agent' })
+      expect(() => { validateDesktopPackageEnvironment(selected, LINUX, { unsigned: true }) }).not.toThrow()
+      expect(() => { validateDesktopPackageEnvironment(selected, LINUX) }).toThrow(/unsupported target linux-x64/u)
+      await writeFile(join(directory, '.env.linux'), 'DSH_DESKTOP_MACOS_PACK_CONCURRENCY=4\n')
+      expect(() => loadDesktopPackageEnvironment('linux', {}, directory)).toThrow(/unsupported setting DSH_DESKTOP_MACOS_PACK_CONCURRENCY/u)
+    })
+  })
+
   it('loads file-owned compression and defaults to fast Windows archive compression', async () => {
     expect(resolveWindowsPackageSettings({}).compressionLevel).toBe(3)
     await withDirectory(async (directory) => {

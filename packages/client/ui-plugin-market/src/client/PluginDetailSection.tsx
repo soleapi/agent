@@ -1,5 +1,5 @@
 /** A market entry's long description: the Markdown document the Host reads for one listed version. */
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import { DetailDocument, detailDocumentState, useDetailDocumentLabels, type MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { detailKey, type DetailFace, type DetailFailureKind, type DetailRequest } from './market-store.ts'
@@ -56,6 +56,7 @@ export function PluginDetailSection(props: PluginDetailSectionProps): ReactNode 
     : state === undefined || state.status === 'loading'
       ? state
       : { status: 'ready', markdown: markdown === undefined || markdown.trim() === '' ? undefined : markdown })
+  const retry = useCallback(() => { retryDetail(request, language) }, [retryDetail, request, language])
   if (shown.status === 'none') return <p className={css.documentEmpty}>{t('detailEmpty')}</p>
-  return <DetailDocument state={shown} labels={labels} images={images} height="content" onRetry={() => { retryDetail(request, language) }} />
+  return <DetailDocument state={shown} labels={labels} images={images} height="content" onRetry={retry} />
 }

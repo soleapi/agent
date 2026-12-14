@@ -42,10 +42,10 @@ export function desktopClientMetadata(locale: string): DesktopClientMetadata {
  * @param client - identity sampled for this request.
  * @returns the client headers; the bundle ID is intentionally empty.
  */
-export function desktopClientHeaders(platform: 'darwin' | 'win32', client: DesktopClientMetadata): Record<string, string> {
+export function desktopClientHeaders(platform: 'darwin' | 'win32' | 'linux', client: DesktopClientMetadata): Record<string, string> {
   return {
     'x-client-bundle-id': '',
-    'x-client-platform': platform === 'win32' ? 'desktop-win' : 'desktop-mac',
+    'x-client-platform': { darwin: 'desktop-mac', linux: 'desktop-linux', win32: 'desktop-win' }[platform],
     'x-client-version': client.version,
     'x-client-locale': client.locale.toLowerCase().split(/[-_]/)[0] === 'zh' ? 'zh_CN' : 'en_US',
     'x-client-timezone-offset': String(client.timezoneOffsetSeconds),

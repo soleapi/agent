@@ -1,5 +1,5 @@
 /** Account settings page: identity, wallet, token activity, usage overview, and top models. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { AccountDetails, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { PropsRuntime, PropsLocale, InjectFace, HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -95,17 +95,23 @@ export function AccountSection({
   const expiration = state?.expiresAt
   const expiresSoon = expiration !== undefined && expiration * 1000 - Date.now() < 3 * 86_400_000
   const signedIn = state?.status === 'credential-stored'
-  const run = async (action: () => Promise<void>) => {
+  const run = useCallback(async (action: () => Promise<void>): Promise<void> => {
     setBusy(true)
     setFailed(false)
     try { await action() } catch { setFailed(true) } finally { setBusy(false) }
-  }
+  }, [])
   const requestSignOut = async () => {
     setBusy(true)
     try { setSignOutImpact(await hasRunningAccountTasks()) }
     catch (_error) { setSignOutImpact('unknown') }
     finally { setBusy(false) }
   }
+  const attemptId = attempt?.id
+  const openSignIn = useCallback((): void => { void run(start) }, [run, start])
+  const cancelAttempt = useCallback((): void => {
+    if (attemptId !== undefined) void run(() => cancel(attemptId))
+  }, [attemptId, cancel, run])
+  const closeSignOut = useCallback((): void => { setSignOutImpact(undefined) }, [])
   if (!signedIn && !active) return (
     <section className={css.signedOut} aria-label={t('nav')}>
       <div className={css.signedOutCopy}>
@@ -115,7 +121,7 @@ export function AccountSection({
         </span>
       </div>
       <Button variant="primary" disabled={busy || state === undefined}
-        onClick={() => { void run(start) }}>{t('signInSoleapi')}</Button>
+        onClick={openSignIn}>{t('signInSoleapi')}</Button>
     </section>
   )
   const name = profile?.name ?? profile?.contact ?? null
@@ -153,7 +159,7 @@ export function AccountSection({
         {attempt.authorizeUrl && <a className={css.outlineButton} href={authorizeUrlWithTheme(attempt.authorizeUrl, colorScheme)}
           target="_blank" rel="noreferrer">{t('open')}</a>}
         <Button variant="outline" disabled={busy || attempt.phase === 'committing'}
-          onClick={() => { void run(() => cancel(attempt.id)) }}>{t('cancel')}</Button>
+          onClick={cancelAttempt}>{t('cancel')}</Button>
       </div>}
 
       {expiresSoon && <p className={css.notice} role="status">{t('expiresSoon')}</p>}
@@ -170,7 +176,7 @@ export function AccountSection({
       {usage !== undefined && <TopModels period={usage.last30d} t={t} />}
 
       {signedIn && signOutImpact !== undefined && <SignOutDialog running={signOutImpact} signOut={signOut}
-        close={() => { setSignOutImpact(undefined) }} t={t} />}
+        close={closeSignOut} t={t} />}
     </section>
   )
 }

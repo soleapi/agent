@@ -1,0 +1,105 @@
+{
+  "brand_rewrites": [
+    [
+      "\\bthe DeepSeek Harness\\b",
+      "SoleAPI Agent"
+    ],
+    [
+      "\\bThe DeepSeek Harness\\b",
+      "SoleAPI Agent"
+    ],
+    [
+      "\\bDeepSeek Harness\\b",
+      "SoleAPI Agent"
+    ],
+    [
+      "(?<![-/@\\w])dsh (?=(CLI|web|Web|launcher)\\b)",
+      "sole "
+    ],
+    [
+      "(?<![-/@\\w.])DSH(?![-\\w])",
+      "SoleAPI Agent"
+    ]
+  ],
+  "removed_package_dirs": [
+    "apps/desktop-publisher",
+    "packages/account/deepseek-auth",
+    "packages/account/deepseek-chat-import",
+    "packages/client/product-analytics",
+    "packages/client/ui-account-notifications",
+    "packages/client/ui-settings-models",
+    "packages/experimental/client-ui-cot-translation",
+    "packages/experimental/client-ui-read-aloud",
+    "packages/experimental/cot-translation-bundle",
+    "packages/experimental/deepseek-chat-import",
+    "packages/experimental/plugin-market-bundle",
+    "packages/experimental/read-aloud",
+    "packages/experimental/read-aloud-bundle",
+    "packages/experimental/speech-to-text-deepseek",
+    "packages/experimental/text-to-speech",
+    "packages/experimental/text-to-speech-deepseek",
+    "packages/experimental/translator",
+    "packages/host/product-telemetry-otel",
+    "packages/llm/deepseek-llm-api-extensions",
+    "packages/llm/llm-deepseek",
+    "packages/llm/llm-deepseek-account",
+    "packages/llm/llm-deepseek-api-key",
+    "packages/llm/plugin-package-inventory-deepseek",
+    "packages/session/session-log-deepseek",
+    "packages/session/session-telemetry-otel",
+    "packages/telemetry/host-environment",
+    "packages/telemetry/otel",
+    "packages/web/web-deepseek-api",
+    "packages/web/web-search-deepseek"
+  ],
+  "removed_package_names": [
+    "@deepseek-ai/dsh-client-product-analytics",
+    "@deepseek-ai/dsh-client-ui-account-notifications",
+    "@deepseek-ai/dsh-client-ui-read-aloud",
+    "@deepseek-ai/dsh-client-ui-settings-models",
+    "@deepseek-ai/dsh-deepseek-auth",
+    "@deepseek-ai/dsh-deepseek-chat-import",
+    "@deepseek-ai/dsh-deepseek-llm-api-extensions",
+    "@deepseek-ai/dsh-desktop-publisher",
+    "@deepseek-ai/dsh-experimental-client-ui-cot-translation",
+    "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    "@deepseek-ai/dsh-experimental-translator",
+    "@deepseek-ai/dsh-host-environment",
+    "@deepseek-ai/dsh-host-product-telemetry-otel",
+    "@deepseek-ai/dsh-llm-deepseek",
+    "@deepseek-ai/dsh-llm-deepseek-account",
+    "@deepseek-ai/dsh-llm-deepseek-api-key",
+    "@deepseek-ai/dsh-otel",
+    "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
+    "@deepseek-ai/dsh-read-aloud",
+    "@deepseek-ai/dsh-read-aloud-bundle",
+    "@deepseek-ai/dsh-session-log-deepseek",
+    "@deepseek-ai/dsh-session-telemetry-otel",
+    "@deepseek-ai/dsh-speech-to-text-deepseek",
+    "@deepseek-ai/dsh-text-to-speech",
+    "@deepseek-ai/dsh-text-to-speech-deepseek",
+    "@deepseek-ai/dsh-web-deepseek-api",
+    "@deepseek-ai/dsh-web-search-deepseek"
+  ],
+  "removed_trees": [
+    ".agents",
+    ".claude/commands",
+    "benchmarks",
+    "python",
+    "snapshots",
+    "website",
+    "scripts/dependency-catalog",
+    "scripts/tests",
+    "docs"
+  ],
+  "removed_file_globs": [
+    "README.md",
+    "README.zh.md",
+    "README.i18n.yaml"
+  ],
+  "kept_paths": [
+    "docs/upgrade-guide",
+    "vendor"
+  ]
+}

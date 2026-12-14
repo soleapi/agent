@@ -30,6 +30,9 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../core/session-store"
+    },
+    {
       "path": "../protocol"
     },
     {
@@ -61,6 +64,9 @@
     },
     {
       "path": "../../mcp/mcp-manager"
+    },
+    {
+      "path": "../../preset/agent-preset-registry"
     },
     {
       "path": "../../util/timeout"

@@ -1,0 +1,6 @@
+- insert:
+    # SoleAPI Agent: off. Upstream's endpoint polls harness.deepseek.com with an
+    # anonymous user id, and nothing in the fork reads remote configuration yet.
+    - id: remote-config
+      name: '@deepseek-ai/dsh-remote-config'
+      disabled: true

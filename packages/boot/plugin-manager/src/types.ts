@@ -199,6 +199,15 @@ export interface InstallBundleOptions {
   approvedBuilds?: string[]
 }
 
+/** What one bundle listing covers. */
+export interface ListBundlesOptions {
+  /**
+   * Package names to list; absent, every bundle. Each listed record equals its record in the full listing, other
+   * bundles' files are not read, and a name the full listing does not list is omitted.
+   */
+  readonly names?: readonly string[]
+}
+
 /**
  * Why a spec was refused before anything installed: `invalid-spec` for anything but a package name with an optional
  * version, `not-reviewed` for a name SoleAPI did not review, `not-found` for a reviewed plugin SoleAPI does not offer

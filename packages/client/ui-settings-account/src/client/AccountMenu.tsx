@@ -1,5 +1,5 @@
 /** Sidebar account entry, its menu, and the locally authoritative sign-out action. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Button, Toast, Menu, MenuItemButton, IconChevronsUpDownOutlineRegular, IconEllipsisOutlineMedium,
   IconPaperPlaneOutlineRegular, IconSettingsOutlineRegular, IconUserOutlineRegular,
@@ -53,23 +53,38 @@ export function AccountMenu({
   const trigger = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   const [signOutImpact, setSignOutImpact] = useState<boolean | 'unknown'>()
-  const requestSignOut = async () => {
+  const requestSignOut = useCallback(async (): Promise<void> => {
     setBusy(true)
     try { setSignOutImpact(await hasRunningAccountTasks()); setOpen(false) }
     catch (_error) { setSignOutImpact('unknown'); setOpen(false) }
     finally { setBusy(false) }
-  }
+  }, [hasRunningAccountTasks])
   // The plugin's start publishes `loginFailed` before it rejects, so the dialog owns the report.
-  const beginSignIn = (): void => { setOpen(false); void start().catch(() => undefined) }
-  const openSection = (section?: string): void => { setOpen(false); trigger.current?.focus(); openSettings(section) }
+  const beginSignIn = useCallback((): void => { setOpen(false); void start().catch(() => undefined) }, [start])
+  const openSection = useCallback((section?: string): void => {
+    setOpen(false); trigger.current?.focus(); openSettings(section)
+  }, [openSettings])
+  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const selectSignedOutItem = useCallback((id: string): void => {
+    if (id === 'settings') openSection()
+    else if (id === 'contact') { setOpen(false); contactUs() }
+    else beginSignIn()
+  }, [beginSignIn, contactUs, openSection])
+  const openAccountSection = useCallback((): void => { openSection(ACCOUNT_SECTION) }, [openSection])
+  const openSettingsSection = useCallback((): void => { openSection() }, [openSection])
+  const contact = useCallback((): void => { setOpen(false); contactUs() }, [contactUs])
+  const selectSignOut = useCallback((): void => { void requestSignOut() }, [requestSignOut])
+  const dismissExpiryNotice = useCallback((): void => { setExpiryNotice(false) }, [])
+  const closeSignIn = useCallback((): void => { showLogin(false) }, [showLogin])
+  const closeSignOut = useCallback((): void => { setSignOutImpact(undefined) }, [])
   const shortcut = settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }
   const dialogs = <>
-    {expiryNotice && <Toast text={t('sessionExpired')} onDone={() => { setExpiryNotice(false) }} />}
+    {expiryNotice && <Toast text={t('sessionExpired')} onDone={dismissExpiryNotice} />}
     {account.loginVisible && <SignInDialog account={account} colorScheme={colorScheme}
       start={start} cancel={cancel} t={t}
-      close={() => { showLogin(false) }} />}
+      close={closeSignIn} />}
     {signedIn && signOutImpact !== undefined && <SignOutDialog running={signOutImpact} signOut={signOut}
-      close={() => { setSignOutImpact(undefined) }} t={t} />}
+      close={closeSignOut} t={t} />}
   </>
 
   if (!signedIn) {
@@ -80,12 +95,8 @@ export function AccountMenu({
         { id: 'contact', label: t('contactUs'), icon: <IconPaperPlaneOutlineRegular size={14} /> },
         { id: 'signin', label: t('signInSoleapi'), icon: <IconUserOutlineRegular size={14} /> },
       ]}
-      onClose={() => { setOpen(false) }}
-      onSelect={(id) => {
-        if (id === 'settings') openSection()
-        else if (id === 'contact') { setOpen(false); contactUs() }
-        else beginSignIn()
-      }} />
+      onClose={closeMenu}
+      onSelect={selectSignedOutItem} />
     const more = <button ref={trigger} type="button" className={css.more} aria-label={t('menu')} aria-haspopup="menu"
       aria-expanded={open} onClick={() => { setOpen(value => !value) }}><IconEllipsisOutlineMedium size={14} /></button>
     return <div className={css.root}>
@@ -127,7 +138,7 @@ export function AccountMenu({
           <IconChevronsUpDownOutlineRegular size={16} className={css.chevron} />
         </>}
       </button>}
-      onClose={() => { setOpen(false) }}>
+      onClose={closeMenu}>
       <div className={css.menuHeader}>
         <span className={css.menuAvatar}><AccountAvatar avatar={account.avatar} avatarFailed={avatarFailed} name={name} /></span>
         <span className={css.menuIdentity}>
@@ -135,16 +146,16 @@ export function AccountMenu({
           {profile?.contact !== null && profile?.contact !== undefined && <span className={css.menuContact}>{profile.contact}</span>}
         </span>
       </div>
-      <MenuItemButton separatorBefore icon={<UsageIcon />} onSelect={() => { openSection(ACCOUNT_SECTION) }}>
+      <MenuItemButton separatorBefore icon={<UsageIcon />} onSelect={openAccountSection}>
         {t('accountAndUsage')}
       </MenuItemButton>
-      <MenuItemButton icon={<IconSettingsOutlineRegular size={14} />} {...shortcut} onSelect={() => { openSection() }}>
+      <MenuItemButton icon={<IconSettingsOutlineRegular size={14} />} {...shortcut} onSelect={openSettingsSection}>
         {t('settings')}
       </MenuItemButton>
-      <MenuItemButton icon={<IconPaperPlaneOutlineRegular size={14} />} onSelect={() => { setOpen(false); contactUs() }}>
+      <MenuItemButton icon={<IconPaperPlaneOutlineRegular size={14} />} onSelect={contact}>
         {t('contactUs')}
       </MenuItemButton>
-      <MenuItemButton separatorBefore icon={<LogoutIcon />} disabled={busy} onSelect={() => { void requestSignOut() }}>
+      <MenuItemButton separatorBefore icon={<LogoutIcon />} disabled={busy} onSelect={selectSignOut}>
         {t('signOut')}
       </MenuItemButton>
     </Menu>

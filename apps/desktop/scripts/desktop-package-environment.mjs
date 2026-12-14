@@ -20,11 +20,11 @@ const MACOS_SETTING = /^(?:DSH_DESKTOP_MACOS_(?:SIGNING_IDENTITY|TEAM_ID|SIGNATU
 const AMBIENT_RELEASE_SETTING = /^(?:DSH_DESKTOP_(?:APP_ID|WINDOWS_.*|MACOS_.*)|APPLE_.*|(?:WIN_)?CSC_.*)$/iu
 
 /**
- * Select local macOS test defaults without reading dotenv files or inheriting release settings.
+ * Select local unsigned build defaults without reading dotenv files or inheriting release settings.
  * @param {NodeJS.ProcessEnv} environment Parent environment, retained for build tools and networking.
  * @returns {NodeJS.ProcessEnv} Unsigned build environment with the standard application identifier and no update policy.
  */
-export function localMacOSPackageEnvironment(environment = process.env) {
+export function localUnsignedPackageEnvironment(environment = process.env) {
   return {
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => !AMBIENT_RELEASE_SETTING.test(name))),
     DSH_DESKTOP_APP_ID: 'com.soleapi.agent',
@@ -37,7 +37,7 @@ export function localMacOSPackageEnvironment(environment = process.env) {
  * PACKAGE_MACOS_ZIP_COMPRESSION_LEVEL overrides the Mac file setting with 3 or 7; an empty value is invalid.
  * Any defined Mac ZIP override rejects Windows, including an empty value; nonempty Windows overrides reject macOS.
  * PACKAGE_WINDOWS_COMPRESSION_LEVEL selects 3 or 7 for Windows workflow builds; blank retains the file setting.
- * @param {'win32' | 'darwin'} platform Target platform.
+ * @param {'win32' | 'darwin' | 'linux'} platform Target platform.
  * @param {NodeJS.ProcessEnv} environment Parent environment, retained only for unrelated build tools.
  * @param {string} appRoot Desktop application directory; relative credential paths resolve here.
  * @param {{ unsigned?: boolean, prepareOnly?: boolean }} options Explicit packaging mode.
@@ -45,7 +45,7 @@ export function localMacOSPackageEnvironment(environment = process.env) {
  */
 export function loadDesktopPackageEnvironment(platform, environment = process.env, appRoot = APP_ROOT, options = {}) {
   if (platform === 'win32' && options.unsigned) {
-    return localMacOSPackageEnvironment(environment)
+    return localUnsignedPackageEnvironment(environment)
   }
   const compression = environment.PACKAGE_WINDOWS_COMPRESSION_LEVEL
   if (compression !== undefined && compression !== '') {
@@ -58,9 +58,11 @@ export function loadDesktopPackageEnvironment(platform, environment = process.en
     if (platform !== 'darwin') throw new Error('desktop package: PACKAGE_MACOS_ZIP_COMPRESSION_LEVEL requires macOS')
     if (!['3', '7'].includes(zipCompression)) throw new Error('desktop package: workflow ZIP compression must be 3 or 7')
   }
-  const path = join(appRoot, platform === 'win32' ? '.env.windows' : '.env.macos')
+  const files = { win32: '.env.windows', linux: '.env.linux', darwin: '.env.macos' }
+  if (!Object.hasOwn(files, platform)) throw new Error(`Unsupported Desktop packaging platform: ${platform}`)
+  const path = join(appRoot, files[platform])
   const platformSetting = platform === 'win32' ? WINDOWS_SETTING : MACOS_SETTING
-  const settings = readSettings(path, name => SHARED_SETTING.test(name) || platformSetting.test(name))
+  const settings = readSettings(path, name => SHARED_SETTING.test(name) || (platform !== 'linux' && platformSetting.test(name)))
   if (compression !== undefined && compression !== '') settings.DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL = compression
   if (zipCompression !== undefined) {
     settings.DSH_DESKTOP_MACOS_ZIP_COMPRESSION_LEVEL = zipCompression
@@ -85,7 +87,7 @@ function requireReadableFile(environment, name) {
 /**
  * Validate the packaging mode before preparation without invoking a token or Apple's services.
  * @param {NodeJS.ProcessEnv} environment Selected local defaults or file-owned release settings.
- * @param {{ platform: 'win32' | 'darwin', arch: string }} target Selected release target.
+ * @param {{ platform: 'win32' | 'darwin' | 'linux', arch: string }} target Selected release target.
  * @param {{ unsigned?: boolean, prepareOnly?: boolean, skipNotarization?: boolean }} options Explicit packaging mode.
  * @returns {void}
  */
@@ -93,6 +95,11 @@ export function validateDesktopPackageEnvironment(environment, target, options =
   resolveDesktopTargetBuildPaths(environment, target.platform, target.arch)
   resolveDesktopAppId(environment)
   resolveNpmRegistry(environment)
+  if (target.platform === 'linux') {
+    // The update feed serves macOS and Windows only, so a Linux release build fails here.
+    if (!options.unsigned) resolveDesktopAutoUpdateConfig(environment, target.platform, target.arch)
+    return
+  }
   if (target.platform === 'darwin') resolveMacOSPackageSettings(environment)
   else resolveWindowsPackageSettings(environment)
   if (!options.prepareOnly && (!options.unsigned || (target.platform === 'win32' && environment.SOLEAPI_AGENT_RELEASE_REPOSITORY !== undefined))) {

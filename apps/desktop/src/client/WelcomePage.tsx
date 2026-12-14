@@ -1,5 +1,5 @@
 /** Desktop welcome presentation; account and credential operations stay in the preload. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.tsx'
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
@@ -120,9 +120,10 @@ export function Welcome({ api }: { api: WelcomeApi }) {
   const heading = page === 'entry' ? 'welcome-heading' : 'auth-status'
   const status = page === 'entry' ? 'idle' : failed ? 'failed' : 'busy'
   const brandWord = m.welcomeBrand.split(' ')[0] ?? m.welcomeBrand
+  const dismissExpiry = useCallback((): void => { setExpiryNotice(false) }, [])
 
   return <>
-    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiry} />}
     <AsciiField pattern={status === 'idle' ? 'ribbon' : status === 'busy' ? 'vortex' : 'planet'}
       palette={status === 'failed' ? 'ember' : 'sapphire'} word={brandWord} />
     <div className="titlebar" aria-hidden="true" />
