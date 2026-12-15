@@ -1,5 +1,5 @@
 /** Discover: search one plugin market index, read an entry's page, and install or update a version. */
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCodeOutlineRegular, IconCopyOutlineRegular,
   IconEllipsisOutlineRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular,
@@ -115,6 +115,21 @@ interface EntryCallbacks {
   readonly onOpenInstalled: () => void
 }
 
+/** Update to one target version. */
+function UpdateAction({ target, title, t, onUpdate }: {
+  readonly target: MarketListingVersion
+  readonly title: string
+  readonly t: Translate
+  readonly onUpdate: (version: MarketListingVersion) => void
+}): ReactNode {
+  const update = useCallback((): void => { onUpdate(target) }, [onUpdate, target])
+  return (
+    <Button variant="outline" size="sm" aria-label={t('updateTitle', { name: title, version: target.version })} onClick={update}>
+      {t('update')}
+    </Button>
+  )
+}
+
 /** The one action an entry offers in its current state; Install chooses its default version, and Update its update target. */
 function EntryAction({ entry, title, t, onInstall, onUpdate, onOpenInstalled }: {
   readonly entry: MarketListingEntry
@@ -123,15 +138,9 @@ function EntryAction({ entry, title, t, onInstall, onUpdate, onOpenInstalled }: 
 } & EntryCallbacks): ReactNode {
   const { status } = entry.installation
   const target = updateTarget(entry)
-  if (target !== undefined) {
-    return (
-      <Button variant="outline" size="sm" aria-label={t('updateTitle', { name: title, version: target.version })}
-        onClick={() => { onUpdate(target) }}>
-        {t('update')}
-      </Button>
-    )
-  }
   const version = presentedVersion(entry)
+  const install = useCallback((): void => { onInstall(version) }, [onInstall, version])
+  if (target !== undefined) return <UpdateAction target={target} title={title} t={t} onUpdate={onUpdate} />
   if (status !== 'not-installed') {
     return (
       <Button variant="ghost" size="sm" className={css.installed} icon={<IconCheckOutlineRegular size={13} />}
@@ -149,7 +158,7 @@ function EntryAction({ entry, title, t, onInstall, onUpdate, onOpenInstalled }: 
       </Tooltip>
     )
   }
-  return <Button variant="primary" size="sm" aria-label={t('installTitle', { name: title })} onClick={() => { onInstall(version) }}>{t('install')}</Button>
+  return <Button variant="primary" size="sm" aria-label={t('installTitle', { name: title })} onClick={install}>{t('install')}</Button>
 }
 
 /**
@@ -213,6 +222,8 @@ function VersionRow({ entry, version, title, t, language, onInstall, onUpdate }:
   const current = entry.installation.installedVersion === version.version
   const { compatibility } = version
   const accepted = installable(compatibility)
+  const update = useCallback((): void => { onUpdate(version) }, [onUpdate, version])
+  const install = useCallback((): void => { onInstall(version) }, [onInstall, version])
   return (
     <li className={css.versionRow} data-market-version={version.version}>
       <div className={css.main}>
@@ -233,14 +244,14 @@ function VersionRow({ entry, version, title, t, language, onInstall, onUpdate }:
       </div>
       {accepted && version.update ? (
         <Button variant="ghost" size="sm" aria-label={t('updateTitle', { name: title, version: version.version })}
-          onClick={() => { onUpdate(version) }}>
+          onClick={update}>
           {t('update')}
         </Button>
       ) : null}
       {/* Installation never goes over an installed copy; only an update replaces it. */}
       {accepted && entry.installation.status === 'not-installed' ? (
         <Button variant="ghost" size="sm" aria-label={t('installVersionTitle', { name: title, version: version.version })}
-          onClick={() => { onInstall(version) }}>
+          onClick={install}>
           {t('install')}
         </Button>
       ) : null}
@@ -284,7 +295,8 @@ function useCopy(): readonly [copied: boolean, copy: (text: string) => void] {
     const timer = setTimeout(() => { setCopied(false) }, COPIED_MS)
     return () => { clearTimeout(timer) }
   }, [copied])
-  return [copied, (text) => { void writeClipboard(text).then((ok) => { if (ok) setCopied(true) }) }]
+  const copy = useCallback((text: string): void => { void writeClipboard(text).then((ok) => { if (ok) setCopied(true) }) }, [])
+  return [copied, copy]
 }
 
 /** Open an absolute http(s) address outside the app. */
@@ -395,13 +407,26 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
     ...entry.repository === undefined ? [] : [{ id: 'repository', label: t('openSourceCode'), icon: <IconCodeOutlineRegular size={14} /> }],
     ...installedKind ? [{ id: 'manage', label: t('manageInstalled'), icon: <IconSlidersTwoOutlineRegular size={14} /> }] : [],
   ]
-  const chooseMore = (id: string): void => {
+  const { homepage, repository } = entry
+  const chooseMore = useCallback((id: string): void => {
     setMenu(null)
     if (id === 'copy' && command !== undefined) copy(command)
-    else if (id === 'homepage' && entry.homepage !== undefined) openExternal(entry.homepage)
-    else if (id === 'repository' && entry.repository !== undefined) openExternal(entry.repository.url)
+    else if (id === 'homepage' && homepage !== undefined) openExternal(homepage)
+    else if (id === 'repository' && repository !== undefined) openExternal(repository.url)
     else if (id === 'manage') onOpenInstalled()
-  }
+  }, [command, copy, homepage, repository, onOpenInstalled])
+  const closeMenu = useCallback((): void => { setMenu(null) }, [])
+  const pickVersion = useCallback((id: string): void => { setPicked(id); setMenu(null) }, [])
+  const toggleVersions = useCallback((): void => { setMenu(open => open === 'versions' ? null : 'versions') }, [])
+  const toggleMore = useCallback((): void => { setMenu(open => open === 'more' ? null : 'more') }, [])
+  const installChosen = useCallback((): void => { onInstall(chosen) }, [onInstall, chosen])
+  const pendingTarget = status.kind === 'update' ? status.target : undefined
+  const runUpdate = useCallback((): void => {
+    if (pendingTarget === undefined) onOpenInstalled()
+    else onUpdate(pendingTarget)
+  }, [pendingTarget, onOpenInstalled, onUpdate])
+  const copyCommand = useCallback((): void => { if (command !== undefined) copy(command) }, [command, copy])
+  const toggleAllVersions = useCallback((): void => { setAllVersions(all => !all) }, [])
   const manage = <Button variant="outline" className={css.detailOutline} onClick={onOpenInstalled}>{t('manage')}</Button>
   let primary: ReactNode
   switch (status.kind) {
@@ -409,7 +434,7 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
       primary = (
         <>
           {choices.length < 2 ? null : (
-            <Menu open={menu === 'versions'} onClose={() => { setMenu(null) }} portal autoFocus align="end" selectedId={chosen.version}
+            <Menu open={menu === 'versions'} onClose={closeMenu} portal autoFocus align="end" selectedId={chosen.version}
               items={choices.map(version => ({
                 id: version.version,
                 label: (
@@ -420,17 +445,17 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
                   </span>
                 ),
               }))}
-              onSelect={(id) => { setPicked(id); setMenu(null) }}
+              onSelect={pickVersion}
               anchor={(
                 <Button variant="outline" className={css.detailOutline} aria-haspopup="menu" aria-expanded={menu === 'versions'}
-                  aria-label={t('pickVersion', { version: chosen.version })} onClick={() => { setMenu(menu === 'versions' ? null : 'versions') }}>
+                  aria-label={t('pickVersion', { version: chosen.version })} onClick={toggleVersions}>
                   <span className={css.mono}>{t('versionLabel', { version: chosen.version })}</span>
                   <IconChevronDownOutlineRegular size={14} aria-hidden="true" />
                 </Button>
               )} />
           )}
           <Button variant="primary" aria-label={t('installVersionTitle', { name: title, version: chosen.version })}
-            onClick={() => { onInstall(chosen) }}>
+            onClick={installChosen}>
             {t('install')}
           </Button>
         </>
@@ -440,12 +465,11 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
       primary = <Button variant="outline" className={css.detailOutline} disabled>{t('versionIncompatible')}</Button>
       break
     case 'update': {
-      const { target } = status
-      const version = target ?? presented
+      const version = status.target ?? presented
       primary = (
         <>
           <Button variant="primary" aria-label={t('updateTitle', { name: title, version: version.version })}
-            onClick={() => { if (target === undefined) onOpenInstalled(); else onUpdate(target) }}>
+            onClick={runUpdate}>
             {t('updateTo', { version: version.version })}
           </Button>
           {entry.installation.status === 'not-installed' ? null : manage}
@@ -489,11 +513,11 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
           <div className={css.detailActions}>
             {primary}
             {moreItems.length === 0 ? null : (
-              <Menu open={menu === 'more'} onClose={() => { setMenu(null) }} portal autoFocus align="end" items={moreItems}
+              <Menu open={menu === 'more'} onClose={closeMenu} portal autoFocus align="end" items={moreItems}
                 onSelect={chooseMore}
                 anchor={(
                   <Button variant="outline" className={css.detailIconButton} aria-label={t('moreActions')} aria-haspopup="menu"
-                    aria-expanded={menu === 'more'} onClick={() => { setMenu(menu === 'more' ? null : 'more') }}
+                    aria-expanded={menu === 'more'} onClick={toggleMore}
                     icon={<IconEllipsisOutlineRegular size={16} />} />
                 )} />
             )}
@@ -548,7 +572,7 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
                   <span>{t('commandTitle')}</span>
                   <Button variant="ghost" size="sm" className={css.copyButton} data-copied={copied}
                     icon={copied ? <IconCheckOutlineRegular size={13} /> : <IconCopyOutlineRegular size={13} />}
-                    aria-label={t('copyCommand')} onClick={() => { copy(command) }}>
+                    aria-label={t('copyCommand')} onClick={copyCommand}>
                     {t(copied ? 'copied' : 'copy')}
                   </Button>
                 </div>
@@ -570,7 +594,7 @@ function EntryDetail({ entry, listing, t, face, hooks, language, categories, lab
             </ul>
             {entry.versions.length <= VERSIONS_SHOWN ? null : (
               <Button variant="ghost" size="sm" className={css.versionsToggle} aria-expanded={allVersions}
-                onClick={() => { setAllVersions(!allVersions) }}>
+                onClick={toggleAllVersions}>
                 {allVersions ? t('collapseVersions') : t('showAllVersions', { count: String(entry.versions.length) })}
               </Button>
             )}
@@ -618,15 +642,25 @@ function ConfirmDialog({ choice, t, face, onCancel, onConfirm }: {
   readonly onCancel: () => void
   readonly onConfirm: (choice: InstallChoice) => void
 }): ReactNode {
-  if (choice === null) return null
+  return choice === null ? null : <ConfirmBody choice={choice} t={t} face={face} onCancel={onCancel} onConfirm={onConfirm} />
+}
+
+function ConfirmBody({ choice, t, face, onCancel, onConfirm }: {
+  readonly choice: InstallChoice
+  readonly t: Translate
+  readonly face: DiscoverActions
+  readonly onCancel: () => void
+  readonly onConfirm: (choice: InstallChoice) => void
+}): ReactNode {
   const { entry, version } = choice
   const title = entryTitle(entry, face)
+  const confirm = useCallback((): void => { onConfirm(choice) }, [choice, onConfirm])
   return (
     <Modal open onClose={onCancel} title={t('confirmTitle', { name: title })} closeLabel={t('close')} className={css.dialog as string}
       footer={(
         <>
           <Button variant="outline" onClick={onCancel}>{t('cancel')}</Button>
-          <Button variant="primary" autoFocus onClick={() => { onConfirm(choice) }}>{t('install')}</Button>
+          <Button variant="primary" autoFocus onClick={confirm}>{t('install')}</Button>
         </>
       )}>
       <div className={css.dialogBody}>
@@ -681,6 +715,68 @@ function unfiltered(query: DiscoverQuery): boolean {
   return query.text.trim() === '' && query.category === null && query.labels.length === 0
 }
 
+/** The list-level actions an entry binds to itself. */
+interface ListActions {
+  readonly onInstall: (choice: InstallChoice) => void
+  readonly onUpdate: (choice: InstallChoice) => void
+  readonly openPackage: (name: string) => void
+}
+
+/** An opened entry's page, with the list actions bound to that entry. */
+function EntryPage({ entry, listing, t, face, hooks, language, categories, labels, measures, onInstall, onUpdate, openPackage }: {
+  readonly entry: MarketListingEntry
+  readonly listing: MarketSearchResult
+  readonly t: Translate
+  readonly face: DiscoverActions
+  readonly hooks: Pick<DiscoverSectionProps, 'useDetails' | 'useLocale'>
+  readonly language: string
+  readonly categories: readonly DisplayDeclaration<unknown>[]
+  readonly labels: readonly DisplayDeclaration<unknown>[]
+  readonly measures: readonly DisplayDeclaration<unknown>[]
+} & ListActions): ReactNode {
+  const { name } = entry
+  const install = useCallback((version: MarketListingVersion): void => { onInstall({ entry, version }) }, [entry, onInstall])
+  const update = useCallback((version: MarketListingVersion): void => { onUpdate({ entry, version }) }, [entry, onUpdate])
+  const openInstalled = useCallback((): void => { openPackage(name) }, [name, openPackage])
+  return (
+    <EntryDetail entry={entry} listing={listing} t={t} face={face} hooks={hooks} language={language}
+      categories={categories} labels={labels} measures={measures}
+      onInstall={install} onUpdate={update} onOpenInstalled={openInstalled} />
+  )
+}
+
+/** One result card, with the list actions bound to its entry. */
+function EntryCardRow({ entry, t, face, language, labels, categories, measures, onOpen, onInstall, onUpdate, openPackage }: {
+  readonly entry: MarketListingEntry
+  readonly t: Translate
+  readonly face: DiscoverActions
+  readonly language: string
+  readonly labels: readonly DisplayDeclaration<unknown>[]
+  readonly categories: readonly DisplayDeclaration<unknown>[]
+  readonly measures: readonly DisplayDeclaration<unknown>[]
+  readonly onOpen: (entry: MarketListingEntry) => void
+} & ListActions): ReactNode {
+  const open = useCallback((): void => { onOpen(entry) }, [entry, onOpen])
+  const install = useCallback((version: MarketListingVersion): void => { onInstall({ entry, version }) }, [entry, onInstall])
+  const update = useCallback((version: MarketListingVersion): void => { onUpdate({ entry, version }) }, [entry, onUpdate])
+  const openInstalled = useCallback((): void => { openPackage(entry.name) }, [entry.name, openPackage])
+  return (
+    <EntryCard entry={entry} t={t} face={face} language={language} labels={labels} categories={categories} measures={measures}
+      onOpen={open} onInstall={install} onUpdate={update} onOpenInstalled={openInstalled} />
+  )
+}
+
+/** One category filter pill; `null` selects every category. */
+function CategoryPill({ id, active, onSelect, children }: {
+  readonly id: string | null
+  readonly active: boolean
+  readonly onSelect: (id: string | null) => void
+  readonly children: ReactNode
+}): ReactNode {
+  const choose = useCallback((): void => { onSelect(id) }, [id, onSelect])
+  return <Pill className={css.categoryPill} active={active} aria-pressed={active} onClick={choose}>{children}</Pill>
+}
+
 function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate, openPackage, setSubpage }: {
   readonly state: DiscoverState
   readonly listing: ListingState
@@ -718,13 +814,45 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
   }, [subpageTitle, setSubpage])
   // Reaching the end of the list loads the next page; a page that leaves the end in view loads another.
   const reachMore = useLoadOnReach(listing.status === 'ready' && value !== null && value.nextOffset !== null, face.more)
+  const { sortKeys } = declarations
+  const chooseSort = useCallback((id: string): void => {
+    setMenu(null)
+    const { sort } = query
+    if (id === 'direction' && (sort.kind === 'published' || sort.kind === 'key')) {
+      face.search({ ...query, sort: { ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' } })
+      return
+    }
+    if (id === 'index' || id === 'relevance') {
+      face.search({ ...query, sort: { kind: id } })
+      return
+    }
+    if (id === 'published') {
+      face.search({ ...query, sort: { kind: 'published', direction: 'desc' } })
+      return
+    }
+    const key = sortKeys.find(item => `key:${item.id}` === id)
+    /* v8 ignore next -- every other menu id names a declared sort key */
+    if (key !== undefined) face.search({ ...query, sort: { kind: 'key', id: key.id, direction: key.declaration.order } })
+  }, [face, query, sortKeys])
+  const closeMenu = useCallback((): void => { setMenu(null) }, [])
+  const toggleFilter = useCallback((): void => { setMenu(open => open === 'filter' ? null : 'filter') }, [])
+  const toggleSort = useCallback((): void => { setMenu(open => open === 'sort' ? null : 'sort') }, [])
+  const toggleMarket = useCallback((): void => { setMenu(open => open === 'market' ? null : 'market') }, [])
+  const editText = useCallback((event: ChangeEvent<HTMLInputElement>): void => { setText(event.target.value) }, [])
+  const toggleLabel = useCallback((id: string): void => {
+    const labels = query.labels.includes(id) ? query.labels.filter(label => label !== id) : [...query.labels, id]
+    face.search({ ...query, labels })
+  }, [face, query])
+  const chooseIndex = useCallback((id: string): void => {
+    setMenu(null)
+    face.select(id)
+  }, [face])
+  const chooseCategory = useCallback((category: string | null): void => { face.search({ ...query, category }) }, [face, query])
   if (openEntry !== undefined && value !== null) {
     return (
-      <EntryDetail entry={openEntry} listing={value} t={t} face={face} hooks={hooks} language={language}
+      <EntryPage entry={openEntry} listing={value} t={t} face={face} hooks={hooks} language={language}
         categories={declarations.categories} labels={declarations.labels} measures={declarations.sortKeys}
-        onInstall={(version) => { onInstall({ entry: openEntry, version }) }}
-        onUpdate={(version) => { onUpdate({ entry: openEntry, version }) }}
-        onOpenInstalled={() => { openPackage(openEntry.name) }} />
+        onInstall={onInstall} onUpdate={onUpdate} openPackage={openPackage} />
     )
   }
   const indexItems = indexMenuItems(state.indexes, face.resolveText)
@@ -739,46 +867,24 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
   // The Controller drops a sort key the index no longer declares, and relevance follows the text.
   const sortName = (sortOptions.find(option => option.id === sortMenuId(sort)) as { label: string }).label
   const directed = sort.kind === 'published' || sort.kind === 'key'
-  const chooseSort = (id: string): void => {
-    setMenu(null)
-    if (id === 'direction' && directed) {
-      face.search({ ...query, sort: { ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' } })
-      return
-    }
-    if (id === 'index' || id === 'relevance') {
-      face.search({ ...query, sort: { kind: id } })
-      return
-    }
-    if (id === 'published') {
-      face.search({ ...query, sort: { kind: 'published', direction: 'desc' } })
-      return
-    }
-    const key = declarations.sortKeys.find(item => `key:${item.id}` === id)
-    /* v8 ignore next -- every other menu id names a declared sort key */
-    if (key !== undefined) face.search({ ...query, sort: { kind: 'key', id: key.id, direction: key.declaration.order } })
-  }
-  const toggleMenu = (name: Exclude<OpenMenu, null>): void => { setMenu(menu === name ? null : name) }
   const busy = listing.status === 'loading' && value !== null
   return (
     <>
       <div className={css.toolbar} data-discover-toolbar>
         <Input className={css.search as string} type="search" icon={<IconSearchOutlineRegular size={16} />} value={text}
-          placeholder={t('search')} aria-label={t('search')} onChange={(event) => { setText(event.target.value) }} />
+          placeholder={t('search')} aria-label={t('search')} onChange={editText} />
         {declarations.labels.length === 0 ? null : (
-          <Menu open={menu === 'filter'} onClose={() => { setMenu(null) }} portal autoFocus align="end" selectedIds={query.labels}
+          <Menu open={menu === 'filter'} onClose={closeMenu} portal autoFocus align="end" selectedIds={query.labels}
             items={declarations.labels.map(item => ({ id: item.id, label: item.title }))}
-            onSelect={(id) => {
-              const labels = query.labels.includes(id) ? query.labels.filter(label => label !== id) : [...query.labels, id]
-              face.search({ ...query, labels })
-            }}
+            onSelect={toggleLabel}
             anchor={(
               <Button variant="outline" className={css.toolButton} aria-haspopup="menu" aria-expanded={menu === 'filter'}
-                icon={<IconSlidersTwoOutlineRegular size={16} />} onClick={() => { toggleMenu('filter') }}>
+                icon={<IconSlidersTwoOutlineRegular size={16} />} onClick={toggleFilter}>
                 {query.labels.length === 0 ? t('filter') : t('filterCount', { count: String(query.labels.length) })}
               </Button>
             )} />
         )}
-        <Menu open={menu === 'sort'} onClose={() => { setMenu(null) }} portal autoFocus align="end" selectedId={sortMenuId(sort)}
+        <Menu open={menu === 'sort'} onClose={closeMenu} portal autoFocus align="end" selectedId={sortMenuId(sort)}
           items={sortOptions}
           {...directed
             ? { footer: [{ id: 'direction', label: t(sort.direction === 'asc' ? 'switchToDescending' : 'switchToAscending') }] }
@@ -786,7 +892,7 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
           onSelect={chooseSort}
           anchor={(
             <Button variant="outline" className={css.toolButton} aria-haspopup="menu" aria-expanded={menu === 'sort'}
-              onClick={() => { toggleMenu('sort') }}>
+              onClick={toggleSort}>
               {t('sortBy', { sort: sortName })}
               <IconChevronDownOutlineRegular size={14} aria-hidden="true" />
             </Button>
@@ -795,29 +901,22 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
           <Button variant="outline" className={css.toolIconButton} aria-label={t('refresh')} disabled={listing.status === 'loading'}
             onClick={face.refresh} icon={busy ? <StateDot state="ongoing" /> : <IconRefreshOutlineRegular size={16} />} />
         </Tooltip>
-        <Menu open={menu === 'market'} onClose={() => { setMenu(null) }} portal autoFocus align="end" selectedId={listing.url}
+        <Menu open={menu === 'market'} onClose={closeMenu} portal autoFocus align="end" selectedId={listing.url}
           items={indexItems.map(({ id, label }) => ({ id, label: <span className={css.indexMenuName}>{label}</span> }))}
-          onSelect={(id) => {
-            setMenu(null)
-            face.select(id)
-          }}
+          onSelect={chooseIndex}
           anchor={(
             <Button variant="outline" className={css.toolIconButton} aria-haspopup="menu" aria-expanded={menu === 'market'}
-              aria-label={t('marketMenu', { market })} title={market} onClick={() => { toggleMenu('market') }}
+              aria-label={t('marketMenu', { market })} title={market} onClick={toggleMarket}
               icon={<IconEllipsisOutlineRegular size={16} />} />
           )} />
       </div>
       {declarations.categories.length === 0 ? null : (
         <div className={css.categories} role="group" aria-label={t('categoriesLabel')}>
-          <Pill className={css.categoryPill} active={query.category === null} aria-pressed={query.category === null}
-            onClick={() => { face.search({ ...query, category: null }) }}>
-            {t('allCategories')}
-          </Pill>
+          <CategoryPill id={null} active={query.category === null} onSelect={chooseCategory}>{t('allCategories')}</CategoryPill>
           {declarations.categories.map(item => (
-            <Pill key={item.id} className={css.categoryPill} active={query.category === item.id} aria-pressed={query.category === item.id}
-              onClick={() => { face.search({ ...query, category: item.id }) }}>
+            <CategoryPill key={item.id} id={item.id} active={query.category === item.id} onSelect={chooseCategory}>
               {item.title}
-            </Pill>
+            </CategoryPill>
           ))}
         </div>
       )}
@@ -838,10 +937,9 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
             <>
               <ul className={css.cards} aria-busy={busy}>
                 {value.entries.map(entry => (
-                  <EntryCard key={entry.name} entry={entry} t={t} face={face} language={language} labels={declarations.labels}
+                  <EntryCardRow key={entry.name} entry={entry} t={t} face={face} language={language} labels={declarations.labels}
                     categories={declarations.categories} measures={declarations.sortKeys}
-                    onOpen={() => { setOpened(entry) }} onInstall={(version) => { onInstall({ entry, version }) }}
-                    onUpdate={(version) => { onUpdate({ entry, version }) }} onOpenInstalled={() => { openPackage(entry.name) }} />
+                    onOpen={setOpened} onInstall={onInstall} onUpdate={onUpdate} openPackage={openPackage} />
                 ))}
               </ul>
               {value.nextOffset === null
@@ -868,6 +966,15 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
   const language = props.useLocale(snapshot => snapshot.active)
   const [confirming, setConfirming] = useState<InstallChoice | null>(null)
   useEffect(() => { props.ensure() }, [props.ensure])
+  /* The Plugins page confirms an update in its own dialog, which names both versions. */
+  const updateEntry = useCallback(({ entry, version }: InstallChoice): void => {
+    update({ packageName: entry.name, version: version.version })
+  }, [update])
+  const cancelInstall = useCallback((): void => { setConfirming(null) }, [])
+  const confirmInstall = useCallback(({ entry, version }: InstallChoice): void => {
+    setConfirming(null)
+    install({ spec: version.install.spec, title: entryTitle(entry, face), version: version.version })
+  }, [install, face])
   let body: ReactNode
   if (state.status === 'idle' || state.status === 'loading') {
     body = <ListSkeleton label={t('loading')} />
@@ -890,20 +997,13 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
     body = (
       <Browser key={state.listing.url} state={state} listing={state.listing} t={t} face={face}
         hooks={{ useDetails: props.useDetails, useLocale: props.useLocale }} language={language}
-        onInstall={(choice) => { setConfirming(choice) }}
-        /* The Plugins page confirms an update in its own dialog, which names both versions. */
-        onUpdate={({ entry, version }) => { update({ packageName: entry.name, version: version.version }) }}
-        openPackage={openPackage} setSubpage={setSubpage} />
+        onInstall={setConfirming} onUpdate={updateEntry} openPackage={openPackage} setSubpage={setSubpage} />
     )
   }
   return (
     <div className={css.section} data-plugin-tab="discover">
       {body}
-      <ConfirmDialog choice={confirming} t={t} face={face} onCancel={() => { setConfirming(null) }}
-        onConfirm={({ entry, version }) => {
-          setConfirming(null)
-          install({ spec: version.install.spec, title: entryTitle(entry, face), version: version.version })
-        }} />
+      <ConfirmDialog choice={confirming} t={t} face={face} onCancel={cancelInstall} onConfirm={confirmInstall} />
     </div>
   )
 }

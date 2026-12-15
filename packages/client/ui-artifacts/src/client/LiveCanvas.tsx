@@ -9,7 +9,7 @@
  * a later call writes the file, its turn ends, or the link wait passes; a covered board names the file being written by
  * the call it waits for.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ArtifactBoard } from '@deepseek-ai/dsh-artifacts/types'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -22,7 +22,7 @@ import type { LiveBuilds, LiveCall, StreamBoard } from './build/live.ts'
 import type { BuildFrames, BuildSession, BuildStage } from './build/session.ts'
 import { MIN_UNIT_SIZE } from './build/settings.ts'
 import { BOARD_UNIT, type BuildUnit } from './build/units.ts'
-import { DraftFrame } from './DraftFrame.tsx'
+import { DraftFrame, type DraftFrameProps } from './DraftFrame.tsx'
 import type { FrameHub } from './frame/bridge.ts'
 import type { FrameTheme } from './frame/runtime.ts'
 import type { NS } from './locales.ts'
@@ -230,6 +230,25 @@ export interface Playback {
   readonly controls: ReactNode
 }
 
+interface LayerFrameProps extends Omit<DraftFrameProps, 'onPageSize'> {
+  /** Whether this layer reports its page's size: only the shown layer does, until the published frame took over. */
+  readonly reports: boolean
+  readonly boardId: string
+  readonly baseHeight: number
+  readonly onBoardPageSize: (board: string, base: number, size: PageSize | undefined) => void
+}
+
+function LayerFrame({ reports, boardId, baseHeight, onBoardPageSize, ...frame }: LayerFrameProps) {
+  const sizes = useCallback(
+    (size: PageSize): void => { onBoardPageSize(boardId, baseHeight, size) },
+    [onBoardPageSize, boardId, baseHeight],
+  )
+  return <DraftFrame {...frame} onPageSize={reports ? sizes : undefined} />
+}
+
+/** Keep focus where it is on a pointer press, so keys keep reaching the canvas. */
+function keepFocus(event: { preventDefault: () => void }): void { event.preventDefault() }
+
 /** Playback while no animation plays. */
 const IDLE: Playback = { playing: false, overlay: null, labelExtra: () => null, follow: undefined, controls: null }
 
@@ -260,15 +279,20 @@ export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
     followedEnd.current = false
     fit?.()
   }, [playing, follows, fit])
+  const boxesOf = input?.boxes
+  const boardOf = input?.board
+  const boardsOf = useCallback((): Map<string, Box> => {
+    const boxes = boxesOf?.() ?? new Map<string, Box>()
+    const out = new Map(boxes)
+    if (boardOf !== undefined) for (const [canvas, box] of boxes) out.set(boardOf(canvas), box)
+    return out
+  }, [boxesOf, boardOf])
+  const resumeFollow = useCallback((): void => { setFollowing({ owner, on: true }) }, [owner])
+  const inputStages = input?.stages
+  const skip = useCallback((): void => { for (const item of inputStages ?? []) item.stop() }, [inputStages])
   if (input === undefined || !playing) return IDLE
   const { t } = input
   const stage = stages.at(-1) as BuildStage
-  const boardsOf = (): Map<string, Box> => {
-    const boxes = input.boxes()
-    const out = new Map(boxes)
-    for (const [canvas, box] of boxes) out.set(input.board(canvas), box)
-    return out
-  }
   return {
     playing,
     overlay: <BuildOverlay sessions={stages} boards={boardsOf} zoom={input.zoom} t={t} />,
@@ -286,9 +310,8 @@ export function useBuildPlayback(input: PlaybackInput | undefined): Playback {
       : undefined,
     controls: (
       <>
-        {!follows && <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setFollowing({ owner, on: true }) }}>{t('buildFollow')}</Button>}
-        <Button size="sm" variant="ghost" onMouseDown={(event) => { event.preventDefault() }}
-          onClick={() => { for (const item of stages) item.stop() }}>{t('buildSkip')}</Button>
+        {!follows && <Button size="sm" variant="ghost" onMouseDown={keepFocus} onClick={resumeFollow}>{t('buildFollow')}</Button>}
+        <Button size="sm" variant="ghost" onMouseDown={keepFocus} onClick={skip}>{t('buildSkip')}</Button>
       </>
     ),
   }
@@ -481,16 +504,14 @@ export function useLiveCanvas(input: LiveCanvasInput | undefined): LiveCanvas | 
       // A covered board names the file being written by the call it waits for: its own, or a later one's.
       const writing = covered ? writer?.text.writing : shown.scriptBuilt && streaming ? draft.writing : undefined
       // Only the shown layer reports its page's size, until the published frame took over.
-      const sizes = !visible || (onScreen(owner) && input.loaded.has(board.id))
-        ? undefined
-        : (size: PageSize) => { input.onPageSize(board.id, board.height, size) }
+      const reports = visible && !(onScreen(owner) && input.loaded.has(board.id))
       const key = layerKey(owner, board.id)
       return (
         <div key={key} className={css.draftLayer} data-fading={fading.has(key) || undefined}
           data-waiting={(!visible && !under) || undefined} data-under={under || undefined} data-held={covered || undefined}>
-          <DraftFrame artifact={owner.callId} board={shown} files={draft.files} hub={hub} handle={part.handle}
+          <LayerFrame artifact={owner.callId} board={shown} files={draft.files} hub={hub} handle={part.handle}
             theme={theme} interval={settings.updateInterval} build={{ unitLimit: settings.unitLimit, minSize: MIN_UNIT_SIZE }}
-            onPageSize={sizes} />
+            reports={reports} boardId={board.id} baseHeight={board.height} onBoardPageSize={input.onPageSize} />
           {(covered || writing !== undefined) && (
             <div className={css.draftWriting}>{writingLabel(writing, covered && writer !== undefined)}</div>
           )}

@@ -1,5 +1,5 @@
 /** Header menu that chooses the model `generate_image` uses when a call names none. */
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ImageFamily } from '@deepseek-ai/dsh-image-generation/types'
@@ -18,7 +18,8 @@ export type DefaultModelMenuProps = PropsLocale<typeof NS> & {
 
 const FAMILIES: readonly ImageFamily[] = ['openai', 'gemini']
 const RETRY = 'retry'
-const modelKey = (id: string): string => `model:${id}`
+const MODEL_PREFIX = 'model:'
+const modelKey = (id: string): string => `${MODEL_PREFIX}${id}`
 
 /**
  * Render the default model as a menu button that lists the image models by family. A default the catalog no longer
@@ -32,13 +33,18 @@ export function DefaultModelMenu({ state, loadModels, select, t }: DefaultModelM
   const [open, setOpen] = useState(false)
   useEffect(() => { loadModels() }, [loadModels])
   const { current, editable, catalog } = state
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const choose = useCallback((key: string): void => {
+    setOpen(false)
+    const modelId = key.startsWith(MODEL_PREFIX) ? key.slice(MODEL_PREFIX.length) : undefined
+    if (key === RETRY) loadModels()
+    else if (modelId !== undefined && modelId !== current) select(modelId)
+  }, [loadModels, select, current])
   if (open && !editable) setOpen(false)
   if (current === undefined) return null
   const items: MenuEntry[] = []
   // Menu keys are prefixed so a model id can never equal the retry or loading row.
-  const chosen = new Map<string, string>()
   const addModel = (modelId: string, label: string): void => {
-    chosen.set(modelKey(modelId), modelId)
     items.push({ id: modelKey(modelId), label })
   }
   let currentName = current
@@ -64,14 +70,9 @@ export function DefaultModelMenu({ state, loadModels, select, t }: DefaultModelM
   return (
     <Menu
       portal align="end" autoFocus minWidthFromAnchor
-      open={open} onClose={() => { setOpen(false) }}
+      open={open} onClose={close}
       items={items} selectedId={modelKey(current)}
-      onSelect={(key) => {
-        setOpen(false)
-        const modelId = chosen.get(key)
-        if (key === RETRY) loadModels()
-        else if (modelId !== undefined && modelId !== current) select(modelId)
-      }}
+      onSelect={choose}
       anchor={(
         <button type="button" className={css.select} disabled={!editable}
           aria-haspopup="menu" aria-expanded={open} aria-labelledby={`${id}-label ${id}-value`}

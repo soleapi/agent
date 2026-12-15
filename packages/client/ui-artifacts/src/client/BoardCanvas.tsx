@@ -3,7 +3,7 @@
  * user select, move, resize, and enter them the way Figma treats frames.
  */
 import {
-  useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent,
+  useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode, type Ref,
 } from 'react'
 import type { ArtifactBoard, ArtifactBoardLayout } from '@deepseek-ai/dsh-artifacts/types'
@@ -389,6 +389,18 @@ export function BoardCanvas(props: BoardCanvasProps) {
       case 'zoom200': glide(to(2), false); return
     }
   }
+  // The menu's commands, created once, act through the newest `run`, `fitBoxes`, and `boxOf`.
+  const latestCommands = useRef({ run, fitBoxes, boxOf })
+  latestCommands.current = { run, fitBoxes, boxOf }
+  const runCommand = useCallback((command: CanvasCommand): void => { latestCommands.current.run(command) }, [])
+  const zoomBoard = useCallback((board: ArtifactBoard): void => {
+    const commands = latestCommands.current
+    commands.fitBoxes([commands.boxOf(board)])
+  }, [])
+  const closeMenu = useCallback((): void => { setMenu(undefined) }, [])
+  const resetBoard = useCallback((board: ArtifactBoard, part: 'position' | 'size'): void => {
+    onArrange?.([entryWith(layout, board.id, {}, part)])
+  }, [onArrange, layout])
   const wheel = (input: WheelInput): void => {
     if (viewport === null) return
     const action = wheelAction(input, size.current.height)
@@ -829,11 +841,11 @@ export function BoardCanvas(props: BoardCanvasProps) {
         </svg>
       </div>
       {toolbar?.(view.zoom, run)}
-      <CanvasMenu target={menu} onClose={() => { setMenu(undefined) }} layout={layout} canArrange={onArrange !== undefined} keys={keys}
+      <CanvasMenu target={menu} onClose={closeMenu} layout={layout} canArrange={onArrange !== undefined} keys={keys}
         t={t}
-        onZoomBoard={(board) => { fitBoxes([boxOf(board)]) }} onFill={onFill} onComment={onComment}
-        onReset={(board, part) => { onArrange?.([entryWith(layout, board.id, {}, part)]) }}
-        onCommand={run} onShortcuts={onShortcuts} animation={animationToggle} />
+        onZoomBoard={zoomBoard} onFill={onFill} onComment={onComment}
+        onReset={resetBoard}
+        onCommand={runCommand} onShortcuts={onShortcuts} animation={animationToggle} />
     </div>
   )
 }

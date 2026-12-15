@@ -1,5 +1,5 @@
 /** Transcript card of one `generate_image` call: progress while it runs, then the generated images. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ImageLightbox, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
@@ -46,6 +46,7 @@ export function cardMeta(meta: unknown): { model: string; images: CardImage[] } 
 export function ImageToolCard(props: ImageToolCardProps) {
   const { t, fileUrl } = props
   const [viewing, setViewing] = useState<string | null>(null)
+  const closeViewer = useCallback((): void => { setViewing(null) }, [])
   if (props.phase !== 'result') return <div className={css.card}><TextShimmer active>{t('generating')}</TextShimmer></div>
   const { block } = props
   const meta = block.isError ? undefined : cardMeta(block.meta)
@@ -65,7 +66,7 @@ export function ImageToolCard(props: ImageToolCardProps) {
         ))}
       </div>
       {viewing !== null && <ImageLightbox src={fileUrl(viewing)} alt="" labels={{ dialog: t('preview'), close: t('close') }}
-        onClose={() => { setViewing(null) }} />}
+        onClose={closeViewer} />}
     </div>
   )
 }

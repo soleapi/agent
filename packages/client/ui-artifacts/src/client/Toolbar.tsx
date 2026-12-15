@@ -1,12 +1,12 @@
 /** Header controls of the artifact view: the history menu, the comment button, and the overflow menu. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ArtifactAuthor, ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import {
   Button, IconClockOutlineRegular, IconDownloadOutlineRegular, IconEllipsisOutlineRegular, IconPlayOutlineRegular,
   IconRefreshOutlineRegular, IconRightUpOutlineRegular, Menu, MenuItemButton, Tag, Tooltip, relativeTime,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { entryOf, historyEntries } from './history.ts'
+import { entryOf, historyEntries, type HistoryEntry } from './history.ts'
 import type { NS } from './locales.ts'
 import { useMenuTooltip } from './menu-tooltip.ts'
 import css from './ArtifactView.module.css'
@@ -120,7 +120,13 @@ export interface HistoryMenuProps extends PropsLocale<typeof NS> {
 export function HistoryMenu({ history, version, head, disabled, onPick, onRestore, t }: HistoryMenuProps) {
   const [open, setOpen] = useState(false)
   const tooltip = useMenuTooltip(open)
-  const close = (): void => { setOpen(false) }
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const toggle = useCallback((): void => { setOpen(value => !value) }, [])
+  const pick = useCallback((entry: HistoryEntry): void => {
+    setOpen(false)
+    onPick(entry.version === head ? undefined : entry.version)
+  }, [onPick, head])
+  const restore = useCallback((): void => { setOpen(false); onRestore?.() }, [onRestore])
   const now = Date.now()
   const entries = historyEntries(history)
   const current = entryOf(entries, version)
@@ -129,28 +135,43 @@ export function HistoryMenu({ history, version, head, disabled, onPick, onRestor
       <Tooltip label={t('versionsTooltip')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={css.versionButton} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
           onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur}
-          onClick={() => { setOpen(value => !value) }}>
+          onClick={toggle}>
           <IconClockOutlineRegular size={14} />
           <span>{t('history')}</span>
         </Button>
       </Tooltip>
     )}>
       {entries.map((entry, index) => (
-        <MenuItemButton key={entry.version} current={entry === current}
-          onSelect={() => { close(); onPick(entry.version === head ? undefined : entry.version) }}>
-          <span className={css.versionEntry}>
-            <span className={css.versionTitle}>
-              <span className={css.versionNotes}>{notesSummary(entry.notes, t) ?? changeLabel(entry.author, t)}</span>
-              {index === 0 && <Tag tone="neutral">{t('latest')}</Tag>}
-            </span>
-            <span className={css.versionMeta}>{authorLabel(entry.author, t)} · {timeAgo(entry.createdAt, now, t)}</span>
-          </span>
-        </MenuItemButton>
+        <HistoryRow key={entry.version} entry={entry} current={entry === current} latest={index === 0} now={now} onPick={pick} t={t} />
       ))}
       {onRestore !== undefined && (
-        <MenuItemButton separatorBefore onSelect={() => { close(); onRestore() }}>{t('restore')}</MenuItemButton>
+        <MenuItemButton separatorBefore onSelect={restore}>{t('restore')}</MenuItemButton>
       )}
     </Menu>
+  )
+}
+
+interface HistoryRowProps extends PropsLocale<typeof NS> {
+  readonly entry: HistoryEntry
+  readonly current: boolean
+  /** Whether the row is the newest change. */
+  readonly latest: boolean
+  readonly now: number
+  readonly onPick: (entry: HistoryEntry) => void
+}
+
+function HistoryRow({ entry, current, latest, now, onPick, t }: HistoryRowProps) {
+  const select = useCallback((): void => { onPick(entry) }, [onPick, entry])
+  return (
+    <MenuItemButton current={current} onSelect={select}>
+      <span className={css.versionEntry}>
+        <span className={css.versionTitle}>
+          <span className={css.versionNotes}>{notesSummary(entry.notes, t) ?? changeLabel(entry.author, t)}</span>
+          {latest && <Tag tone="neutral">{t('latest')}</Tag>}
+        </span>
+        <span className={css.versionMeta}>{authorLabel(entry.author, t)} · {timeAgo(entry.createdAt, now, t)}</span>
+      </span>
+    </MenuItemButton>
   )
 }
 
@@ -204,13 +225,15 @@ export interface MoreMenuProps extends PropsLocale<typeof NS> {
 export function MoreMenu({ onReload, onDownload, onPopOut, onReplay, t }: MoreMenuProps) {
   const [open, setOpen] = useState(false)
   const tooltip = useMenuTooltip(open)
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const toggle = useCallback((): void => { setOpen(value => !value) }, [])
   const run = (action: () => void) => (): void => { setOpen(false); action() }
   return (
-    <Menu open={open} onClose={() => { setOpen(false) }} portal autoFocus align="end" anchor={(
+    <Menu open={open} onClose={close} portal autoFocus align="end" anchor={(
       <Tooltip label={t('more')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={css.iconButton} aria-label={t('more')} aria-haspopup="menu" aria-expanded={open}
           onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur}
-          onClick={() => { setOpen(value => !value) }}>
+          onClick={toggle}>
           <IconEllipsisOutlineRegular size={16} />
         </Button>
       </Tooltip>

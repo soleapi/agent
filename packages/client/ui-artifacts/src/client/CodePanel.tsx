@@ -1,5 +1,5 @@
 /** Code of one version: read one file at a time, edit it into a user version, or compare it with another version. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactFileContent, ArtifactVersionSummary } from '@deepseek-ai/dsh-artifacts/types'
 import { entryOf, historyEntries } from './history.ts'
 import { Button, DiffBlock, MarkdownText, type DiffHunk } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -102,15 +102,23 @@ export function CodePanel({ version, files, history, load, save, onEditing, t }:
     expandAria: (hidden: number) => t('expand', { count: hidden }),
   }
 
-  const onSave = async (saveFile: (path: string, text: string) => Promise<void>, text: string): Promise<void> => {
-    setEditing({ text, saving: true })
-    try {
-      await saveFile(file.path, text)
-      setEditing(null)
-    } catch (error) {
-      setEditing({ text, error: error instanceof Error ? error.message : String(error) })
-    }
-  }
+  const filePath = file.path
+  const fileText = file.text
+  const draft = editing?.text
+  const startEdit = useCallback((): void => { setEditing({ text: fileText }) }, [fileText])
+  const cancelEdit = useCallback((): void => { setEditing(null) }, [])
+  const saveEdit = useCallback((): void => {
+    if (save === undefined || draft === undefined) return
+    void (async (): Promise<void> => {
+      setEditing({ text: draft, saving: true })
+      try {
+        await save(filePath, draft)
+        setEditing(null)
+      } catch (error) {
+        setEditing({ text: draft, error: error instanceof Error ? error.message : String(error) })
+      }
+    })()
+  }, [save, draft, filePath])
 
   return (
     <div className={css.code}>
@@ -132,16 +140,16 @@ export function CodePanel({ version, files, history, load, save, onEditing, t }:
           ))}
         </select>
         {save !== undefined && editing === null && compare.state === 'off' && (
-          <Button size="sm" variant="toolbar" onClick={() => { setEditing({ text: file.text }) }}>{t('edit')}</Button>
+          <Button size="sm" variant="toolbar" onClick={startEdit}>{t('edit')}</Button>
         )}
         {editing !== null && (
           <>
             {/* A newer version published during the edit withdraws saving; the text stays for the user to copy. */}
             {save !== undefined && (
               <Button size="sm" variant="primary" disabled={editing.saving === true || editing.text === file.text}
-                onClick={() => { void onSave(save, editing.text) }}>{t('save')}</Button>
+                onClick={saveEdit}>{t('save')}</Button>
             )}
-            <Button size="sm" variant="ghost" disabled={editing.saving === true} onClick={() => { setEditing(null) }}>{t('cancel')}</Button>
+            <Button size="sm" variant="ghost" disabled={editing.saving === true} onClick={cancelEdit}>{t('cancel')}</Button>
           </>
         )}
       </div>

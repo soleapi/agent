@@ -1,5 +1,5 @@
 /** Comment pins and point capture on a board, and the list of an artifact's comments. */
-import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useCallback, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ArtifactBoard, ArtifactComment } from '@deepseek-ai/dsh-artifacts/types'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -76,25 +76,14 @@ export interface CommentListProps extends PropsLocale<typeof NS> {
  */
 export function CommentList({ comments, boards, focused, onResolve, onSend, t }: CommentListProps) {
   const [showResolved, setShowResolved] = useState(false)
+  const toggleResolved = useCallback((): void => { setShowResolved(value => !value) }, [])
   const open = comments.filter(comment => !comment.resolved)
   const resolved = comments.filter(comment => comment.resolved)
   const name = (id: string): string => boards.find(board => board.id === id)?.name ?? id
   const now = Date.now()
   const item = (comment: ArtifactComment, number: number | undefined) => (
-    <li key={comment.id} className={css.comment}
-      data-focused={comment.id === focused || undefined} data-resolved={comment.resolved || undefined}>
-      <div className={css.commentHead}>
-        {number !== undefined && <span className={css.commentNumber}>{number}</span>}
-        <span>{name(comment.board)} · {timeAgo(comment.createdAt, now, t)}</span>
-        <Button size="sm" variant="ghost" onClick={() => { onResolve(comment, !comment.resolved) }}>
-          {comment.resolved ? t('reopen') : t('resolve')}
-        </Button>
-      </div>
-      <p className={css.commentText}>{comment.text}</p>
-      {comment.anchor.selector !== undefined && (
-        <p className={css.commentTarget}>{comment.anchor.snippet === undefined ? comment.anchor.selector : `${comment.anchor.selector} · ${comment.anchor.snippet}`}</p>
-      )}
-    </li>
+    <CommentItem key={comment.id} comment={comment} number={number} focused={comment.id === focused}
+      boardName={name(comment.board)} now={now} onResolve={onResolve} t={t} />
   )
   return (
     <aside className={css.comments} aria-label={t('commentsTitle')}>
@@ -104,12 +93,41 @@ export function CommentList({ comments, boards, focused, onResolve, onSend, t }:
       )}
       {resolved.length > 0 && (
         <>
-          <Button size="sm" variant="ghost" aria-expanded={showResolved} onClick={() => { setShowResolved(value => !value) }}>
+          <Button size="sm" variant="ghost" aria-expanded={showResolved} onClick={toggleResolved}>
             {t('resolvedToggle', { count: resolved.length })}
           </Button>
           {showResolved && <ol className={css.commentList}>{resolved.map(comment => item(comment, undefined))}</ol>}
         </>
       )}
     </aside>
+  )
+}
+
+interface CommentItemProps extends PropsLocale<typeof NS> {
+  readonly comment: ArtifactComment
+  /** Position among the open comments; absent for a resolved comment. */
+  readonly number: number | undefined
+  readonly focused: boolean
+  readonly boardName: string
+  readonly now: number
+  readonly onResolve: (comment: ArtifactComment, resolved: boolean) => void
+}
+
+function CommentItem({ comment, number, focused, boardName, now, onResolve, t }: CommentItemProps) {
+  const toggle = useCallback((): void => { onResolve(comment, !comment.resolved) }, [onResolve, comment])
+  return (
+    <li className={css.comment} data-focused={focused || undefined} data-resolved={comment.resolved || undefined}>
+      <div className={css.commentHead}>
+        {number !== undefined && <span className={css.commentNumber}>{number}</span>}
+        <span>{boardName} · {timeAgo(comment.createdAt, now, t)}</span>
+        <Button size="sm" variant="ghost" onClick={toggle}>
+          {comment.resolved ? t('reopen') : t('resolve')}
+        </Button>
+      </div>
+      <p className={css.commentText}>{comment.text}</p>
+      {comment.anchor.selector !== undefined && (
+        <p className={css.commentTarget}>{comment.anchor.snippet === undefined ? comment.anchor.selector : `${comment.anchor.selector} · ${comment.anchor.snippet}`}</p>
+      )}
+    </li>
   )
 }

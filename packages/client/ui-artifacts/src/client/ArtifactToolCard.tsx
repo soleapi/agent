@@ -324,7 +324,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
   const [chosen, setChosen] = useState<boolean | undefined>(undefined)
   // The team's progress takes the preview's place until the user asks for the preview.
   const previewing = chosen ?? session === undefined
-  const setPreviewing = (change: (value: boolean) => boolean): void => { setChosen(change(previewing)) }
+  const togglePreviewing = useCallback((): void => { setChosen(!previewing) }, [previewing])
   const previewSource = useThrottled(progress, PREVIEW_INTERVAL_MS, sameProgress)
   const { entry, files } = previewSource
   const fonts = usePreviewFonts(files, !editing && previewing && entry !== undefined)
@@ -351,7 +351,7 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
           <div className={css.liveHead}>
             <TextShimmer active>{heading}</TextShimmer>
             {(session !== undefined || !editing && progress.entry !== undefined) && (
-              <Button size="sm" variant="toolbar" aria-pressed={previewing} onClick={() => { setPreviewing(value => !value) }}>{t('livePreview')}</Button>
+              <Button size="sm" variant="toolbar" aria-pressed={previewing} onClick={togglePreviewing}>{t('livePreview')}</Button>
             )}
           </div>
           {session !== undefined && <TeamProgress session={session} classes={TEAM} t={t} />}

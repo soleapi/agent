@@ -415,20 +415,5 @@
         "react-perf"
       ]
     },
-    {
-      // SoleAPI Agent: fork components written before upstream enforced the rule above. TODO: move their handlers to
-      // stable callbacks and delete this exception; the artifact canvas needs a behaviour check after that change.
-      "files": [
-        "packages/client/ui-artifacts/src/**/*.tsx",
-        "packages/client/ui-image-generation/src/**/*.tsx",
-        "packages/client/ui-plugin-market/src/client/DiscoverSection.tsx"
-      ],
-      "rules": {
-        "react-perf/jsx-no-new-function-as-prop": "off"
-      },
-      "plugins": [
-        "react-perf"
-      ]
-    },
   ]
 }

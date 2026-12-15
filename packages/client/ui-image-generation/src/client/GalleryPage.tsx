@@ -1,5 +1,5 @@
 /** The image gallery page: every locally stored generated image, newest first, and the default model choice. */
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import {
   Button, IconCopyOutlineRegular, IconDownloadOutlineRegular, IconPlusOutlineRegular, IconRightUpOutlineRegular,
   IconTrashOutlineRegular, ImageLightbox, Modal, Toast, Tooltip,
@@ -62,13 +62,21 @@ export function GalleryPage(props: GalleryPageProps) {
   const sessionLink = (sessionId: string | undefined) => openSession === undefined || sessionId === undefined ? undefined
     : () => { openSession(sessionId) }
 
-  const confirmRemove = async (image: GalleryImage): Promise<void> => {
+  const confirmRemove = useCallback(async (image: GalleryImage): Promise<void> => {
     setBusy(true)
     const removed = await remove(image.id)
     setBusy(false)
     setDeleting(null)
     if (!removed) setToast(t('removeFailed'))
-  }
+  }, [remove, t])
+  const chooseModel = useCallback((id: string): void => {
+    void selectModel(id).then((saved) => { if (!saved) setToast(t('defaultModelFailed')) })
+  }, [selectModel, t])
+  const closeViewer = useCallback((): void => { setViewing(null) }, [])
+  const closeDelete = useCallback((): void => { if (!busy) setDeleting(null) }, [busy])
+  const cancelDelete = useCallback((): void => { setDeleting(null) }, [])
+  const confirmDelete = useCallback((): void => { if (deleting !== null) void confirmRemove(deleting) }, [deleting, confirmRemove])
+  const dismissToast = useCallback((): void => { setToast(null) }, [])
 
   return (
     <div className={css.page}>
@@ -78,7 +86,7 @@ export function GalleryPage(props: GalleryPageProps) {
           <div className={css.headerActions}>
             {images !== null && images.length > 0 && <span className={css.count}>{t('count', { count: images.length })}</span>}
             <DefaultModelMenu state={defaultModel} loadModels={loadModels} t={t}
-              select={(id) => { void selectModel(id).then((saved) => { if (!saved) setToast(t('defaultModelFailed')) }) }} />
+              select={chooseModel} />
             <Button variant="primary" size="sm" icon={<IconPlusOutlineRegular size={16} />} onClick={startDrawing}>{t('newImage')}</Button>
           </div>
         </div>
@@ -138,14 +146,14 @@ export function GalleryPage(props: GalleryPageProps) {
         </div>
       </div>
       {viewing !== null && <ImageLightbox src={fileUrl(viewing.id)} alt={viewing.prompt}
-        labels={{ dialog: t('preview'), close: t('close') }} onClose={() => { setViewing(null) }} />}
+        labels={{ dialog: t('preview'), close: t('close') }} onClose={closeViewer} />}
       {deleting !== null && <Modal open title={t('removeTitle')} description={t('removeBody')} closeLabel={t('close')}
-        onClose={() => { if (!busy) setDeleting(null) }}
+        onClose={closeDelete}
         footer={<div className={css.confirmActions}>
-          <Button variant="outline" disabled={busy} onClick={() => { setDeleting(null) }}>{t('cancel')}</Button>
-          <Button variant="outline" className={css.danger} disabled={busy} onClick={() => { void confirmRemove(deleting) }}>{t('remove')}</Button>
+          <Button variant="outline" disabled={busy} onClick={cancelDelete}>{t('cancel')}</Button>
+          <Button variant="outline" className={css.danger} disabled={busy} onClick={confirmDelete}>{t('remove')}</Button>
         </div>} />}
-      {toast !== null && <Toast text={toast} onDone={() => { setToast(null) }} />}
+      {toast !== null && <Toast text={toast} onDone={dismissToast} />}
     </div>
   )
 }

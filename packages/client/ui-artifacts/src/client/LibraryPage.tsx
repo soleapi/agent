@@ -1,5 +1,5 @@
 /** The Artifacts library page: every artifact on this computer, filterable by kind and workspace, and one open artifact. */
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import type { ArtifactRecord, BoardKind } from '@deepseek-ai/dsh-artifacts/types'
 import { Button, Input, Modal, SegmentedControl, StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -9,7 +9,7 @@ import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { ArtifactView } from './ArtifactView.tsx'
 import type { ArtifactData } from './data.ts'
 import { DetailHeader } from './DetailHeader.tsx'
-import { LibraryCard } from './LibraryCard.tsx'
+import { LibraryCard, type LibraryCardProps } from './LibraryCard.tsx'
 import type { LibrarySnapshot } from './library-source.ts'
 import type { NS } from './locales.ts'
 import { ABSENT_PAGE_HEIGHT_LIMIT } from './page-height.ts'
@@ -118,19 +118,33 @@ export function LibraryPage(props: LibraryPageProps) {
   useEffect(() => { slots.live.setLimit(liveThumbnails) }, [slots, liveThumbnails])
   useEffect(() => { previews.retain(new Set(ordered.map(artifact => artifact.id))) }, [previews, ordered])
 
-  const confirmRemove = (target: ArtifactRecord): void => {
+  const confirmRemove = useCallback((target: ArtifactRecord): void => {
     setDeleting(null)
     void remove(target.id).then((ok) => {
       if (!ok) setToast(t('deleteFailed'))
-      else if (openId === target.id) setOpenId(null)
+      else setOpenId(current => current === target.id ? null : current)
     })
-  }
+  }, [remove, t])
 
-  const togglePin = (artifact: ArtifactRecord) => (): void => { void pin(artifact.id, !artifact.pinned) }
-  const conversationOf = (artifact: ArtifactRecord): (() => void) | undefined => {
-    const { sessionId } = artifact
-    return openSession === undefined || sessionId === undefined ? undefined : () => { openSession(sessionId) }
-  }
+  const togglePin = useCallback((artifact: ArtifactRecord): void => { void pin(artifact.id, !artifact.pinned) }, [pin])
+  const searchChange = useCallback((event: ChangeEvent<HTMLInputElement>): void => { setQuery(event.target.value) }, [])
+  const closeDetail = useCallback((): void => { setOpenId(null) }, [])
+  const pinOpen = useCallback((): void => { if (open !== undefined) togglePin(open) }, [open, togglePin])
+  const deleteOpen = useCallback((): void => { if (open !== undefined) setDeleting(open) }, [open])
+  const openSessionId = open?.sessionId
+  const openConversation = useMemo(
+    () => openSession === undefined || openSessionId === undefined ? undefined : (): void => { openSession(openSessionId) },
+    [openSession, openSessionId],
+  )
+  const continueOpen = useMemo(
+    () => startChat === undefined || open === undefined
+      ? undefined
+      : (): void => { startChat(t('continuePrompt', { title: open.title, id: open.id })) },
+    [startChat, open, t],
+  )
+  const cancelDelete = useCallback((): void => { setDeleting(null) }, [])
+  const confirmDelete = useCallback((): void => { if (deleting !== null) confirmRemove(deleting) }, [deleting, confirmRemove])
+  const dismissToast = useCallback((): void => { setToast(null) }, [])
 
   return (
     <div className={css.page}>
@@ -139,7 +153,7 @@ export function LibraryPage(props: LibraryPageProps) {
           <header className={css.header}>
             <h1 className={css.heading}>{t('panel')}</h1>
             <div className={css.search}>
-              <Input type="search" value={query} placeholder={t('search')} aria-label={t('search')} onChange={(event) => { setQuery(event.target.value) }} />
+              <Input type="search" value={query} placeholder={t('search')} aria-label={t('search')} onChange={searchChange} />
             </div>
             <SegmentedControl<KindFilter> id="artifacts-kind" value={kind} onChange={setKind} label={t('kindLabel')} options={[
               { value: 'all', label: t('filterAll') }, { value: 'html', label: t('kindHtml') },
@@ -159,19 +173,17 @@ export function LibraryPage(props: LibraryPageProps) {
             ) : shown.length === 0 ? <p className={css.empty}>{t('libraryNoMatch')}</p> : (
               <ul className={css.grid}>
                 {shown.map(artifact => (
-                  <LibraryCard key={artifact.id} artifact={artifact} now={now} showWorkspace={workspaces.length > 1} dateFormat={dateFormat}
+                  <LibraryItem key={artifact.id} artifact={artifact} now={now} showWorkspace={workspaces.length > 1} dateFormat={dateFormat}
                     previews={previews} slots={slots} live={visible} hub={data.hub} theme={theme} t={t}
-                    onOpen={() => { setOpenId(artifact.id) }}
-                    onPin={togglePin(artifact)} onDelete={() => { setDeleting(artifact) }} onOpenConversation={conversationOf(artifact)} />
+                    openId={setOpenId} togglePin={togglePin} askDelete={setDeleting} openSession={openSession} />
                 ))}
               </ul>
             )}
         </>
       ) : (
         <div className={css.detailPage}>
-          <DetailHeader artifact={open} t={t} onBack={() => { setOpenId(null) }} onPin={togglePin(open)}
-            onDelete={() => { setDeleting(open) }} onOpenConversation={conversationOf(open)}
-            onContinue={startChat === undefined ? undefined : () => { startChat(t('continuePrompt', { title: open.title, id: open.id })) }} />
+          <DetailHeader artifact={open} t={t} onBack={closeDetail} onPin={pinOpen}
+            onDelete={deleteOpen} onOpenConversation={openConversation} onContinue={continueOpen} />
           <div className={css.viewer}>
             <ArtifactView key={open.id} id={open.id} head={open.head} openComments={open.openComments} layoutRevision={open.layoutRevision}
               data={data} pageHeightLimit={pageHeightLimit} theme={theme} t={t} discuss={startChat} />
@@ -180,14 +192,35 @@ export function LibraryPage(props: LibraryPageProps) {
       )}
       {deleting !== null && (
         <Modal open title={t('deleteTitle', { title: deleting.title })} description={t('deleteBody')} closeLabel={t('close')}
-          onClose={() => { setDeleting(null) }} footer={(
+          onClose={cancelDelete} footer={(
             <div className={css.confirmActions}>
-              <Button variant="outline" onClick={() => { setDeleting(null) }}>{t('cancel')}</Button>
-              <Button variant="outline" className={css.danger} onClick={() => { confirmRemove(deleting) }}>{t('delete')}</Button>
+              <Button variant="outline" onClick={cancelDelete}>{t('cancel')}</Button>
+              <Button variant="outline" className={css.danger} onClick={confirmDelete}>{t('delete')}</Button>
             </div>
           )} />
       )}
-      {toast !== null && <Toast text={toast} onDone={() => { setToast(null) }} />}
+      {toast !== null && <Toast text={toast} onDone={dismissToast} />}
     </div>
   )
+}
+
+/** Inputs of one library card: the card's own inputs, with its actions taken from the page's per-artifact callbacks. */
+interface LibraryItemProps extends Omit<LibraryCardProps, 'onOpen' | 'onPin' | 'onDelete' | 'onOpenConversation'> {
+  readonly openId: (id: string) => void
+  readonly togglePin: (artifact: ArtifactRecord) => void
+  readonly askDelete: (artifact: ArtifactRecord) => void
+  readonly openSession: ((sessionId: string) => void) | undefined
+}
+
+function LibraryItem({ openId, togglePin, askDelete, openSession, ...card }: LibraryItemProps) {
+  const { artifact } = card
+  const { sessionId } = artifact
+  const onOpen = useCallback((): void => { openId(artifact.id) }, [openId, artifact.id])
+  const onPin = useCallback((): void => { togglePin(artifact) }, [togglePin, artifact])
+  const onDelete = useCallback((): void => { askDelete(artifact) }, [askDelete, artifact])
+  const onOpenConversation = useMemo(
+    () => openSession === undefined || sessionId === undefined ? undefined : (): void => { openSession(sessionId) },
+    [openSession, sessionId],
+  )
+  return <LibraryCard {...card} onOpen={onOpen} onPin={onPin} onDelete={onDelete} onOpenConversation={onOpenConversation} />
 }

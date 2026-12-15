@@ -1,5 +1,5 @@
 /** One library card and the per-artifact action menu the card and the open artifact's header share. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import {
   Button, IconEllipsisOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconRightUpOutlineRegular, IconTrashOutlineRegular,
@@ -69,12 +69,14 @@ export interface ArtifactMenuProps extends PropsLocale<typeof NS> {
 export function ArtifactMenu({ pinned, label, className, onPin, onDelete, onOpenConversation, t }: ArtifactMenuProps) {
   const [open, setOpen] = useState(false)
   const tooltip = useMenuTooltip(open)
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const toggle = useCallback((): void => { setOpen(value => !value) }, [])
   const run = (action: () => void) => (): void => { setOpen(false); action() }
   return (
-    <Menu open={open} onClose={() => { setOpen(false) }} portal autoFocus align="end" anchor={(
+    <Menu open={open} onClose={close} portal autoFocus align="end" anchor={(
       <Tooltip label={t('more')} side="bottom" delayMs={TOOLTIP_DELAY_MS} portal disabled={tooltip.disabled}>
         <Button size="sm" className={className} aria-label={label} aria-haspopup="menu" aria-expanded={open}
-          onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur} onClick={() => { setOpen(value => !value) }}>
+          onPointerLeave={tooltip.onPointerLeave} onBlur={tooltip.onBlur} onClick={toggle}>
           <IconEllipsisOutlineRegular size={16} />
         </Button>
       </Tooltip>

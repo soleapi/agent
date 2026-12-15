@@ -364,9 +364,9 @@ export function ArtifactView(
   const onLoaded = useCallback((board: string) => {
     setFramesLoaded(current => new Set(current).add(`${String(frames)}\n${board}`))
   }, [frames])
-  const boards = loaded.state === 'ready' ? placeBoards(loaded.snapshot.version.boards, layout) : []
+  const boards = useMemo(() => loaded.state === 'ready' ? placeBoards(loaded.snapshot.version.boards, layout) : [], [loaded, layout])
   // Boards the user resized to a height keep it; the others grow with their pages on the canvas.
-  const fixedHeight = new Set(layout.flatMap(entry => entry.height === undefined ? [] : [entry.board]))
+  const fixedHeight = useMemo(() => new Set(layout.flatMap(entry => entry.height === undefined ? [] : [entry.board])), [layout])
   // A board whose width or set height changed measures its page again from its set height.
   const measured = boards.map(board => `${board.id}:${String(board.width)}x${String(board.height)}`).join(';')
   const measuredSizes = useRef(new Map<string, string>())
@@ -390,7 +390,7 @@ export function ArtifactView(
   const canvasBoxes = (): ReadonlyMap<string, Box> => new Map(canvasBoards.current.map(board => [board.id, {
     x: board.x, y: board.y, width: board.width, height: heights.get(board.id)?.shown ?? board.height,
   }]))
-  const canvasZoom = (): number => canvas.current?.zoom() ?? 1
+  const canvasZoom = useCallback((): number => canvas.current?.zoom() ?? 1, [])
   const liveInput = builds === undefined ? undefined : {
     builds, live: lives, hub: data.hub, theme, t, onPageSize,
     base: ready === undefined ? undefined : { boards, files: ready.texts },
@@ -441,12 +441,12 @@ export function ArtifactView(
 
   // The Comment tool places comments on the boards and shows the list; the header button and a pin show only the list.
   const commentMode = commenting || showComments
-  const leaveComments = (): void => {
+  const leaveComments = useCallback((): void => {
     setTool(current => current === 'comment' ? 'move' : current)
     setShowComments(false)
     setDraft(null)
-  }
-  const pickTool = (next: CanvasTool): void => {
+  }, [])
+  const pickTool = useCallback((next: CanvasTool): void => {
     hold.stop()
     canvas.current?.leave()
     if (next === 'comment') {
@@ -456,7 +456,7 @@ export function ArtifactView(
       setDraft(null)
     }
     setTool(next)
-  }
+  }, [hold])
   /**
    * Apply a canvas shortcut's key press or release.
    * @returns whether it did something, so its key press is marked handled.
@@ -560,53 +560,28 @@ export function ArtifactView(
     }
   }, [hold])
 
-  if (loaded.state !== 'ready' || id === undefined) {
-    if (shownLive === undefined || callFit === undefined) return <ViewStatus state={loaded.state === 'ready' ? 'loading' : loaded.state} t={t} />
-    // The same elements as the full view below, so its canvas and draft frames stay as the published version loads.
-    return (
-      <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event, true) }}>
-        <header className={css.toolbar}><span className={css.liveTitle}>{live?.text.title ?? t('buildCreating')}</span></header>
-        {null}{null}{null}{null}
-        <div className={css.main}>
-          <div role="tabpanel" className={css.body}>
-            <div className={css.boardPanel} {...hover}>
-              <BoardCanvas ref={canvas} boards={shownBoards} layout={[]} tool={tool === 'comment' ? 'move' : tool} space={space} keys={keys} fitKey={callFit}
-                heights={new Map([...heights].map(([board, height]) => [board, height.shown] as const))}
-                renderBoard={board => (
-                  <BoardSurface key={board.id} board={board} commenting={false} onPick={ignore} t={t} pins={[]} onPin={ignore}>
-                    <div className={css.boardLayers}>{null}{shownLive.layer(board)}</div>
-                  </BoardSurface>
-                )}
-                onComment={ignore} onFill={ignore} onShortcuts={() => { setSheet(true) }}
-                toolbar={(zoom, run) => (
-                  <CanvasToolbar tools={DRAFT_TOOLS} tool={tool === 'hand' ? 'hand' : 'move'} onTool={pickTool} view={null} extra={shownLive.controls}
-                    zoom={{ value: zoom, run }} onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
-                )}
-                {...liveCanvasProps} t={t} />
-              {shownLive.placeholder}
-            </div>
-          </div>
-          {null}
-        </div>
-        {null}
-        <footer className={css.footer} />
-        <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
-        {null}
-      </div>
-    )
-  }
-  const { snapshot, files, texts, generation, replay } = loaded
-  const { version, title, createdAt } = snapshot.version
-  const latest = version === head
-  const open = comments.filter(comment => !comment.resolved)
+  const openSheet = useCallback(() => { setSheet(true) }, [])
+  const closeSheet = useCallback(() => { setSheet(false) }, [])
+  const renderDraftBoard = useCallback((board: ArtifactBoard) => (
+    <BoardSurface key={board.id} board={board} commenting={false} onPick={ignore} t={t} pins={[]} onPin={ignore}>
+      <div className={css.boardLayers}>{null}{shownLive?.layer(board)}</div>
+    </BoardSurface>
+  ), [shownLive, t])
+  const draftToolbar = useCallback((zoom: number, run: ToolbarZoom['run']) => (
+    <CanvasToolbar tools={DRAFT_TOOLS} tool={tool === 'hand' ? 'hand' : 'move'} onTool={pickTool} view={null} extra={shownLive?.controls}
+      zoom={{ value: zoom, run }} onShortcuts={openSheet} keys={keys} t={t} />
+  ), [tool, pickTool, shownLive, openSheet, keys, t])
 
-  const attempt = (work: Promise<unknown>, failure: (reason: string) => string): void => {
+  // Actions of the loaded version; the view offers each only once its artifact and version are loaded.
+  const latest = shown !== undefined && shown === head
+  const open = useMemo(() => comments.filter(comment => !comment.resolved), [comments])
+  const attempt = useCallback((work: Promise<unknown>, failure: (reason: string) => string): void => {
     work.then(
       () => { setNotice(null) },
       (error: unknown) => { setNotice(failure(error instanceof Error ? error.message : String(error))) },
     )
-  }
-  const pick = (board: ArtifactBoard, x: number, y: number): void => {
+  }, [])
+  const pick = useCallback((board: ArtifactBoard, x: number, y: number): void => {
     const frame = board.kind === 'markdown' ? undefined : links.current.get(board.id)
     void (async () => {
       const inspection = await frame?.inspect(x, y)
@@ -617,20 +592,34 @@ export function ArtifactView(
       }
       setDraft({ board, anchor, text: '' })
     })()
-  }
-  const resolve = (comment: ArtifactComment, resolved: boolean): void => {
+  }, [])
+  const onPin = useCallback((comment: ArtifactComment) => {
+    setShowComments(true)
+    setFocused(comment.id)
+  }, [])
+  const resolve = useCallback((comment: ArtifactComment, resolved: boolean): void => {
+    /* v8 ignore next -- the comment list shows only for a loaded artifact. */
+    if (id === undefined) return
     attempt(data.resolveComments(id, [comment.id], resolved).then(setComments), reason => t('commentFailed', { reason }))
-  }
-  const answerAsk = (allow: 'once' | 'always' | false): void => {
+  }, [attempt, data, id, t])
+  const answerAsk = useCallback((allow: 'once' | 'always' | false): void => {
+    /* v8 ignore next -- only a loaded version's page asks. */
+    if (id === undefined || shown === undefined) return
     const answered = allow === 'always' ? asks : asks.slice(0, 1)
     setAsks(allow === 'always' ? [] : asks.slice(1))
-    if (allow === 'always') allowedVersion.current = version
+    if (allow === 'always') allowedVersion.current = shown
     for (const request of answered) {
       if (allow === false) request.reject(new Error('The user declined the request.'))
       else data.ask(id, request.prompt).then(request.resolve, request.reject)
     }
-  }
-  const download = (): void => {
+  }, [asks, data, id, shown])
+  const allowAsk = useCallback(() => { answerAsk('once') }, [answerAsk])
+  const allowAsksAlways = useCallback(() => { answerAsk('always') }, [answerAsk])
+  const denyAsk = useCallback(() => { answerAsk(false) }, [answerAsk])
+  const download = useCallback((): void => {
+    /* v8 ignore next -- the overflow menu shows only for a loaded version. */
+    if (ready === undefined) return
+    const { files, texts, snapshot: { version: { title, createdAt } } } = ready
     // Standalone pages carry their compiled modules, library code, and fonts, so they open without DSH or the network.
     attempt((async () => {
       const entries: Record<string, Uint8Array> = Object.fromEntries(files.map(file => [file.path, strToU8(file.text)]))
@@ -642,56 +631,68 @@ export function ArtifactView(
       }
       data.download(downloadName(title, createdAt), new Blob([zipSync(entries)], { type: 'application/zip' }))
     })(), reason => t('downloadFailed', { reason }))
-  }
-  const arrange = latest
-    ? (entries: readonly ArtifactBoardLayout[]): void => {
-      // The boards stay where they were dropped while the Host saves them.
-      const previous = layout
-      setLayout(current => replaceEntries(current, entries))
-      const started = moves.current.started += 1
-      moves.current.saving += 1
-      // Only the newest move's result is shown; it carries every position the Host holds after it.
-      const newest = (): boolean => {
-        moves.current.saving -= 1
-        return started === moves.current.started
-      }
-      data.arrangeBoards(id, entries).then(
-        (saved) => {
-          if (!newest()) return
-          keepLayout(saved)
-          setNotice(null)
-        },
-        (error: unknown) => {
-          if (!newest()) return
-          setNotice(t('saveFailed', { reason: error instanceof Error ? error.message : String(error) }))
-          setLayout(previous)
-          data.layout(id).then(
-            (saved) => { if (started === moves.current.started) keepLayout(saved) },
-            (_unreadable: unknown) => {
-              // The saved layout cannot be read; the layout from before the change stays until the next change.
-            },
-          )
-        },
-      )
+  }, [attempt, boards, data, ready, t])
+  const arrangeBoards = useCallback((entries: readonly ArtifactBoardLayout[]): void => {
+    /* v8 ignore next -- boards move only on a loaded version's canvas. */
+    if (id === undefined) return
+    // The boards stay where they were dropped while the Host saves them.
+    const previous = layout
+    setLayout(current => replaceEntries(current, entries))
+    const started = moves.current.started += 1
+    moves.current.saving += 1
+    // Only the newest move's result is shown; it carries every position the Host holds after it.
+    const newest = (): boolean => {
+      moves.current.saving -= 1
+      return started === moves.current.started
     }
-    : undefined
-  const fix = latest && errors > 0 && discuss !== undefined
-    ? (): void => {
-      // The agent reads the problems the Host holds, so the waiting report goes first.
-      sendReport.current?.()
-      discuss(t('fixErrors', { title, id }))
-    }
-    : undefined
-
+    data.arrangeBoards(id, entries).then(
+      (saved) => {
+        if (!newest()) return
+        keepLayout(saved)
+        setNotice(null)
+      },
+      (error: unknown) => {
+        if (!newest()) return
+        setNotice(t('saveFailed', { reason: error instanceof Error ? error.message : String(error) }))
+        setLayout(previous)
+        data.layout(id).then(
+          (saved) => { if (started === moves.current.started) keepLayout(saved) },
+          (_unreadable: unknown) => {
+            // The saved layout cannot be read; the layout from before the change stays until the next change.
+          },
+        )
+      },
+    )
+  }, [data, id, keepLayout, layout, t])
+  const fixErrors = useCallback((): void => {
+    /* v8 ignore next -- fixing is offered only for a loaded version in a conversation. */
+    if (ready === undefined || id === undefined || discuss === undefined) return
+    // The agent reads the problems the Host holds, so the waiting report goes first.
+    sendReport.current?.()
+    discuss(t('fixErrors', { title: ready.snapshot.version.title, id }))
+  }, [discuss, id, ready, t])
+  /**
+   * A published page's part in the build: replayed by the replay the user started on this version, else by the live call
+   * that published it, else answering scans.
+   */
+  const frameBuild = useCallback((board: string): ArtifactFrameBuild | undefined => {
+    if (builds === undefined || ready === undefined) return undefined
+    const limits = { unitLimit: builds.settings().unitLimit, minSize: MIN_UNIT_SIZE }
+    const handle = (rebuild?.version === ready.snapshot.version.version ? rebuild.handles : ready.replay).get(board)
+    return handle === undefined ? { mode: 'scan', ...limits } : { mode: 'page', handle, ...limits }
+  }, [builds, ready, rebuild])
   // On the canvas, html and markdown boards grow with their pages, whose viewport stays the board's set size, unless the
   // user resized them to a height; svg boards and a board filling the panel keep their size, and a page that does not
   // grow follows its frame. On the canvas the canvas picks comment points; filling the panel, the board surface does.
-  const renderBoard = (board: ArtifactBoard, inert: boolean, onCanvas: boolean) => {
+  const renderBoard = useCallback((board: ArtifactBoard, inert: boolean, onCanvas: boolean) => {
+    /* v8 ignore next -- published boards render only for a loaded version. */
+    if (ready === undefined || id === undefined) return null
+    const { texts, generation } = ready
     const grows = onCanvas && !fixedHeight.has(board.id)
     return (
       <BoardSurface key={board.id} board={board} commenting={commenting && !onCanvas} onPick={pick} t={t}
         pins={open.flatMap((comment, index) => comment.board === board.id ? [{ comment, number: index + 1 }] : [])}
-        onPin={(comment) => { setShowComments(true); setFocused(comment.id) }}>
+        onPin={onPin}>
         {board.kind === 'markdown'
           // The Host refuses a version whose board entry is missing; an empty document stands in for an inconsistent response.
           ? <MarkdownBoard id={board.id} base={board.height} text={texts.get(board.entry) ?? ''} onPageSize={grows ? onPageSize : keepHeight} t={t} />
@@ -706,73 +707,155 @@ export function ArtifactView(
           )}
       </BoardSurface>
     )
-  }
-  /**
-   * A published page's part in the build: replayed by the replay the user started on this version, else by the live call
-   * that published it, else answering scans.
-   */
-  const frameBuild = (board: string): ArtifactFrameBuild | undefined => {
-    if (builds === undefined) return undefined
-    const limits = { unitLimit: builds.settings().unitLimit, minSize: MIN_UNIT_SIZE }
-    const handle = (rebuild?.version === version ? rebuild.handles : replay).get(board)
-    return handle === undefined ? { mode: 'scan', ...limits } : { mode: 'page', handle, ...limits }
-  }
-  const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
-  const switchView = (
-    <SegmentedControl id={`${id}-boards`} label={t('boardViewLabel')} value={boardView} size="sm"
-      onChange={(value: BoardView) => { data.boardViews.write(id, value) }}
-      options={[{ value: 'canvas', label: t('viewCanvas') }, { value: 'fill', label: t('viewFill') }]} />
+  }, [
+    ready, id, fixedHeight, commenting, pick, t, open, onPin, onPageSize, data.hub, onDiagnostics, onOpenLink, onAsk, onLink, onInput,
+    onLoaded, theme, frameBuild, shownLive,
+  ])
+  const renderCanvasBoard = useCallback(
+    (board: ArtifactBoard, interactive: boolean) => renderBoard(board, !interactive, true),
+    [renderBoard],
   )
+  const commentAt = useCallback((board: ArtifactBoard, x: number, y: number) => {
+    setShowComments(true)
+    pick(board, x, y)
+  }, [pick])
+  const fillWith = useCallback((board: ArtifactBoard) => {
+    /* v8 ignore next -- the canvas shows published boards only for a loaded artifact. */
+    if (id === undefined) return
+    setFillBoard(board.id)
+    data.boardViews.write(id, 'fill')
+  }, [data, id])
+  const changeBoardView = useCallback((value: BoardView) => {
+    /* v8 ignore next -- the board view switch shows only for a loaded artifact. */
+    if (id === undefined) return
+    data.boardViews.write(id, value)
+  }, [data, id])
+  const switchView = useMemo(() => id === undefined ? null : (
+    <SegmentedControl id={`${id}-boards`} label={t('boardViewLabel')} value={boardView} size="sm" onChange={changeBoardView}
+      options={[{ value: 'canvas', label: t('viewCanvas') }, { value: 'fill', label: t('viewFill') }]} />
+  ), [id, t, boardView, changeBoardView])
   // Editing opens only on the newest version, which the view follows; an open edit holds the view on its version so a
   // version the agent publishes meanwhile does not discard it, and closing the edit follows the newest version again.
-  const onEditing = (active: boolean): void => {
+  const onEditing = useCallback((active: boolean): void => {
     setEditing(active)
-    setPicked(active ? version : undefined)
-  }
-  const [ask] = asks
-  const restore = !latest && !editing && head !== undefined && !before
-    ? (): void => { attempt(data.restore(id, version, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason })) }
-    : undefined
-  const toggleComments = (): void => {
+    setPicked(active ? shown : undefined)
+  }, [shown])
+  const restoreVersion = useCallback((): void => {
+    /* v8 ignore next -- restoring is offered only for a loaded older version. */
+    if (id === undefined || shown === undefined || head === undefined) return
+    attempt(data.restore(id, shown, head).then(() => { setPicked(undefined) }), reason => t('saveFailed', { reason }))
+  }, [attempt, data, head, id, shown, t])
+  const toggleComments = useCallback((): void => {
     if (showComments) leaveComments()
     else setShowComments(true)
-  }
+  }, [showComments, leaveComments])
+  const startReplay = useCallback((): void => {
+    /* v8 ignore next -- replaying is offered only for a loaded version while builds animate. */
+    if (builds === undefined || shown === undefined) return
+    const session = builds.rebuild(canvasZoom)
+    const handles = new Map(boards.filter(board => board.kind === 'html').map(board => [board.id, session.board(
+      { id: board.id, name: board.name, width: board.width, height: board.height }, { frame: true },
+    )]))
+    setRebuild({ version: shown, session, handles })
+  }, [boards, builds, canvasZoom, shown])
   // Replaying the build is offered on the canvas while no build plays and builds animate.
-  const htmlBoards = boards.filter(board => board.kind === 'html')
   const replayBuild = builds !== undefined && animated && builds.animates() && mode === 'preview' && boardView === 'canvas'
-    && htmlBoards.length > 0 && !played.playing
-    ? (): void => {
-      const session = builds.rebuild(canvasZoom)
-      const handles = new Map(htmlBoards.map(board => [board.id, session.board(
-        { id: board.id, name: board.name, width: board.width, height: board.height }, { frame: true },
-      )]))
-      setRebuild({ version, session, handles })
-    }
+    && boards.some(board => board.kind === 'html') && !played.playing
+    ? startReplay
     : undefined
-  const replayButton = replayBuild === undefined ? null : (
-    <Button size="sm" variant="ghost" className={css.replayButton} onMouseDown={(event) => { event.preventDefault() }} onClick={replayBuild}>
+  const replayButton = useMemo(() => replayBuild === undefined ? null : (
+    <Button size="sm" variant="ghost" className={css.replayButton} onMouseDown={keepFocus} onClick={replayBuild}>
       <IconPlayOutlineRegular size={16} />
       {t('replayBuild')}
     </Button>
-  )
-  const toolbar = (tools: readonly CanvasTool[], extra?: ReactNode, zoom?: ToolbarZoom) => (
+  ), [replayBuild, t])
+  const toolbar = useCallback((tools: readonly CanvasTool[], extra?: ReactNode, zoom?: ToolbarZoom) => (
     <CanvasToolbar tools={tools} tool={tools.includes(tool) ? tool : 'move'} onTool={pickTool} view={switchView} extra={extra} zoom={zoom}
-      onShortcuts={() => { setSheet(true) }} keys={keys} t={t} />
+      onShortcuts={openSheet} keys={keys} t={t} />
+  ), [tool, pickTool, switchView, openSheet, keys, t])
+  const canvasToolbar = useCallback(
+    (zoom: number, run: ToolbarZoom['run']) => toolbar(CANVAS_TOOLS, played.controls ?? replayButton, { value: zoom, run }),
+    [toolbar, played.controls, replayButton],
   )
+  const changeMode = useCallback((value: 'preview' | 'code') => {
+    setMode(value)
+    setTool(current => current === 'comment' ? 'move' : current)
+  }, [])
+  const reload = useCallback(() => { setReloads(count => count + 1) }, [])
+  const showLatest = useCallback(() => { setPicked(undefined) }, [])
+  const dismissNotice = useCallback(() => { setNotice(null) }, [])
+  const openLink = useCallback(() => {
+    /* v8 ignore next -- the link question shows only while a link waits. */
+    if (link === null) return
+    data.openLink(link)
+    setLink(null)
+  }, [data, link])
+  const dismissLink = useCallback(() => { setLink(null) }, [])
+  const cancelDraft = useCallback(() => { setDraft(null) }, [])
+  const loadFiles = useCallback(async (other: number): Promise<ReadonlyMap<string, string>> => {
+    /* v8 ignore next -- the code panel shows only for a loaded artifact. */
+    if (id === undefined) throw new Error('The artifact is not published yet.')
+    return new Map((await data.snapshot(id, other)).files.map(file => [file.path, file.text]))
+  }, [data, id])
+  const saveFile = useCallback(async (path: string, text: string): Promise<void> => {
+    /* v8 ignore next -- the code panel saves only on a loaded newest version. */
+    if (id === undefined || shown === undefined) return
+    await data.publish(id, shown, { files: [{ path, content: text }], note: t('editedNote', { path }) })
+  }, [data, id, shown, t])
+  const discussComments = useCallback(() => {
+    /* v8 ignore next -- sending comments is offered only for a loaded artifact in a conversation. */
+    if (ready === undefined || id === undefined || discuss === undefined) return
+    discuss(t('discussComments', { count: open.length, title: ready.snapshot.version.title, id }))
+  }, [discuss, id, open.length, ready, t])
+
+  if (loaded.state !== 'ready' || id === undefined) {
+    if (shownLive === undefined || callFit === undefined) return <ViewStatus state={loaded.state === 'ready' ? 'loading' : loaded.state} t={t} />
+    // The same elements as the full view below, so its canvas and draft frames stay as the published version loads.
+    return (
+      <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event, true) }}>
+        <header className={css.toolbar}><span className={css.liveTitle}>{live?.text.title ?? t('buildCreating')}</span></header>
+        {null}{null}{null}{null}
+        <div className={css.main}>
+          <div role="tabpanel" className={css.body}>
+            <div className={css.boardPanel} {...hover}>
+              <BoardCanvas ref={canvas} boards={shownBoards} layout={[]} tool={tool === 'comment' ? 'move' : tool} space={space} keys={keys} fitKey={callFit}
+                heights={new Map([...heights].map(([board, height]) => [board, height.shown] as const))}
+                renderBoard={renderDraftBoard}
+                onComment={ignore} onFill={ignore} onShortcuts={openSheet}
+                toolbar={draftToolbar}
+                {...liveCanvasProps} t={t} />
+              {shownLive.placeholder}
+            </div>
+          </div>
+          {null}
+        </div>
+        {null}
+        <footer className={css.footer} />
+        <ShortcutSheet open={sheet} onClose={closeSheet} keys={keys} t={t} />
+        {null}
+      </div>
+    )
+  }
+  const { snapshot, files } = loaded
+  const { version, createdAt } = snapshot.version
+  const fix = latest && errors > 0 && discuss !== undefined ? fixErrors : undefined
+  const filled = boards.find(board => board.id === fillBoard) ?? boards[0]
+  const [ask] = asks
+  const restore = !latest && !editing && head !== undefined && !before ? restoreVersion : undefined
 
   return (
     // An open menu handles its own keys first and marks them handled; a handled shortcut is marked too, so the
     // application's shortcuts ignore it.
     <div ref={root} className={css.view} onKeyDown={(event) => { onKey(event, true) }}>
       <header className={css.toolbar}>
-        <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={(value) => { setMode(value); setTool(current => current === 'comment' ? 'move' : current) }} className={css.modes} items={[
+        <SegmentedTabs size="sm" label={t('viewLabel')} value={mode} onChange={changeMode} className={css.modes} items={[
           { value: 'preview', label: <span className={css.tabLabel}>{t('preview')}</span>, id: `${id}-preview`, panelId: `${id}-body` },
           { value: 'code', label: <span className={css.tabLabel}>{t('code')}</span>, id: `${id}-code`, panelId: `${id}-body` },
         ]} />
         <HistoryMenu history={history} version={version} head={head} disabled={editing} onPick={setPicked} onRestore={restore} t={t} />
         <div className={css.toolbarEnd}>
           <CommentButton active={commentMode} open={open.length} onToggle={toggleComments} t={t} />
-          <MoreMenu onReload={() => { setReloads(count => count + 1) }} onDownload={download} onPopOut={popOut} onReplay={replayBuild}
+          <MoreMenu onReload={reload} onDownload={download} onPopOut={popOut} onReplay={replayBuild}
             t={t} />
         </div>
       </header>
@@ -780,28 +863,28 @@ export function ArtifactView(
         <div className={css.linkAsk} role="status">
           <span className={css.linkText}>{t('olderVersion')}</span>
           <Button size="sm" variant="outline" onClick={restore}>{t('restore')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => { setPicked(undefined) }}>{t('showLatest')}</Button>
+          <Button size="sm" variant="ghost" onClick={showLatest}>{t('showLatest')}</Button>
         </div>
       )}
       {notice !== null && (
         <div className={css.linkAsk} role="alert">
           <span className={css.linkText}>{notice}</span>
-          <Button size="sm" variant="ghost" onClick={() => { setNotice(null) }}>{t('dismiss')}</Button>
+          <Button size="sm" variant="ghost" onClick={dismissNotice}>{t('dismiss')}</Button>
         </div>
       )}
       {link !== null && (
         <div className={css.linkAsk} role="alertdialog" aria-label={t('openLink')}>
           <span className={css.linkText}>{t('openLinkAsk', { url: link })}</span>
-          <Button size="sm" variant="primary" onClick={() => { data.openLink(link); setLink(null) }}>{t('openLink')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => { setLink(null) }}>{t('dismiss')}</Button>
+          <Button size="sm" variant="primary" onClick={openLink}>{t('openLink')}</Button>
+          <Button size="sm" variant="ghost" onClick={dismissLink}>{t('dismiss')}</Button>
         </div>
       )}
       {ask !== undefined && (
         <div className={css.linkAsk} role="alertdialog" aria-label={t('askTitle')}>
           <span className={css.askText}>{t('askBody', { prompt: ask.prompt })}</span>
-          <Button size="sm" variant="primary" onClick={() => { answerAsk('once') }}>{t('askAllow')}</Button>
-          <Button size="sm" variant="toolbar" onClick={() => { answerAsk('always') }}>{t('askAlways')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => { answerAsk(false) }}>{t('askDeny')}</Button>
+          <Button size="sm" variant="primary" onClick={allowAsk}>{t('askAllow')}</Button>
+          <Button size="sm" variant="toolbar" onClick={allowAsksAlways}>{t('askAlways')}</Button>
+          <Button size="sm" variant="ghost" onClick={denyAsk}>{t('askDeny')}</Button>
         </div>
       )}
       <div className={css.main}>
@@ -809,21 +892,21 @@ export function ArtifactView(
           {mode === 'code'
             ? (
               <CodePanel key={version} version={version} files={files} history={history} t={t} onEditing={onEditing}
-                load={async other => new Map((await data.snapshot(id, other)).files.map(file => [file.path, file.text]))}
-                save={latest ? async (path, text) => { await data.publish(id, version, { files: [{ path, content: text }], note: t('editedNote', { path }) }) } : undefined} />
+                load={loadFiles} save={latest ? saveFile : undefined} />
             )
             : boardView === 'canvas'
               ? (
                 <div id={`${id}-boards-canvas-panel`} role="tabpanel" aria-labelledby={`${id}-boards-canvas`} className={css.boardPanel} {...hover}>
-                  <BoardCanvas ref={canvas} boards={boards} layout={layout} onArrange={arrange} tool={tool} space={space} keys={keys}
+                  <BoardCanvas ref={canvas} boards={boards} layout={layout} onArrange={latest ? arrangeBoards : undefined}
+                    tool={tool} space={space} keys={keys}
                     fitKey={callFit ?? snapshot.version.boards.map(board => `${board.id}:${String(board.width)}x${String(board.height)}`).join(';')}
                     heights={new Map([...heights].flatMap(([board, height]) =>
                       fixedHeight.has(board) ? [] : [[board, height.shown] as const]))}
-                    renderBoard={(board, interactive) => renderBoard(board, !interactive, true)}
-                    onComment={(board, x, y) => { setShowComments(true); pick(board, x, y) }}
-                    onFill={(board) => { setFillBoard(board.id); data.boardViews.write(id, 'fill') }}
-                    onShortcuts={() => { setSheet(true) }}
-                    toolbar={(zoom, run) => toolbar(CANVAS_TOOLS, played.controls ?? replayButton, { value: zoom, run })}
+                    renderBoard={renderCanvasBoard}
+                    onComment={commentAt}
+                    onFill={fillWith}
+                    onShortcuts={openSheet}
+                    toolbar={canvasToolbar}
                     {...liveCanvasProps} t={t} />
                 </div>
               )
@@ -841,7 +924,7 @@ export function ArtifactView(
         </div>
         {showComments && (
           <CommentList comments={comments} boards={boards} focused={focused} onResolve={resolve} t={t}
-            onSend={discuss === undefined ? undefined : () => { discuss(t('discussComments', { count: open.length, title, id })) }} />
+            onSend={discuss === undefined ? undefined : discussComments} />
         )}
       </div>
       {draft !== null && (
@@ -867,7 +950,7 @@ export function ArtifactView(
               setDraft(null)
             }} />
           <Button size="sm" variant="primary" type="submit" disabled={draft.text.trim() === ''}>{t('commentPost')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => { setDraft(null) }}>{t('cancel')}</Button>
+          <Button size="sm" variant="ghost" onClick={cancelDraft}>{t('cancel')}</Button>
         </form>
       )}
       <footer className={css.footer}>
@@ -881,7 +964,7 @@ export function ArtifactView(
         </div>
         <span className={css.meta}>{t('savedAt', { time: timeAgo(createdAt, Date.now(), t) })} · {authorLabel(snapshot.version.author, t)}</span>
       </footer>
-      <ShortcutSheet open={sheet} onClose={() => { setSheet(false) }} keys={keys} t={t} />
+      <ShortcutSheet open={sheet} onClose={closeSheet} keys={keys} t={t} />
       {showProblems && all.length > 0 && (
         <section className={css.problems} aria-label={t('problemsTitle')}>
           <ul className={css.problemList}>
@@ -894,6 +977,11 @@ export function ArtifactView(
       )}
     </div>
   )
+}
+
+/** Keeps focus where it is when a canvas control is pressed. */
+function keepFocus(event: { readonly preventDefault: () => void }): void {
+  event.preventDefault()
 }
 
 /** Subscription to no store. */

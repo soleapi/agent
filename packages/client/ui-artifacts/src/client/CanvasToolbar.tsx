@@ -1,5 +1,5 @@
 /** Floating tools bar of the board canvas, its zoom menu, and the sheet that lists every canvas shortcut. */
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, Menu, MenuItemButton, Modal, ShortcutKeys, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -107,6 +107,29 @@ export interface CanvasToolbarProps extends PropsLocale<typeof NS> {
   readonly keys: CanvasKeys
 }
 
+/** Keep focus where it is on a pointer press, so keys keep reaching the canvas. */
+function keepFocus(event: { preventDefault: () => void }): void { event.preventDefault() }
+
+interface CanvasToolButtonProps extends PropsLocale<typeof NS> {
+  readonly entry: CanvasTool
+  readonly active: boolean
+  readonly onTool: (tool: CanvasTool) => void
+  readonly keys: CanvasKeys
+}
+
+function CanvasToolButton({ entry, active, onTool, keys, t }: CanvasToolButtonProps) {
+  const select = useCallback((): void => { onTool(entry) }, [onTool, entry])
+  return (
+    <Tooltip label={toolLabel(entry, t)} shortcutKeys={keys.tool[entry]} side="top" delayMs={TOOLTIP_DELAY_MS} portal>
+      <Button size="sm" className={css.toolButton} aria-label={toolLabel(entry, t)} aria-pressed={active}
+        aria-keyshortcuts={keys.tool[entry].join('+')} data-active={active || undefined}
+        onMouseDown={keepFocus} onClick={select}>
+        <ToolIcon tool={entry} />
+      </Button>
+    </Tooltip>
+  )
+}
+
 /**
  * One floating pill at the bottom centre, in the style of Figma's UI3 toolbar: the tools, each with its shortcut in its
  * tooltip, then the board view switch, then the zoom percentage, which opens the zoom menu. The bar's buttons never
@@ -117,18 +140,14 @@ export interface CanvasToolbarProps extends PropsLocale<typeof NS> {
  */
 export function CanvasToolbar({ tools, tool, onTool, view, extra, zoom, onShortcuts, keys, t }: CanvasToolbarProps) {
   const [open, setOpen] = useState(false)
-  const keepFocus = (event: { preventDefault: () => void }): void => { event.preventDefault() }
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const toggle = useCallback((): void => { setOpen(value => !value) }, [])
+  const openShortcuts = useCallback((): void => { setOpen(false); onShortcuts() }, [onShortcuts])
   const choose = (command: CanvasCommand) => (): void => { setOpen(false); zoom?.run(command) }
   return (
     <div className={css.toolsBar} role="toolbar" aria-label={t('canvasControls')}>
       {tools.map(entry => (
-        <Tooltip key={entry} label={toolLabel(entry, t)} shortcutKeys={keys.tool[entry]} side="top" delayMs={TOOLTIP_DELAY_MS} portal>
-          <Button size="sm" className={css.toolButton} aria-label={toolLabel(entry, t)} aria-pressed={tool === entry}
-            aria-keyshortcuts={keys.tool[entry].join('+')} data-active={tool === entry || undefined}
-            onMouseDown={keepFocus} onClick={() => { onTool(entry) }}>
-            <ToolIcon tool={entry} />
-          </Button>
-        </Tooltip>
+        <CanvasToolButton key={entry} entry={entry} active={tool === entry} onTool={onTool} keys={keys} t={t} />
       ))}
       <span className={css.toolsDivider} aria-hidden="true" />
       {view}
@@ -136,9 +155,9 @@ export function CanvasToolbar({ tools, tool, onTool, view, extra, zoom, onShortc
       {zoom !== undefined && (
         <>
           <span className={css.toolsDivider} aria-hidden="true" />
-          <Menu open={open} onClose={() => { setOpen(false) }} portal autoFocus side="top" align="end" anchor={(
+          <Menu open={open} onClose={close} portal autoFocus side="top" align="end" anchor={(
             <Button size="sm" className={css.zoomButton} aria-label={t('zoomMenu', { percent: Math.round(zoom.value * 100) })}
-              aria-haspopup="menu" aria-expanded={open} onMouseDown={keepFocus} onClick={() => { setOpen(value => !value) }}>
+              aria-haspopup="menu" aria-expanded={open} onMouseDown={keepFocus} onClick={toggle}>
               <span aria-live="polite">{t('percent', { percent: Math.round(zoom.value * 100) })}</span>
               <IconChevronDownOutlineRegular size={12} />
             </Button>
@@ -150,7 +169,7 @@ export function CanvasToolbar({ tools, tool, onTool, view, extra, zoom, onShortc
             <MenuItemButton separatorBefore onSelect={choose('zoom50')}>{t('zoomTo', { percent: 50 })}</MenuItemButton>
             <MenuItemButton shortcut={{ keys: keys.zoom100 }} onSelect={choose('zoom100')}>{t('zoomTo', { percent: 100 })}</MenuItemButton>
             <MenuItemButton onSelect={choose('zoom200')}>{t('zoomTo', { percent: 200 })}</MenuItemButton>
-            <MenuItemButton separatorBefore shortcut={{ keys: keys.shortcuts }} onSelect={() => { setOpen(false); onShortcuts() }}>
+            <MenuItemButton separatorBefore shortcut={{ keys: keys.shortcuts }} onSelect={openShortcuts}>
               {t('shortcutsTitle')}
             </MenuItemButton>
           </Menu>

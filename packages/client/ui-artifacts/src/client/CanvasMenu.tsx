@@ -1,4 +1,5 @@
 /** Context menus of the board canvas: one for a board, one for the background. */
+import { useCallback } from 'react'
 import type { ArtifactBoard, ArtifactBoardLayout } from '@deepseek-ai/dsh-artifacts/types'
 import { Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -79,7 +80,7 @@ export function CanvasMenu(props: CanvasMenuProps) {
       { id: 'reset-position', label: t('menuResetPosition'), disabled: !canArrange || entry?.x === undefined },
       { id: 'reset-size', label: t('menuResetSize'), disabled: !canArrange || (entry?.width === undefined && entry?.height === undefined) },
     ]
-  const select = (id: string): void => {
+  const select = useCallback((id: string): void => {
     onClose()
     // The menu opens only with a target; without a board it is the background menu.
     if (target?.board === undefined) {
@@ -95,7 +96,7 @@ export function CanvasMenu(props: CanvasMenuProps) {
       case 'comment': onComment(board, target.x, target.y); return
       default: onReset(board, id === 'reset-position' ? 'position' : 'size')
     }
-  }
+  }, [target, onClose, onShortcuts, animation, onCommand, onZoomBoard, onFill, onComment, onReset])
   return (
     <Menu open={target !== undefined} anchor={null}
       anchorPoint={target === undefined ? undefined : { x: target.clientX, y: target.clientY }}

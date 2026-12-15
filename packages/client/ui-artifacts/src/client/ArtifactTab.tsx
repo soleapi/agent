@@ -1,5 +1,5 @@
 /** Right sidebar tab of one artifact, or of the canvas a running creation opened, and its title. */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactRecord } from '@deepseek-ai/dsh-artifacts/types'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, SessionIdOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -120,19 +120,24 @@ export function ArtifactTab(
   const head = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.head)
   const openComments = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.openComments)
   const layoutRevision = useLibrary(snapshot => snapshot.artifacts?.find(artifact => artifact.id === id)?.layoutRevision)
+  const floating = panel.isFloating
+  const popOut = useMemo(() => floating ? undefined : (): void => {
+    actions.openResource(address, { destination: 'float' })
+    actions.close()
+  }, [floating, actions, address])
+  const discussHere = useMemo(
+    () => discuss === undefined ? undefined : (prompt: string): void => { discuss(sessionId, prompt) },
+    [discuss, sessionId],
+  )
   if (callId === undefined ? id === undefined : live === undefined && created !== undefined && id === undefined) {
     return <ViewStatus state="missing" t={t} />
   }
   if (id === undefined && live === undefined) return <ViewStatus state="loading" t={t} />
-  const popOut = panel.isFloating ? undefined : () => {
-    actions.openResource(address, { destination: 'float' })
-    actions.close()
-  }
   return (
     <ArtifactView key={callId === undefined ? id : address} id={id} builds={builds} callId={live === undefined ? undefined : callId}
       head={head} openComments={openComments} layoutRevision={layoutRevision} data={data}
       pageHeightLimit={pageHeightLimit} theme={theme} t={t} popOut={popOut}
-      discuss={discuss === undefined ? undefined : (prompt) => { discuss(sessionId, prompt) }} />
+      discuss={discussHere} />
   )
 }
 
