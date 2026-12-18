@@ -91,7 +91,8 @@
     "website",
     "scripts/dependency-catalog",
     "scripts/tests",
-    "docs"
+    "docs",
+    ".github/workflows"
   ],
   "removed_file_globs": [
     "README.md",
@@ -100,6 +101,7 @@
   ],
   "kept_paths": [
     "docs/upgrade-guide",
-    "vendor"
+    "vendor",
+    ".github/workflows/soleapi-agent-release.yml"
   ]
 }
