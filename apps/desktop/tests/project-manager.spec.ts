@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import yaml from 'js-yaml'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DESKTOP_PACKAGES_DIR, DESKTOP_PACKAGE_SET_FILE } from '../src/core-package-set.ts'
+import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
 import { resolveDesktopPaths } from '../src/paths.ts'
-import { createPluginProfile, DesktopProjectManager } from '../src/project-manager.ts'
+import { createPluginProfile, createRuntimeProjectMetadata, DesktopProjectManager } from '../src/project-manager.ts'
 import { readProfileManifest, writeProfileManifest, readProfilePlugins } from '@deepseek-ai/dsh-app-boot'
 import { runtimeFixture } from './runtime-fixture.ts'
 
@@ -342,4 +346,21 @@ it('adds the Desktop bundle to an existing profile before third-party overrides 
   expect(readProfileManifest('test', root).dsh?.profile?.bundles).toEqual([
     '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-desktop-host', 'third-party',
   ])
+})
+
+it('denies the connector CLI build scripts in the runtime install workspace', () => {
+  const root = temporaryRoot()
+  mkdirSync(join(root, DESKTOP_PACKAGES_DIR))
+  const packages = ['@deepseek-ai/dsh', '@deepseek-ai/dsh-desktop-host'].map((name, index) => {
+    const body = Buffer.from(name)
+    const file = `package-${index}.tgz`
+    writeFileSync(join(root, DESKTOP_PACKAGES_DIR, file), body)
+    return { name, version: '1.2.3', file, bytes: body.byteLength, integrity: `sha512-${createHash('sha512').update(body).digest('base64')}` }
+  })
+  writeFileSync(join(root, DESKTOP_PACKAGE_SET_FILE), JSON.stringify({ schemaVersion: 1, packages }))
+
+  createRuntimeProjectMetadata(root, { schemaVersion: 1, version: '1.2.3', hostProtocolVersion: DESKTOP_HOST_PROTOCOL_VERSION, nodeVersion: '24.0.0', pnpmVersion: '11.0.0' })
+
+  const settings = yaml.load(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')) as { allowBuilds: Record<string, boolean> }
+  expect(settings.allowBuilds).toMatchObject({ '@larksuite/cli': false, '@tencentcloud/tmeet': false })
 })
