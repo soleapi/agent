@@ -46,8 +46,11 @@ function buildWindows() {
   // The object file stays out of the output directory, which packaging copies whole.
   const scratch = mkdtempSync(resolve(tmpdir(), 'dsh-app-cast-'))
   const output = resolve(bin, 'dsh-app-cast-helper.exe')
+  // Under C++17, C++/WinRT headers include <experimental/coroutine>, which MSVC 14.52 rejects (STL1011) unless
+  // _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS is defined; the helper itself uses no coroutines.
   run('cl', [
     '/nologo', '/std:c++17', '/EHsc', '/MD', '/O2', '/utf-8', '/D_WIN32_WINNT=0x0A00',
+    '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS',
     '/I' + dirname(resolve(sdkRoot, sdk.header)), resolve(root, 'windows/Main.cpp'),
     '/Fo' + resolve(scratch, 'Main.obj'), '/Fe' + output, library,
     '/link', 'windowsapp.lib', 'd3d11.lib', 'd3dcompiler.lib', 'dxgi.lib', 'user32.lib', 'advapi32.lib', 'bcrypt.lib',
