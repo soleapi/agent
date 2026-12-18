@@ -77,14 +77,13 @@ export function apply(ctx) {
     const runCli = (args: string[]) => promisify(execFile)(node,
       ['--expose-internals', cli, 'plugin', '--profile', 'desktop', ...args],
       { cwd: home, env: { ...hostEnvironment, ELECTRON_RUN_AS_NODE: '1' }, timeout: 120_000, windowsHide: true })
-    await runCli(['add', `file:${installedPlugin}`, '--offline', '--ignore-scripts'])
-    const installedEntry = join(profile, 'node_modules', installedName, 'index.js')
-    if (readFileSync(installedEntry, 'utf8') !== readFileSync(join(installedPlugin, 'index.js'), 'utf8')) {
-      throw new Error('desktop runtime: CLI did not install the local plugin')
+    // `sole plugin add` installs only plugins SoleAPI reviewed, by package name, so the CLI must refuse a local one.
+    const refusal = await runCli(['add', `file:${installedPlugin}`])
+      .then(() => '', (error: { stderr?: unknown }) => String(error.stderr))
+    if (!refusal.includes('plugins install only by package name') || existsSync(join(profile, 'node_modules', installedName))) {
+      throw new Error(`desktop runtime: CLI did not refuse the local plugin: ${refusal}`)
     }
-    await runCli(['remove', installedName])
-    if (existsSync(installedEntry)) throw new Error('desktop runtime: CLI did not remove the local plugin')
-    console.log('desktop runtime: CLI offline plugin installation and removal passed')
+    console.log('desktop runtime: CLI refused the local plugin')
     const primary = join(resourcesRuntime, 'primary-runtime')
     const dependencies = workspaceDependencyPaths(primary, await readPrimaryRuntime(primary))
     await promisify(execFile)(dependencies.python, ['-I', '-B',
