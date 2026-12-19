@@ -1,6 +1,11 @@
 name: Package and publish soleapi-agent
 
 on:
+  # A push to main packages the Windows installer and publishes it to the nightly feed.
+  push:
+    branches: [main]
+    paths-ignore:
+      - '.claude/**'
   workflow_dispatch:
     inputs:
       channel:
@@ -22,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: soleapi-agent-${{ inputs.channel }}
+  group: soleapi-agent-${{ inputs.channel || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,7 +45,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       SOLEAPI_AGENT_RELEASE_REPOSITORY: ${{ github.repository }}
-      DSH_DESKTOP_UPDATE_CHANNEL: ${{ inputs.channel }}
+      DSH_DESKTOP_UPDATE_CHANNEL: ${{ inputs.channel || 'nightly' }}
       DSH_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v7.0.1
@@ -53,7 +58,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Select an update version
         shell: pwsh
-        if: runner.os == 'Windows' && inputs.channel == 'nightly'
+        if: runner.os == 'Windows' && env.DSH_DESKTOP_UPDATE_CHANNEL == 'nightly'
         run: |
           $base = node -p "require('./package.json').version"
           $prefix = if ($base.Contains('-')) { "$base." } else { "$base-test." }
@@ -61,7 +66,7 @@ jobs:
           "DSH_DESKTOP_BUILD_VERSION=$prefix$date.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV
       - name: Select an update version
         shell: bash
-        if: runner.os == 'macOS' && inputs.channel == 'nightly'
+        if: runner.os == 'macOS' && env.DSH_DESKTOP_UPDATE_CHANNEL == 'nightly'
         run: |
           base="$(node -p "require('./package.json').version")"
           case "$base" in *-*) prefix="$base." ;; *) prefix="$base-test." ;; esac
@@ -119,14 +124,14 @@ jobs:
           if-no-files-found: error
           path: |
             apps/desktop/.desktop-build/targets/${{ matrix.target }}/${{ matrix.output }}/soleapi-agent-*
-            apps/desktop/.desktop-build/targets/${{ matrix.target }}/${{ matrix.output }}/${{ inputs.channel }}${{ matrix.metadata }}.yml
+            apps/desktop/.desktop-build/targets/${{ matrix.target }}/${{ matrix.output }}/${{ env.DSH_DESKTOP_UPDATE_CHANNEL }}${{ matrix.metadata }}.yml
       - name: Remove temporary signing credentials
         if: always() && runner.os == 'macOS'
         shell: bash
         run: rm -f apps/desktop/.env.macos "$RUNNER_TEMP/soleapi-agent.p12"
 
   release:
-    if: inputs.publish
+    if: github.event_name == 'push' || inputs.publish
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -134,7 +139,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_CHANNEL: ${{ inputs.channel }}
+      RELEASE_CHANNEL: ${{ inputs.channel || 'nightly' }}
       RELEASE_COMMIT: ${{ github.sha }}
       RELEASE_TARGETS: ${{ inputs.targets == 'all' && 'mac-arm64 mac-x64 win-x64' || 'win-x64' }}
     steps:
@@ -165,13 +170,30 @@ jobs:
             else
               metadata="$directory/$RELEASE_CHANNEL-mac.yml"
             fi
+            version="$(sed -n 's/^version: *//p' "$metadata" | head -n 1 | tr -d "'\"")"
             if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
               flags=(--draft --latest=false)
               if [[ $RELEASE_CHANNEL == nightly ]]; then flags+=(--prerelease); fi
               gh release create "$tag" --target "$RELEASE_COMMIT" --title "soleapi-agent $RELEASE_CHANNEL · $target" \
                 --notes "Installer and updater feed for $target." "${flags[@]}"
             fi
+            # The updater feed URL names this tag, so each build moves it instead of creating a new tag.
+            if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+              gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$RELEASE_COMMIT" -F force=true --silent
+            else
+              gh release edit "$tag" --target "$RELEASE_COMMIT"
+            fi
             gh release upload "$tag" "$directory"/soleapi-agent-* --clobber
             gh release upload "$tag" "$metadata" --clobber
-            gh release edit "$tag" --draft=false --latest=false
+            gh release edit "$tag" --draft=false --latest=false \
+              --notes "Installer and updater feed for $target."$'\n\n'"Version: \`$version\`"$'\n'"Commit: $RELEASE_COMMIT"
+            # Keep the five newest versions; an install whose version's blockmap is gone downloads the full installer.
+            gh release view "$tag" --json assets --jq '
+              [.assets[] | select(.name | test("^soleapi-agent-.+-(win|mac)-"))
+                | {name, createdAt, version: (.name | capture("^soleapi-agent-(?<v>.+)-(win|mac)-").v)}]
+              | group_by(.version) | sort_by(map(.createdAt) | max) | reverse
+              | .[5:] | .[] | .[] | .name' |
+              while IFS= read -r stale; do
+                gh release delete-asset "$tag" "$stale" --yes
+              done
           done
