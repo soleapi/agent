@@ -110,13 +110,17 @@ jobs:
         shell: bash
         env:
           PACKAGE_COMMAND: ${{ matrix.command }}
-        run: pnpm run "$PACKAGE_COMMAND"
+        # package-target.ts builds the version --build-version names and the product version without it;
+        # it does not read DSH_DESKTOP_BUILD_VERSION from its environment.
+        run: pnpm run "$PACKAGE_COMMAND" ${DSH_DESKTOP_BUILD_VERSION:+--build-version "$DSH_DESKTOP_BUILD_VERSION"}
       - name: Package Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           PACKAGE_COMMAND: ${{ matrix.command }}
-        run: pnpm run $env:PACKAGE_COMMAND
+        run: |
+          $arguments = if ($env:DSH_DESKTOP_BUILD_VERSION) { @('--build-version', $env:DSH_DESKTOP_BUILD_VERSION) } else { @() }
+          pnpm run $env:PACKAGE_COMMAND @arguments
       - name: Archive installer and updater metadata
         uses: actions/upload-artifact@v7.0.1
         with:
