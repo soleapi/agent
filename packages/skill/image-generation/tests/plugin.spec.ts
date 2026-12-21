@@ -187,7 +187,33 @@ describe('image generation', () => {
     expect(texts).toContain('count must be from 1 to 4')
     expect(texts).toContain('GPT image models accept aspect ratios 1:1, 3:2, 2:3, 16:9, 9:16')
     expect(texts).toContain('Ask the user to sign in to SoleAPI')
+    expect(texts).not.toContain('do not retry with a different image model')
     expect(calls).toHaveLength(0)
+  })
+
+  it('tells the model to keep its image model after a failed request, and lets an unknown model be replaced', async () => {
+    const failures: (() => Response)[] = [
+      () => new Response(JSON.stringify({ error: { message: 'insufficient balance' } }), { status: 402 }),
+      () => { throw Object.assign(new Error('deadline'), { name: 'TimeoutError' }) },
+      () => { throw new TypeError('network down') },
+      () => Response.json({ data: [] }),
+    ]
+    const { agent, adapter } = await harness([
+      call('skill', { name: 'image-generation' }),
+      ...failures.map(() => call('generate_image', { prompt: 'x' })),
+      call('generate_image', { prompt: 'x', model: 'dall-e-9' }),
+      done,
+    ], { gateway: () => failures.shift()!() })
+    await turn(agent)
+    const texts = results(adapter.requests.at(-1)).filter(text => text.includes('image') || text.includes('SoleAPI'))
+    const keep = 'A failed request is not a reason to change models: do not retry with a different image model. '
+      + 'Tell the user what failed, and switch models only if they ask.'
+    for (const failure of ['SoleAPI returned 402: insufficient balance', 'The image request exceeded', 'The image request failed: network down', 'The model returned no image.']) {
+      expect(texts.find(text => text.includes(failure))).toContain(keep)
+    }
+    const unknown = texts.find(text => text.includes('"dall-e-9" is not an available image model'))
+    expect(unknown).toBeDefined()
+    expect(unknown).not.toContain(keep)
   })
 
   it('invalidates a rejected grant', async () => {

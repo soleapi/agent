@@ -450,9 +450,8 @@
     # Fetch defaults to the anonymous local fetcher (http), which accepts only
     # public HTTP(S) destinations, resolves and validates every destination, and
     # pins every actual connection. This composition gives web_search 60s; the
-    # provider-neutral tool default remains 30s. The Web search provider and Web
-    # fetch provider menus on the Web search and fetch settings page select a
-    # provider for each capability in place of these defaults.
+    # provider-neutral tool default remains 30s. The Web search and fetch page
+    # on the Plugins page shows these two providers and offers no other choice.
     - id: web
       name: '@deepseek-ai/dsh-web'
       config:

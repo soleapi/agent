@@ -26,7 +26,7 @@ import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { ImageModelCatalog, imageModelsOf } from './catalog.ts'
-import { ImageGenerationError } from './error.ts'
+import { ImageGenerationError, type ImageErrorCode } from './error.ts'
 import { Gallery, isGalleryId } from './gallery.ts'
 import { ASPECT_RATIOS, RESOLUTIONS, generate, type AspectRatio, type GatewayFetch, type ImageRequest,
   type ReferenceImage, type Resolution } from './gateway.ts'
@@ -88,9 +88,25 @@ const SKILL: SkillCandidate = {
 
 const IMAGE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'" }
 
+/**
+ * Failures of a request the chosen model received: a refused or failed
+ * request, a timeout, or a response without an image. None of them means the
+ * model is unavailable (that is `IMAGE_MODEL_UNKNOWN`, read from the catalog
+ * before the request), so each carries {@link KEEP_MODEL} as its next step.
+ */
+const KEEP_MODEL_CODES: ReadonlySet<ImageErrorCode> = new Set(['IMAGE_REQUEST_FAILED', 'IMAGE_TIMEOUT', 'IMAGE_NO_IMAGE'])
+
+/** The model-facing next step of a failed request: another image model is not the fix. */
+const KEEP_MODEL = 'A failed request is not a reason to change models: do not retry with a different image model. '
+  + 'Tell the user what failed, and switch models only if they ask.'
+
 const GENERATE_PARAMETERS = {
   prompt: { type: 'string', required: true, description: 'What to draw, or how to change the reference images. Be specific about subject, style, composition, and any text to render.' },
-  model: { type: 'string', description: 'Image model id from list_image_models; omit for the default model.' },
+  model: {
+    type: 'string',
+    description: 'Image model id from list_image_models; omit for the default model. Set it only when the user names a model, '
+      + 'or after a call reports that the model is not available. Never switch models because a request failed.',
+  },
   aspect_ratio: { type: 'string', enum: ASPECT_RATIOS, description: 'Omit to let the model choose. GPT models accept 1:1, 3:2, 2:3, 16:9, 9:16.' },
   resolution: { type: 'string', enum: RESOLUTIONS, description: 'Output resolution; omit for the model default.' },
   count: { type: 'integer', description: 'Number of images, default 1.' },
@@ -422,9 +438,19 @@ export default class ImageGeneration extends TypertRemoteService {
     }
   }
 
-  /** Map transport failures to tool failures; the caller's own cancellation passes through. */
+  /**
+   * Map transport failures to tool failures, and add {@link KEEP_MODEL} to every failure of a request the model
+   * received; the caller's own cancellation passes through.
+   */
   private classify(error: unknown, signal: AbortSignal): unknown {
-    if (signal.aborted || error instanceof ImageGenerationError) return error
+    if (signal.aborted) return error
+    const failure = this.failureOf(error)
+    if (!KEEP_MODEL_CODES.has(failure.code)) return failure
+    return new ImageGenerationError(`${failure.message} ${KEEP_MODEL}`, failure.code, { cause: failure })
+  }
+
+  private failureOf(error: unknown): ImageGenerationError {
+    if (error instanceof ImageGenerationError) return error
     if (error instanceof Error && error.name === 'TimeoutError') {
       return new ImageGenerationError(`The image request exceeded ${String(Math.round(this.config.requestTimeoutMs / 1000))} seconds.`, 'IMAGE_TIMEOUT', { cause: error })
     }

@@ -33,9 +33,8 @@ export interface WebSearchRequest {
   /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
-   * result-count control (the DeepSeek Search API's `count`) should apply it
-   * at the request layer as a cost/latency optimization; the seam enforces the
-   * bound regardless.
+   * result-count control should apply it at the request layer as a
+   * cost/latency optimization; the seam enforces the bound regardless.
    */
   readonly maxResults?: number
   /**
@@ -43,18 +42,11 @@ export interface WebSearchRequest {
    * through a chat model may run the search on this model; other providers ignore it.
    */
   readonly llm?: { readonly provider: string; readonly model: string }
-  /**
-   * Provider route id of the model request this search serves. While no search
-   * provider is configured, the seam selects with it, as `searchReady()` selects
-   * with its argument. Omitted = the search serves no model request.
-   */
-  readonly llmProvider?: string
 }
 
 /**
  * Normalized search outcome. `content` is optional provider-generated answer
- * text or summary (DeepSeek returns none; a provider whose API generates an
- * answer returns it here).
+ * text or summary, returned by a provider whose API generates one.
  * `sources[]` is the portable citation shape. `truncated` is set by the seam
  * when it cut `sources[]` down to `maxResults`.
  */

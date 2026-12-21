@@ -1,6 +1,6 @@
 {
-  "name": "DeepSeek Harness",
-  "short_name": "DSH",
+  "name": "SoleAPI Agent",
+  "short_name": "SoleAPI",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

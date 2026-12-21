@@ -823,26 +823,18 @@ describe('tool-web execution through the real registry', () => {
     await fiber.dispose()
   })
 
-  it.each([
-    ['Messages search for a model request on a DeepSeek model route', 'deepseek-account', 'deepseek-official'],
-    ['the Search API for a model request on another route', 'openai', 'deepseek-search-api'],
-    ['the Search API for a Session that has made no model request', undefined, 'deepseek-search-api'],
-  ])('with no provider configured, searches through %s', async (_label, route, expected) => {
+  it('sends every query with the Session\'s selected model and nothing about the request route', async () => {
     const requests: unknown[] = []
-    const { ctx, fiber, call } = await mountTools(route === undefined ? {} : { route })
-    for (const id of ['deepseek-search-api', 'deepseek-official']) {
-      ctx.web.registerSearchProvider({
-        id, available: () => available,
-        search: (request) => { requests.push(request); return Promise.resolve({ content: id, sources: [], truncated: false }) },
-      })
-    }
+    const { ctx, fiber, call } = await mountTools({ route: 'deepseek-account' })
+    ctx.web.registerSearchProvider({
+      id: 'soleapi', available: () => available,
+      search: (request) => { requests.push(request); return Promise.resolve({ content: 'soleapi', sources: [], truncated: false }) },
+    })
     const out = await call('web_search', { queries: ['one', 'two'] })
     expect(out.isError).toBe(false)
-    expect(out.value).toMatchObject({ content: `### one\n\n${expected}\n\n### two\n\n${expected}` })
+    expect(out.value).toMatchObject({ content: '### one\n\nsoleapi\n\n### two\n\nsoleapi' })
     // The Session's selected model travels with each request for the SoleAPI search provider.
-    expect(requests).toEqual(['one', 'two'].map(query => ({
-      query, maxResults: 10, llm: { provider: 'test', model: 'test' }, ...route === undefined ? {} : { llmProvider: route },
-    })))
+    expect(requests).toEqual(['one', 'two'].map(query => ({ query, maxResults: 10, llm: { provider: 'test', model: 'test' } })))
     await fiber.dispose()
   })
 

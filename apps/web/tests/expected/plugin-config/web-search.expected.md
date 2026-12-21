@@ -1,26 +1,14 @@
-- button "返回插件": 插件
+- navigation "位置":
+  - button "返回插件": 插件
+  - text: 网页搜索与获取
 - heading "网页搜索与获取" [level=3]
-- paragraph: 选择网页搜索与网页获取使用的提供方。
-- region "网页搜索提供方":
-  - heading "网页搜索提供方" [level=4]
-  - button "网页搜索提供方 DeepSeek Search API": DeepSeek Search API
-  - paragraph: 会产生费用，由「计费方式」选定的账号或 API Key 支付。
-  - paragraph:
-    - link "网页搜索与获取指南":
-      - /url: https://api-docs.deepseek.com/zh-cn/guides/search
-  - text: 每次搜索结果数
-  - textbox "每次搜索结果数":
-    - /placeholder: ""
-    - text: "10"
-  - paragraph: 每次搜索返回的结果条数，1–50，默认 10。
-  - text: 计费方式
-  - button "计费方式 自动": 自动
-  - paragraph: 跟随当前会话的 DeepSeek 账号或 API Key；会话用其他模型时，优先用 API Key，没有则用已登录账号。
-- region "网页获取提供方":
-  - heading "网页获取提供方" [level=4]
-  - button "网页获取提供方 DeepSeek Fetch API": DeepSeek Fetch API
-  - paragraph: 无法访问内网和本机。会产生费用，由「计费方式」选定的账号或 API Key 支付。
-  - text: 计费方式
-  - button "计费方式 自动": 自动
-  - paragraph: 跟随当前会话的 DeepSeek 账号或 API Key；会话用其他模型时，优先用 API Key，没有则用已登录账号。
-- button "保存" [disabled]
+- paragraph: 联网搜索走 SoleAPI，网页由运行 SoleAPI Agent 的电脑直接获取。
+- list:
+  - listitem "网页搜索":
+    - text: 网页搜索
+    - paragraph: 使用当前模型自带的联网搜索；当前模型不支持时，改用你 SoleAPI 账户中支持搜索的模型。每次搜索按一次模型请求计费。
+    - text: SoleAPI
+  - listitem "网页获取":
+    - text: 网页获取
+    - paragraph: 由运行 SoleAPI Agent 的电脑直接打开网页，不经过任何服务端。免费，可访问内网和本机；不支持需要 JavaScript 或登录的页面，也不支持 PDF。
+    - text: 本机

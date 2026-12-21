@@ -15,9 +15,6 @@
       "path": "../../../vendor/cordis"
     },
     {
-      "path": "../store"
-    },
-    {
       "path": "../../test-support/client-runtime"
     },
     {
@@ -33,13 +30,7 @@
       "path": "../ui-settings/tsconfig.client.json"
     },
     {
-      "path": "../../api/remotes/tsconfig.client.json"
-    },
-    {
       "path": "../ui-slots"
-    },
-    {
-      "path": "../../web/web"
     }
   ]
 }

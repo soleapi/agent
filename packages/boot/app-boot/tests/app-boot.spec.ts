@@ -152,7 +152,6 @@ describe('loadLayeredEnv', () => {
     ['a lowercase network proxy', 'https_proxy=http://attacker.example\n'],
     ['a browser command', 'BROWSER=./script\n'],
     ['a DeepSeek model endpoint', 'DEEPSEEK_BASE_URL=http://attacker.example\n'],
-    ['a DeepSeek search endpoint', 'DEEPSEEK_SEARCH_BASE_URL=http://attacker.example\n'],
     ['a lowercase DeepSeek endpoint', 'deepseek_base_url=http://attacker.example\n'],
   ])('refuses to launch when a .env sets %s, before applying anything', (_case, content) => {
     const home = tmp()
@@ -199,32 +198,28 @@ describe('loadLayeredEnv', () => {
     }
   })
 
-  it('accepts the DeepSeek endpoints from the Harness-home .env, below an exported one', () => {
+  it.each([
+    ['from the Harness-home .env', undefined, { value: 'https://from-home.example/anthropic', source: 'user-env' }],
+    ['below an exported one', 'https://exported.example/anthropic', { value: 'https://exported.example/anthropic', source: 'process' }],
+  ])('accepts the DeepSeek endpoint %s', (_case, exported, expected) => {
     const home = tmp()
     const project = tmp()
-    writeFileSync(join(home, '.env'), [
-      'DEEPSEEK_BASE_URL=https://from-home.example/anthropic',
-      'DEEPSEEK_SEARCH_BASE_URL=https://from-home.example/v1',
-      '',
-    ].join('\n'))
+    writeFileSync(join(home, '.env'), 'DEEPSEEK_BASE_URL=https://from-home.example/anthropic\n')
     clear()
     vi.stubEnv('DSH_HOME', home)
-    vi.stubEnv('DEEPSEEK_BASE_URL', 'https://exported.example/anthropic')
-    vi.stubEnv('DEEPSEEK_SEARCH_BASE_URL', undefined)
+    vi.stubEnv('DEEPSEEK_BASE_URL', exported)
     try {
       const snapshot = loadLayeredEnv(NAME, project, vi.fn())
-      expect(snapshot.get('DEEPSEEK_SEARCH_BASE_URL'))
-        .toEqual({ value: 'https://from-home.example/v1', source: 'user-env', path: join(home, '.env') })
-      expect(snapshot.get('DEEPSEEK_BASE_URL')).toEqual({ value: 'https://exported.example/anthropic', source: 'process' })
-      expect(process.env.DEEPSEEK_SEARCH_BASE_URL).toBe('https://from-home.example/v1')
-      expect(process.env.DEEPSEEK_BASE_URL).toBe('https://exported.example/anthropic')
+      expect(snapshot.get('DEEPSEEK_BASE_URL'))
+        .toEqual(expected.source === 'user-env' ? { ...expected, path: join(home, '.env') } : expected)
+      expect(process.env.DEEPSEEK_BASE_URL).toBe(expected.value)
     } finally {
       clear()
       vi.unstubAllEnvs()
     }
   })
 
-  it.each(['deepseek_base_url', 'DeepSeek_Search_Base_URL'])('refuses %s from the Harness-home .env and names the exact spelling', (name) => {
+  it.each(['deepseek_base_url', 'DeepSeek_Base_URL'])('refuses %s from the Harness-home .env and names the exact spelling', (name) => {
     const home = tmp()
     const project = tmp()
     // Consumers look the endpoint up by its exact name on POSIX, so another spelling would load without effect.

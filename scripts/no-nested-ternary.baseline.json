@@ -169,10 +169,6 @@
   "apps/web/tests/context-menus.e2e.ts": {
     "372f2f7e2a2eac9a41b6eed360011c083ff54d6e973efa1c77bf6fd609b767e3": 1
   },
-  "apps/web/tests/deepseek-messages-settings.e2e.ts": {
-    "1c97716003b4730552cbe8b8bbecd5d9b80939b0c4428a37050432445672e6a9": 1,
-    "fc237db0ee1e746876546483696c5d9e6e07a2a5b3f537e32cd1447a23b6a33e": 1
-  },
   "apps/web/tests/fixtures/plugins/fixture-input-extension/client.js": {
     "f2e763800d951ec2028b780b856ee524a21ef7da3949bd9435e05d3845a7814a": 1
   },

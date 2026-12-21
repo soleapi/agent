@@ -260,8 +260,7 @@ export function presentSearchResult(args: WebSearchArgs, result: ToolResult): We
  * @param ctx - context whose `web` service performs the searches.
  * @param queries - validated non-empty queries.
  * @param maxResults - the deployment's source cap for the combined result.
- * @param route - the calling turn's chat route and model, and the provider route of the model request that called
- *   the tool, each forwarded to every search when known.
+ * @param route - the calling turn's chat route and model, forwarded to every search when known.
  * @param signal - cancellation signal forwarded to every search.
  * @returns the combined search result.
  */
@@ -269,7 +268,7 @@ async function runSearchQueries(
   ctx: Context,
   queries: string[],
   maxResults: number,
-  route: Pick<WebSearchRequest, 'llm' | 'llmProvider'>,
+  route: Pick<WebSearchRequest, 'llm'>,
   signal: AbortSignal,
 ): Promise<WebSearchResult> {
   const request = (query: string): WebSearchRequest => ({ query, maxResults, ...route })
@@ -402,12 +401,7 @@ export function applyWebSearchTool(
       if (exec.agent === undefined) throw new ToolContextUnavailableError('web_search requires a calling agent')
       const queries = parseSearchArgs(args, maxQueries)
       const selection = exec.agent.model.current()
-      // The latest request context names the route that served the model request which called this tool.
-      const llmProvider = exec.agent.session.requestContext()?.provider
-      const route = {
-        ...selection === undefined ? {} : { llm: { provider: selection.provider, model: selection.model } },
-        ...llmProvider === undefined ? {} : { llmProvider },
-      }
+      const route = selection === undefined ? {} : { llm: { provider: selection.provider, model: selection.model } }
       const result = await runSearchQueries(ctx, queries, maxResults, route, exec.signal)
       return {
         ...result.content !== undefined ? { content: result.content } : {},

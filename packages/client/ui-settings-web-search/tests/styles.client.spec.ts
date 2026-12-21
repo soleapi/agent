@@ -15,22 +15,8 @@ describe('WebSearchCard stylesheet', () => {
     expect(used.filter(token => !theme.includes(`${token}:`))).toEqual([])
   })
 
-  it('separates the sections by spacing, not hairlines', () => {
-    expect(page.match(/\.section \+ \.section \{[^}]*\}/)?.[0]).not.toContain('border')
-  })
-
-  it('separates the provider menu block from the panel below it by spacing, not a hairline', () => {
-    const field = page.match(/\.field \{[^}]*\}/)?.[0]
-    expect(field).toContain('padding: 8px 0 12px;')
-    expect(field).not.toContain('border')
-    expect(page).not.toMatch(/\.field\s*\+/)
-  })
-
-  it('sets the settings below the provider menu on a gray panel', () => {
-    expect(page).toMatch(/\.panel \{[^}]*background: var\(--dsw-alias-bg-module-platform\);/)
-  })
-
-  it('colors the provider list notice with the error state token', () => {
-    expect(page).toMatch(/\.notice \{[^}]*color: var\(--dsw-alias-state-error-primary\);/)
+  it('draws the list as a settings card and separates its rows with the card stroke', () => {
+    expect(page).toMatch(/\.list \{[^}]*background: var\(--dsw-alias-settings-card-fill\);/)
+    expect(page).toMatch(/\.row \+ \.row \{[^}]*border-top: 0\.5px solid var\(--dsw-alias-settings-card-stroke\);/)
   })
 })

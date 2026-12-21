@@ -11,8 +11,8 @@ export interface ModelLabelOwner {
   provider: Pick<ModelProviderGroup, 'id' | 'name'>
   /** The exact provider's model catalog entry. */
   model: ModelCatalogModel
-  /** Trigger caption, root-menu current value, or selectable model row. */
-  placement: 'trigger' | 'menu' | 'option'
+  /** Trigger caption or selectable model row. */
+  placement: 'trigger' | 'option'
   /** Whether this provider/model pair is the current selection. */
   selected: boolean
 }
@@ -35,11 +35,11 @@ export interface ModelMenuControls {
   reportFailure: (message: string) => void
 }
 
-/** Root-menu controls for opening plugin-owned settings panes. */
+/** Panel controls for opening plugin-owned settings panes. */
 export type ModelMenuOptions = ModelMenuControls & {
   /**
    * Open pane.key in conversation.input.model.pane with pane.title as its localized accessible name.
-   * The root button's data-model-menu-pane must match pane.key for focus return.
+   * The opening button's data-model-menu-pane must match pane.key for focus return.
    */
   openPane: (pane: ModelMenuPaneRef) => void
 }
@@ -47,9 +47,9 @@ export type ModelMenuOptions = ModelMenuControls & {
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /**
-     * Session options appended after model and reasoning controls in the root menu.
+     * Session options in the model panel's last section, after the model list, the effort levels, and the group.
      * Render each interactive entry as a `button` with role `menuitem`, `menuitemradio`, or `switch`:
-     * Arrow keys and Tab reach only those rows.
+     * Arrow keys reach only those rows; Tab reaches each focusable entry.
      */
     'conversation.input.model.options': {
       kind: 'list'
@@ -59,7 +59,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     /**
      * Plugin-owned content displayed as a model-menu detail pane.
      * The pane places its own initial focus, for example with `autoFocus`; without one,
-     * focus stays on the menu surface, where Escape and Shift+Tab still return to the root menu.
+     * focus stays on the panel surface, where Escape and Shift+Tab still return to the main panel.
      */
     'conversation.input.model.pane': {
       kind: 'keyed'
