@@ -192,7 +192,7 @@ function renderTab(
     renderSlot: (name, owner, opts) => {
       const body = bodies[`${name}:${opts?.only ?? opts?.entryKey ?? ''}`]
       if (body === undefined) return null
-      if (name === 'plugins.bundle.activation') return body('activation', owner)
+      if (name === 'plugins.bundle.activation' || name === 'plugins.item.control') return body('activation', owner)
       if (name === 'plugins.add.actions') return body('add', owner)
       if (name.startsWith('plugins.detail.')) return body('detail', owner)
       if (!('view' in owner) || (owner.view !== 'summary' && owner.view !== 'page')) {
@@ -916,7 +916,6 @@ describe('PluginManagerPage', () => {
     ['@deepseek-ai/dsh-experimental-voice-input-bundle', true],
     ['@deepseek-ai/dsh-experimental-auto-review', true],
     ['@deepseek-ai/dsh-experimental-fixture-input', false],
-    ['@deepseek-ai/dsh-cua-bundle', true],
     ['@acme/dsh-local-tools', false],
   ] as const)('localizes Host metadata for %s across cards, details, switches, and uninstall confirmation', (name, experimental) => {
     const meta = {
@@ -1282,6 +1281,27 @@ describe('PluginManagerPage', () => {
       'plugins.bundle.config:dsh-better-sidebar': view => view === 'page' ? <form aria-label="sidebar form" /> : null,
       'plugins.row.config:dsh-better-sidebar#sidebar': view => view === 'summary' ? 'The sidebar row.' : <form aria-label="row form" />,
     }
+
+    it('places a built-in item control on its card and page header and draws the icon of its profile row', () => {
+      const icon = 'data:image/svg+xml;base64,PHN2Zy8+'
+      const { navigation } = renderTab(
+        { packages: [pkg({ rows: [row({ rowId: 'ui-cua', meta: { icon } })] })] },
+        { items: [{ id: 'ui-cua', label: 'Computer use' }, { id: 'bash', label: 'Shell' }] },
+        { ...bodies, 'plugins.item:ui-cua': view => view === 'summary' ? 'Operate apps.' : <form aria-label="cua form" />,
+          'plugins.item.control:ui-cua': () => <button type="button">Toggle Computer use</button> },
+      )
+      act(() => { navigation.actions.setTab('builtin') })
+      const card = document.querySelector('[data-plugin-item="ui-cua"]') as HTMLElement
+      expect(within(card).getByRole('button', { name: 'Toggle Computer use' })).toBeTruthy()
+      expect(card.querySelector('img')?.getAttribute('src')).toBe(icon)
+      const shell = document.querySelector('[data-plugin-item="bash"]') as HTMLElement
+      expect(shell.querySelector('img')).toBeNull()
+      fireEvent.click(within(card).getByRole('button', { name: en.openDetail.replace('{name}', 'Computer use') }))
+      const detail = document.querySelector('[data-plugin-item-detail="ui-cua"]') as HTMLElement
+      expect(within(detail).getByRole('button', { name: 'Toggle Computer use' })).toBeTruthy()
+      expect(detail.querySelector('img')?.getAttribute('src')).toBe(icon)
+      expect(within(detail).getByRole('form', { name: 'cua form' })).toBeTruthy()
+    })
 
     it('lists the built-in settings pages on the Built-in tab', () => {
       const { navigation } = renderTab({ packages: [] }, { items: [{ id: 'bash', label: 'Shell' }] }, bodies)

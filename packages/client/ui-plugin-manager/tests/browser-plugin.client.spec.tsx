@@ -155,6 +155,8 @@ describe('ui-plugin-manager browser plugin', () => {
 
     b.ctx.pluginNavigation.openBundle('dsh-navigation-test')
     expect(navigation.getSnapshot()).toEqual({ tab: 'mine', view: { kind: 'package', name: 'dsh-navigation-test' } })
+    b.ctx.pluginNavigation.openItem('ui-cua')
+    expect(navigation.getSnapshot()).toEqual({ tab: 'mine', view: { kind: 'item', id: 'ui-cua' } })
     b.ctx.pluginNavigation.openList()
     expect(b.panelInfo.getSnapshot().activePanelId).toBe(PANEL_ID)
     expect(navigation.getSnapshot()).toEqual({ tab: 'mine', view: { kind: 'list' } })

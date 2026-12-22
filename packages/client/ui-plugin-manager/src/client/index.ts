@@ -56,6 +56,10 @@ declare module '@deepseek-ai/cordis' {
        * @param packageName - npm package name of the bundle.
        */
       openBundle(packageName: string): void
+      /** Open a registered built-in settings page.
+       * @param id Registration id of the settings item.
+       */
+      openItem(id: string): void
       /** Open the Plugins main list without opening a dialog or changing the current Session. */
       openList(): void
       /** Open the plugin center, or the Plugins main list while no plugin contributes a center tab. */
@@ -93,6 +97,7 @@ export const CENTER_PANEL_ID = 'plugin-center' as MainPanelId
 const INSTALLED_CHILDREN = {
   'plugins.add.actions': { kind: 'list', scope: 'root' },
   'plugins.item': { kind: 'list', scope: 'root' },
+  'plugins.item.control': { kind: 'keyed', scope: 'root' },
   'plugins.bundle.activation': { kind: 'keyed', scope: 'root' },
   'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
   'plugins.row.config': { kind: 'keyed', scope: 'root' },
@@ -174,6 +179,10 @@ export function apply(ctx: ClientContext): void {
         ctx.layout.selectPanel(PANEL_ID)
         installed.create().actions.setView({ kind: 'list' })
       }
+      const openItem = (id: string): void => {
+        ctx.layout.selectPanel(PANEL_ID)
+        installed.create().actions.setView({ kind: 'item', id })
+      }
       const openCenter = (): void => {
         if (tabs.getSnapshot().length === 0) { openList(); return }
         ctx.layout.selectPanel(CENTER_PANEL_ID)
@@ -200,7 +209,7 @@ export function apply(ctx: ClientContext): void {
         if (active !== PANEL_ID) installed.create().actions.setView({ kind: 'list' })
         if (active !== CENTER_PANEL_ID) center.create().actions.setView({ kind: 'list' })
       })
-      const disposeNavigation = ctx.reflect.provide('pluginNavigation', { openList, openBundle, openCenter })
+      const disposeNavigation = ctx.reflect.provide('pluginNavigation', { openList, openItem, openBundle, openCenter })
       yield () => { void disposeNavigation() }
     })
     yield ctx.slots.inject('sidebar.panellist', function* () {

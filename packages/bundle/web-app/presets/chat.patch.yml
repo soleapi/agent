@@ -14,8 +14,16 @@
               prefix: 你是由 {{model}} 模型驱动的 SoleAPI Agent 助手。
               complete: true
               includeRuntimeContext: false
+          - id: optional-working-directory-context
+            name: '@deepseek-ai/dsh-working-directory-context'
+            config:
+              required: false
           - id: latest-reminder
             name: '@deepseek-ai/dsh-latest-reminder'
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [web_search, web_fetch, generate_image, list_image_models, artifact_create, artifact_edit, artifact_read, artifact_list, artifact_check, artifact_comments]
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:

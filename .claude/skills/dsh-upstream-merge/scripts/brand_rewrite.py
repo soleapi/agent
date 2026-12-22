@@ -56,7 +56,10 @@ def new_lines(paths: list[str], only_list: bool) -> None:
     for path in paths:
         r = subprocess.run(["git", "show", f"HEAD:{path}"], capture_output=True, text=True)
         old = set(r.stdout.splitlines()) if r.returncode == 0 else set()
-        lines = Path(path).read_text().splitlines(True)
+        try:
+            lines = Path(path).read_text().splitlines(True)
+        except UnicodeDecodeError:
+            continue  # binary file
         out = [l if l.rstrip("\n") in old else apply(NAME, l) for l in lines]
         if out != lines:
             print(f"new-lines    {path}")

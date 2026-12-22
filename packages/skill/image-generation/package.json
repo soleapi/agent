@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-image-generation",
   "description": "Draw and edit images with GPT and Gemini image models through SoleAPI, kept in a local sidebar gallery.",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.0-rc.4",
   "publishConfig": {
     "access": "public"
   },

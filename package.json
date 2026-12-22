@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-root",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.0-rc.4",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -157,6 +157,7 @@
     "verify-session-format-catalog": "tsx scripts/gen-session-format-catalog.ts --check",
     "gen-third-party-notices": "tsx scripts/gen-third-party-notices.ts",
     "verify-third-party-notices": "tsx scripts/gen-third-party-notices.ts --check",
+    "gen-module-graph": "tsx scripts/gen-module-graph.ts",
     "constraints": "tsx scripts/check-workspace-constraints.ts",
     "doc-sync": "tsx scripts/run-gates.ts doc-sync",
     "hygiene": "tsx scripts/run-gates.ts hygiene",
@@ -268,7 +269,6 @@
     "@deepseek-ai/dsh-exec-host-local": "workspace:*",
     "@deepseek-ai/dsh-exec-host-ssh-config": "workspace:*",
     "@deepseek-ai/dsh-exec-host-ssh": "workspace:*",
-    "@deepseek-ai/dsh-cua-bundle": "workspace:*",
     "@deepseek-ai/dsh-cua-macos": "workspace:*",
     "@deepseek-ai/dsh-cua-windows": "workspace:*",
     "@deepseek-ai/dsh-timeline": "workspace:*",

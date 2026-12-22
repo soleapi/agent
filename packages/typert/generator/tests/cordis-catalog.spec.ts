@@ -31,7 +31,7 @@ const SOURCE_LINK_POLICY: CordisCatalogPolicy = {
 }
 
 describe('Typert-backed Cordis catalog', () => {
-  it('omits subsystem source lines while preserving inherited Cordis source lines', () => {
+  it('omits source lines in both subsystem pages and inherited Cordis docs', () => {
     const page = renderPageRegion('fixture.md', [{
       key: 'fixture',
       type: 'Fixture',
@@ -52,8 +52,10 @@ describe('Typert-backed Cordis catalog', () => {
 
     expect(page).toContain('Source: [`packages/fixture/events.ts`](../../packages/fixture/events.ts)')
     expect(page).toContain('Source: [`packages/fixture/service.ts`](../../packages/fixture/service.ts)')
-    expect(inherited).toContain('([`vendor/cordis/src/events.ts:9`](../../vendor/cordis/src/events.ts))')
-    expect(inherited).toContain('([`vendor/cordis/src/context.ts:12`](../../vendor/cordis/src/context.ts))')
+    expect(inherited).toContain('([`vendor/cordis/src/events.ts`](../../vendor/cordis/src/events.ts))')
+    expect(inherited).toContain('([`vendor/cordis/src/context.ts`](../../vendor/cordis/src/context.ts))')
+    expect(inherited).not.toContain('events.ts:9')
+    expect(inherited).not.toContain('context.ts:12')
   })
 
   it('reproduces the committed runtime API catalog byte for byte', { timeout: 480_000 }, () => {

@@ -53,7 +53,7 @@ export type PluginManagerPageProps =
   PropsRuntime<'main'>
   & PropsLocale<'pluginManager'>
   & PropsRenderSlots<
-    | 'plugins.item' | 'plugins.bundle.config' | 'plugins.row.config' | 'plugins.bundle.activation'
+    | 'plugins.item' | 'plugins.item.control' | 'plugins.bundle.config' | 'plugins.row.config' | 'plugins.bundle.activation'
     | 'plugins.add.actions'
     | 'plugins.detail.actions' | 'plugins.detail.badge' | 'plugins.detail.section'
   >
@@ -355,7 +355,8 @@ const ITEM_ARTWORK = new Map<string, (props: IconProps) => ReactNode>([
 ])
 
 /** An official plugin's card and page artwork; plugins without their own get the default. */
-function itemArtwork(id: string, size = CARD_ARTWORK_SIZE): ReactNode {
+function itemArtwork(id: string, icon: string | undefined, size = CARD_ARTWORK_SIZE): ReactNode {
+  if (icon !== undefined && !ITEM_ARTWORK.has(id)) return <PackageArtwork src={icon} size={size} />
   const Artwork = ITEM_ARTWORK.get(id) ?? PluginArtworkDefault
   return <Artwork size={size} />
 }
@@ -607,7 +608,7 @@ function CardHead({ title, t, onOpen, icon, tags, description, end }: {
   readonly icon: ReactNode
   readonly tags?: ReactNode
   readonly description: ReactNode
-  readonly end?: ReactNode
+  readonly end: ReactNode
 }): ReactNode {
   const descriptionId = useId()
   return (
@@ -620,7 +621,7 @@ function CardHead({ title, t, onOpen, icon, tags, description, end }: {
         </div>
         {description === undefined ? null : <span className={css.cardDesc} id={descriptionId}>{description}</span>}
       </div>
-      {end === undefined ? null : <div className={css.cardEnd}>{end}</div>}
+      <div className={css.cardEnd}>{end}</div>
     </div>
   )
 }
@@ -804,7 +805,8 @@ function PackageCard({ pkg, t, resolveText, busy, highlighted, newer, onOpen, on
  * One official plugin as a card that opens its page: its icon, its title from
  * the registration, and the one-liner the entry renders in its summary view.
  */
-function ItemCard({ item, t, onOpen, renderSlot }: {
+function ItemCard({ item, icon, t, onOpen, renderSlot }: {
+  readonly icon?: string | undefined
   readonly item: OfficialItem
   readonly t: Translate
   readonly onOpen: (id: string) => void
@@ -814,8 +816,13 @@ function ItemCard({ item, t, onOpen, renderSlot }: {
   const open = useCallback((): void => { onOpen(id) }, [id, onOpen])
   return (
     <li className={`${css.card} ${css.cardLink}`} data-plugin-item={item.id}>
-      <CardHead title={item.label} t={t} onOpen={open} icon={itemArtwork(item.id)} description={renderSlot('plugins.item', { view: 'summary' }, { only: item.id })}
-        end={<IconChevronRightOutlineRegular size={16} className={css.cardChevron} aria-hidden="true" />} />
+      <CardHead title={item.label} t={t} onOpen={open} icon={itemArtwork(item.id, icon)} description={renderSlot('plugins.item', { view: 'summary' }, { only: item.id })}
+        end={(
+          <>
+            {renderSlot('plugins.item.control', {}, { entryKey: item.id })}
+            <IconChevronRightOutlineRegular size={16} className={css.cardChevron} aria-hidden="true" />
+          </>
+        )} />
     </li>
   )
 }
@@ -843,7 +850,8 @@ function packageRef(pkg: PackageView): PluginPackageRef {
  * contributed actions, its title with the contributed badges over its
  * one-liner, the form the entry renders, and the contributed sections.
  */
-function ItemDetail({ item, t, onBack, renderSlot, form }: {
+function ItemDetail({ item, icon, t, onBack, renderSlot, form }: {
+  readonly icon?: string | undefined
   readonly item: OfficialItem
   readonly t: Translate
   readonly onBack: () => void
@@ -855,10 +863,15 @@ function ItemDetail({ item, t, onBack, renderSlot, form }: {
     <div className={css.detail} data-plugin-item-detail={item.id}>
       <DetailTop t={t} crumbLabel={t('backToList')} crumbText={t('crumbRoot')} current={item.label} onBack={onBack} />
       <DetailOverview
-        icon={itemArtwork(item.id, OVERVIEW_ARTWORK_SIZE)}
+        icon={itemArtwork(item.id, icon, OVERVIEW_ARTWORK_SIZE)}
         title={item.label}
         tags={renderSlot('plugins.detail.badge', { subject })}
-        actions={<div className={css.detailActions}>{renderSlot('plugins.detail.actions', { subject })}</div>}
+        actions={(
+          <div className={css.detailActions}>
+            {renderSlot('plugins.item.control', {}, { entryKey: item.id })}
+            {renderSlot('plugins.detail.actions', { subject })}
+          </div>
+        )}
         description={<p className={css.detailDesc}>{renderSlot('plugins.item', { view: 'summary' }, { only: item.id })}</p>}
       />
       <div className={css.detailSections}>
@@ -1714,8 +1727,10 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
       onSetEnabled={setPackageEnabled}
     />
   )
+  const rowIcons = new Map(state.packages.flatMap(pkg =>
+    pkg.rows.flatMap(row => row.meta?.icon ? [[row.rowId, row.meta.icon] as const] : [])))
   const basicCards = ledger.items.map(item => (
-    <ItemCard key={`item:${item.id}`} item={item} t={t} renderSlot={renderSlot} onOpen={openItemCard} />
+    <ItemCard key={`item:${item.id}`} icon={rowIcons.get(item.id)} item={item} t={t} renderSlot={renderSlot} onOpen={openItemCard} />
   ))
   const filterOptions = (problems > 0 ? ['all', 'on', 'off', 'update', 'problem'] as const : ['all', 'on', 'off', 'update'] as const)
     .map(key => ({ value: key, label: `${t(LIST_FILTER_KEYS[key])} ${filterCount(key)}` }))
@@ -1858,7 +1873,8 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
           )
           : null}
         {loaded && openItem !== undefined
-          ? <ItemDetail form={formFor(openItem.id)} item={openItem} t={t} renderSlot={renderSlot} onBack={backToList} />
+          ? <ItemDetail icon={rowIcons.get(openItem.id)} form={formFor(openItem.id)} item={openItem}
+            t={t} renderSlot={renderSlot} onBack={backToList} />
           : null}
         {loaded && showsCards
           ? (
