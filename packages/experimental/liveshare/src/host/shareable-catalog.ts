@@ -28,7 +28,7 @@ export const EXCLUDED_SHARE_NAMESPACES: ReadonlySet<string> = new Set([
   'session', 'workspace', 'workspaceFiles', 'terminal', 'settings', 'credentials', 'account',
   'job', 'goals', 'schedule', 'subagents', 'userQuestions', 'messageFeedback', 'llm',
   'pluginManager', 'pluginMarket', 'pluginRegistryProbe', 'directoryPicker', 'fileUploads',
-  'skills', 'toolResults', 'remoteAccess', 'sessionFeedback', 'sessionReferenceResolver',
+  'skills', 'toolResults', 'remoteAccess', 'sessionReferenceResolver',
   'agentPresets', 'liveshareShares',
 ])
 

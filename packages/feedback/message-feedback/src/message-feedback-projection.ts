@@ -9,11 +9,22 @@
  */
 
 import { z } from 'zod'
-import { FEEDBACK_CATEGORIES } from '@deepseek-ai/dsh-command-feedback'
 import { deriveEventMessage, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/types'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session/types'
 import type { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import type { FeedbackCategory } from './types.ts'
+
+/** Every category accepted in a persisted item. */
+const FEEDBACK_CATEGORIES = [
+  'task-result',
+  'instruction-following',
+  'product-interaction',
+  'service-stability',
+  'resource-cost',
+  'security-privacy-permission',
+  'other',
+] as const satisfies readonly FeedbackCategory[]
 
 /** Item shape produced by the persisted-payload validator; brands are restored at the API boundary. */
 export type ProjectedItem = z.infer<typeof itemSchema>

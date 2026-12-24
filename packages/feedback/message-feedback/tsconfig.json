@@ -40,9 +40,6 @@
     },
     {
       "path": "../../api/session-controller/tsconfig.host.json"
-    },
-    {
-      "path": "../command-feedback"
     }
   ]
 }

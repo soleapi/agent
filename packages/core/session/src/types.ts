@@ -293,6 +293,17 @@ export interface SessionEventMap {
     throughSeq: SessionSeq
   }
   /**
+   * One human remark about this session; log-only. No plugin writes this event anymore; logs recorded before its
+   * removal, and the committed format migrations, still contain it.
+   */
+  'feedback/record': {
+    /** Free-text remark with surrounding whitespace removed; never empty when present. */
+    readonly text?: string
+    /** Category the human filed the remark under. */
+    readonly category?: 'task-result' | 'instruction-following' | 'product-interaction' | 'service-stability'
+      | 'resource-cost' | 'security-privacy-permission' | 'other'
+  }
+  /**
    * Secret-free auxiliary DeepSeek search request recorded before dispatch. No plugin writes this event anymore; logs
    * recorded before its removal, and the committed format migrations, still contain it.
    */

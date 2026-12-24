@@ -4389,19 +4389,6 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
-    key: 'sessionFeedback',
-    summary: 'Host Remote through which a product surface records a Session-level remark.',
-    description: 'Host Remote through which a product surface records a Session-level remark.',
-    methods: [
-      {
-        signature: '@Remote(\'record\') record(request: SessionFeedbackRecordRequest): Promise<SessionFeedbackRecordResult>',
-        description: 'Record one remark on a live Session.',
-        parameters: [{ name: 'request', description: 'target Session plus the optional text and category.' }],
-        returns: 'the recorded postcondition, or `session-not-found` when no live Session carries the id.',
-      },
-    ],
-  },
-  {
     key: 'sessionPersistence',
     summary: 'Durable append-only session storage addressed through per-session handles.',
     description: 'Durable append-only session storage addressed through per-session handles.\n\nStorage semantics shared by every backend: events are contiguous from seq 0 and never rewritten; a torn physical tail is never returned to a reader and is truncated by the write path before its first append; reads validate current-format records only and refuse unknown vocabulary fail-closed. `append` persists best-effort; `flush` — per handle or service-wide — is the durability barrier.\n\nVisibility: a created session is observable through `stat`/`list`/`open` in this process from the moment `create` resolves, even while a backend defers physical materialization (a pure optimization); other processes see the session only once it materializes, and a session that never materialized before a crash never existed. `SessionHandle.flush` forces materialization.\n\nFreshness: once an `append` or `flush` resolves, reads started afterwards on this backend instance observe at least that prefix.',
@@ -11766,7 +11753,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionEventMap',
-    declaration: 'export interface SessionEventMap {\n    \'session-log-deepseek/delivery-accepted\': {\n        sessionId: SessionId;\n        sessionFormatVersion?: number;\n        throughSeq: SessionSeq;\n    };\n    \'web/deepseek-search-llm-request\': {\n        readonly endpoint: string;\n        readonly apiVersion: string;\n        readonly body: {\n            readonly model: string;\n            readonly max_tokens: number;\n            readonly messages: readonly [\n                {\n                    readonly role: \'user\';\n                    readonly content: readonly [\n                        {\n                            readonly type: \'text\';\n                            readonly text: string;\n                        }\n                    ];\n                }\n            ];\n            readonly tools: readonly [\n                {\n                    readonly type: \'web_search_20250305\';\n                    readonly name: \'web_search\';\n                    readonly max_uses: number;\n                }\n            ];\n            readonly thinking?: {\n                readonly type: \'disabled\';\n            };\n        };\n    };\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n    };\n    \'step/start\': {\n        turn: number;\n        step: number;\n    };\n    \'step/end\': {\n        turn: number;\n        step: number;\n    };\n    \'user/message\': UserMessage;\n    \'developer/message\': {\n        turn: number;\n        step: number;\n        /* …truncated — full shape in source */',
+    declaration: 'export interface SessionEventMap {\n    \'session-log-deepseek/delivery-accepted\': {\n        sessionId: SessionId;\n        sessionFormatVersion?: number;\n        throughSeq: SessionSeq;\n    };\n    \'feedback/record\': {\n        readonly text?: string;\n        readonly category?: \'task-result\' | \'instruction-following\' | \'product-interaction\' | \'service-stability\' | \'resource-cost\' | \'security-privacy-permission\' | \'other\';\n    };\n    \'web/deepseek-search-llm-request\': {\n        readonly endpoint: string;\n        readonly apiVersion: string;\n        readonly body: {\n            readonly model: string;\n            readonly max_tokens: number;\n            readonly messages: readonly [\n                {\n                    readonly role: \'user\';\n                    readonly content: readonly [\n                        {\n                            readonly type: \'text\';\n                            readonly text: string;\n                        }\n                    ];\n                }\n            ];\n            readonly tools: readonly [\n                {\n                    readonly type: \'web_search_20250305\';\n                    readonly name: \'web_search\';\n                    readonly max_uses: number;\n                }\n            ];\n            readonly thinking?: {\n                readonly type: \'disabled\';\n            };\n        };\n    };\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n    };\n    \'step/st /* …truncated — full shape in source */',
   },
   {
     name: 'SessionEventMetadataFilter',
@@ -11827,22 +11814,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionEventWindow',
     declaration: 'export interface SessionEventWindow {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    target: SessionEvent;\n    events: SessionEvent[];\n    startSeq: SessionSeq;\n    endSeq: SessionSeq;\n}',
-  },
-  {
-    name: 'SessionFeedbackRecordRequest',
-    declaration: 'export interface SessionFeedbackRecordRequest {\n    readonly sessionId: SessionId;\n    readonly text?: string;\n    readonly category?: FeedbackCategory;\n}',
-  },
-  {
-    name: 'SessionFeedbackRecordResult',
-    declaration: 'export type SessionFeedbackRecordResult = {\n    readonly ok: true;\n    readonly value: SessionFeedbackRecordValue;\n} | {\n    readonly ok: false;\n    readonly error: SessionFeedbackSessionNotFound;\n};',
-  },
-  {
-    name: 'SessionFeedbackRecordValue',
-    declaration: 'export interface SessionFeedbackRecordValue {\n    readonly recorded: true;\n}',
-  },
-  {
-    name: 'SessionFeedbackSessionNotFound',
-    declaration: 'export interface SessionFeedbackSessionNotFound {\n    readonly code: \'session-not-found\';\n    readonly sessionId: SessionId;\n}',
   },
   {
     name: 'SessionFollowFrame',

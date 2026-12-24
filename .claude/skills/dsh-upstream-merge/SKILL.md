@@ -19,6 +19,7 @@ This repository (`soleapi/agent`, branch `main`) is a fork of `deepseek-ai/deeps
 - **Removed trees and packages:** listed in `scripts/fork-policy.json` (`removed_trees`, `removed_package_dirs`, `removed_file_globs` = every README except `vendor/`; all of `docs/` except `docs/upgrade-guide`).
 - **Chat preset persona** (`packages/bundle/web-app/presets/chat.patch.yml`): upstream's says it is DeepSeek; the fork uses `你是由 {{model}} 模型驱动的 SoleAPI Agent 助手。` Regenerate `sdk-preset` copies with `pnpm run gen-sdk-preset-patches`.
 - **No phoning home to DeepSeek:** `remote-config` (polls `harness.deepseek.com`) stays in the tree but is `disabled: true` in `apps/desktop-host/cordis.patch.yml`. Check every new upstream package for DeepSeek endpoints (`git grep -n 'deepseek\.com' -- packages/<new>/src`) and disable or drop it.
+- **No feedback UI or command** (decided 2026-12-24): no Like/Dislike buttons, feedback dialog, Session header "Feedback" item, or `/feedback` command, because nothing receives the feedback; `packages/client/ui-message-feedback` and `packages/feedback/command-feedback` are removed. The `feedback/record` event stays declared in `packages/core/session/src/types.ts` so Sessions that contain it still load. `FeedbackCategory` lives in the kept Host package `message-feedback`, which writes only to the local Session log.
 - `main` is pushed by the user. Merge on a branch in a worktree; never push or merge into `main` without being asked.
 
 Record any new product decision the user makes during a merge in this list and in `fork-policy.json`.

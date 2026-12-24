@@ -491,7 +491,6 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     slotInject: '',
     declaredBy: 'an entry in \'conversation.chat.node\' (client-ui-chat), so it exists while that entry is mounted',
     occupants: [
-      'client-ui-message-feedback MessageFeedbackActions id \'feedback\'',
       'client-ui-sidechat SidechatInsertAction id \'sidechat.insert\'',
     ],
     replaceRisk: 'none',
@@ -2291,7 +2290,6 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     occupants: [
       'client-ui-commands PopupSelectView id \'command-popup\'',
       'client-ui-input-trigger MenuView id \'slash-menu\'',
-      'client-ui-message-feedback FeedbackDialog id \'feedback-dialog\'',
       'client-ui-reference ComposerDrop id \'reference.session-drop\'',
     ],
     replaceRisk: 'none',
