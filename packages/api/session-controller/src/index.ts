@@ -1,7 +1,9 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
+import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { Context, Service } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
@@ -34,6 +36,9 @@ import type {
   SessionControlFrame,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionRequestId,
   SessionFollowFrame,
   SessionFollowRequest,
   SessionForkRequest,
@@ -303,25 +308,49 @@ export class SessionController extends TypertRemoteService {
     if (request.content.length > 0 && !hasPromptContent(request.content)) {
       throw new RemoteError('gateway/bad-request', 'prompt content must include non-whitespace text or an attachment', {})
     }
-    const clientTimeZone = request.clientTimeZone === undefined
-      ? undefined
-      : canonicalClientTimeZone(request.clientTimeZone)
-    if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
+    const source = this.requestSource(request.content.length === 0 ? 'retry' : 'user', request.requestId, request.clientTimeZone)
+    return this.commands.prompt(request, source)
+  }
+
+  /**
+   * Edit one sent user message and send it again in a new Session that continues the conversation from before
+   * the message's Turn, archiving the source.
+   * @param request - source Session, edited message, replacement text, and client time zone.
+   * @param signal - caller cancellation before the edit begins.
+   * @returns the new Session identity and whether the source archive committed.
+   */
+  @Remote('editMessage')
+  async editMessage(request: SessionEditMessageRequest, signal: AbortSignal): Promise<SessionEditMessageValue> {
+    signal.throwIfAborted()
+    // The Remote request is untrusted wire input, so a value outside the declared type is rejected here.
+    const text: unknown = request.text
+    if (typeof text !== 'string') throw new RemoteError('gateway/bad-request', 'text must be a string', {})
+    // The resent message is a new request of its own; no client echo waits for its identity.
+    const source = this.requestSource('user', brandString<SessionRequestId>(randomUUID()), request.clientTimeZone)
+    return this.commands.editMessage(request, source)
+  }
+
+  /**
+   * Validate a caller's time zone and build the source its request records on the user message. The caller is
+   * recorded only when it is not the owner, so owner messages keep their exact source.
+   * @throws {RemoteError} `session/invalid-time-zone` for a zone that is not UTC or a valid IANA name.
+   */
+  private requestSource(kind: 'user' | 'retry', rpcId: SessionRequestId, requestedZone: string | undefined): MessageSource {
+    const clientTimeZone = requestedZone === undefined ? undefined : canonicalClientTimeZone(requestedZone)
+    if (requestedZone !== undefined && clientTimeZone === undefined) {
       throw new RemoteError(
         'session/invalid-time-zone',
         'clientTimeZone must be UTC or a valid IANA Area/Location name',
-        { value: request.clientTimeZone },
+        { value: requestedZone },
       )
     }
-    // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
-    const source: MessageSource = {
-      kind: request.content.length === 0 ? 'retry' : 'user',
-      rpcId: request.requestId,
+    return {
+      kind,
+      rpcId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
     }
-    return this.commands.prompt(request, source)
   }
 
   /**

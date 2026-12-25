@@ -548,7 +548,6 @@
     "9848f63e0eca131887ec975e9f75f692d116b89bf8ba485b4896d2815c53a3e2": 1
   },
   "packages/client/ui-chat/src/client/chat/ChatNodeSeat.tsx": {
-    "60322f2a511f75029b4518cb7b1fa54f982495ab4dae41b020b19eb104eac5ca": 1,
     "eb1302dc1942aab1d7b2907a799f41b921a7c43b52f37193cabf0dd1b2dea81a": 1
   },
   "packages/client/ui-chat/src/client/chat/ChatView.tsx": {

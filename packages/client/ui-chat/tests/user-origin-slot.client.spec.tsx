@@ -7,7 +7,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
@@ -40,6 +42,11 @@ const renderUserFactory: ChatNodeViewProps['renderFactorySlot'] = (name, input) 
   return renderUserContent(input as UserContentInput, () => null, t)
 }
 
+// No Session is listed, so a user row reads no origin.
+const useNoSessions: ChatNodeViewProps['useSessions'] = bindSnapshotSelector(
+  createSnapshotStore<SessionListState>({ ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }),
+)
+
 function viewProps(data: UserMessageNode): ChatNodeViewProps<'user'>
 function viewProps(data: SteeringMessageNode): ChatNodeViewProps<'steering'>
 function viewProps(data: UserMessageNode | SteeringMessageNode): ChatNodeViewProps<'user' | 'steering'> {
@@ -55,6 +62,7 @@ function viewProps(data: UserMessageNode | SteeringMessageNode): ChatNodeViewPro
   } as ChatConversationViewNode
   const props: Partial<Omit<ChatNodeViewProps, 'node'>> & { node: ChatConversationViewNode } = {
     node, t, loadImage: unusedImageLoader, renderFactorySlot: renderUserFactory, openFile: vi.fn(),
+    ...allowAllAccess, useSessions: useNoSessions,
   }
   return props as ChatNodeViewProps<'user' | 'steering'>
 }

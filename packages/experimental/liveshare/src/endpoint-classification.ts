@@ -114,6 +114,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'commands/execute': 'owner-only', // owner executes a slash command
   'job/kill': 'owner-only', // owner background jobs
   'session/create': 'owner-only', // owner creates a Session
+  'session/editMessage': 'owner-only', // owner edits a sent message and continues in a new Session, archiving the source
   'session/setModelRoute': 'owner-only', // owner pins a model's provider route
   'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
   'desktopFiles/open': 'owner-only', // owner opens or reveals a Host path on the desktop

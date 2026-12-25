@@ -43,6 +43,7 @@ import { QuotaNoticeHost } from './chat/QuotaNoticeHost.tsx'
 import { en, ja, es, fr, de, ru, pt, NS, zh } from './locale.ts'
 import { TranscriptViewRow, type TranscriptViewRowInjected } from './settings/TranscriptViewRow.tsx'
 import { createChatStore } from './stores.ts'
+import { MessageEdits } from './message-edit.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
 import { derivePresentationPolicy } from './presentation-policy.ts'
 import { CHAT_SETTINGS_NAMESPACE, DEFAULT_LINK_OPENING, DEFAULT_TRANSCRIPT_VIEW_MODE, type ChatSettings } from '../chat-settings.ts'
@@ -95,6 +96,8 @@ export function apply(ctx: Context): void {
   // that newer hold alone.
   const quotaNoticeHolds = new Set<symbol>()
   const chatSources = new WeakMap<SessionBinding, ObservableSnapshot<ChatSnapshot>>()
+  const messageEdits = new MessageEdits(ctx)
+  ctx.effect(() => () => { messageEdits.dispose() }, 'ui-chat: sent-message edits')
   const quotaSubscriptions = new Set<() => Promise<void>>()
   ctx.effect(() => async () => {
     await Promise.all([...quotaSubscriptions].map(dispose => dispose()))
@@ -324,6 +327,7 @@ export function apply(ctx: Context): void {
                 // Fork or child-title failure leaves the source view unchanged.
               })
           },
+          editMessage: (messageId, text) => messageEdits.edit(sessionId, messageId, text),
         }
       },
     }, ChatView)

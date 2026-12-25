@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
   type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
-import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
@@ -41,6 +41,9 @@ import type {
   SessionCancelValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionEditUnavailableReason,
   SessionForkRequest,
   SessionForkValue,
   SessionPromptRequest,
@@ -83,6 +86,57 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
   return boundary
 }
 
+/** Where an edited message's conversation continues from, or why it cannot. */
+type EditBoundary =
+  | { readonly kind: 'cut'; readonly at: SessionSeq; readonly message: UserMessage }
+  | { readonly kind: 'refused'; readonly reason: SessionEditUnavailableReason }
+
+/**
+ * Resolve the inclusive cut before the Turn that admitted one ordinary user
+ * message: the prefix through the last `turn/end` before that Turn, or the
+ * Session's opening events for the first Turn, extended over the standalone
+ * events after it and stopping at the queued input that begins the Turn. The
+ * message must open its Turn: dropping the Turn would otherwise also drop an
+ * earlier user message admitted with it.
+ */
+function editBoundary(events: readonly SessionEvent[], messageId: MessageId): EditBoundary {
+  const index = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
+  const target = events[index]
+  if (target?.type !== 'user/message' || target.data.source.kind !== 'user') return { kind: 'refused', reason: 'message-not-found' }
+  const start = events.findLastIndex((event, position) => position < index && event.type === 'turn/start')
+  if (start < 0 || events.some((event, position) => position > start && position < index && event.type === 'turn/end')) {
+    return { kind: 'refused', reason: 'message-not-found' }
+  }
+  if (events.some((event, position) => position > start && position < index
+    && event.type === 'user/message' && event.data.source.kind === 'user')) {
+    return { kind: 'refused', reason: 'not-first-in-turn' }
+  }
+  let boundary = events.findLastIndex((event, position) => position < start && event.type === 'turn/end')
+  for (const next of events.slice(boundary + 1, start)) {
+    if ((next.type === 'user/message' && next.surfaceOp === 'append') || next.type === 'agent/inbox/spliced') break
+    boundary += 1
+  }
+  const cut = events[boundary]
+  if (cut === undefined) return { kind: 'refused', reason: 'no-prefix' }
+  return { kind: 'cut', at: cut.seq, message: target.data }
+}
+
+/** Replace the text of a sent message's content, keeping its attachments in place. */
+function editedContent(original: readonly ContentBlock[], text: string): ContentBlock[] {
+  const content: ContentBlock[] = []
+  let placed = false
+  for (const block of original) {
+    if (block.type !== 'text') {
+      content.push(block)
+      continue
+    }
+    if (!placed && text !== '') content.push({ type: 'text', text })
+    placed = true
+  }
+  if (!placed && text !== '') content.push({ type: 'text', text })
+  return content
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
@@ -93,6 +147,9 @@ export class SessionCommandController {
   }>()
 
   private continuation!: ProjectionHandle<ContinuationState>
+
+  /** Sources whose message edit is in flight; a second edit of one is refused until the first settles. */
+  private readonly editing = new Set<SessionId>()
 
   /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
   async initialize(): Promise<void> {
@@ -334,6 +391,124 @@ export class SessionCommandController {
       }
     }
     return { sessionId: childId }
+  }
+
+  /**
+   * Continue a main conversation from before one of its sent user messages with an edited copy of that
+   * message. The new Session inherits the stored prefix before the message's Turn, records `origin: 'rewind'`
+   * with the source as `parentSession`, and cancels the pending input it inherits. Once it is published, the
+   * source is archived with its running work stopped; an archive failure is logged and reported through
+   * `sourceArchived: false`. The edited message, with the original attachments, is then queued in the new
+   * Session, which finally joins the source's Workspace. One edit of a source runs at a time.
+   * @param request - source Session, edited message, and replacement text.
+   * @param source - caller metadata recorded on the resent user message.
+   * @returns the new Session identity and whether the source archive committed.
+   */
+  async editMessage(request: SessionEditMessageRequest, source: MessageSource): Promise<SessionEditMessageValue> {
+    const { sessionId } = request
+    if (this.editing.has(sessionId)) {
+      throw new RemoteError('session/edit-unavailable', `session "${sessionId}" is already being edited`, {
+        sessionId, reason: 'in-flight',
+      })
+    }
+    this.editing.add(sessionId)
+    try {
+      const { child, content, workspace } = await this.forkForEdit(request)
+      let sourceArchived = true
+      try {
+        await this.ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+      } catch (error) {
+        sourceArchived = false
+        this.ctx.logger.warn(`session-controller: archiving session "${sessionId}" after editing a message failed: ${String(error)}`)
+      }
+      try {
+        child.followup(createUserMessage({ content, source }))
+      } catch (error) {
+        throw new RemoteError('session/agent-busy', `edited message rejected: ${String(error)}`, { reason: String(error) })
+      }
+      if (workspace !== undefined) {
+        try {
+          await workspace.attachSession(child.id)
+        } catch (error) {
+          throw new RemoteError(
+            'session/workspace-attach-failed',
+            `session "${child.id}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
+            { sessionId: child.id, workspaceId: workspace.id },
+          )
+        }
+      }
+      return { sessionId: child.id, sourceArchived }
+    } finally {
+      this.editing.delete(sessionId)
+    }
+  }
+
+  /** Publish the child that continues before the edited message's Turn, with the edited content it will receive. */
+  private async forkForEdit(request: SessionEditMessageRequest): Promise<{
+    readonly child: Agent
+    readonly content: ContentBlock[]
+    readonly workspace: Workspace | undefined
+  }> {
+    const { sessionId } = request
+    let observed: SessionObservation
+    try {
+      observed = await this.ctx.sessionQuery.observeSession(sessionId)
+    } catch (error) {
+      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId })
+      }
+      throw new RemoteError('gateway/internal', `edit source unavailable for session "${sessionId}": ${String(error)}`, {})
+    }
+    using observation = observed
+    if (observation.header.origin === 'subagent' || observation.header.origin === 'side') {
+      throw new RemoteError('gateway/bad-request', `a ${observation.header.origin} Session cannot edit its messages`, {})
+    }
+    // A read-only open of a crashed Session synthesizes closers past its persisted events; a cut never uses them.
+    const observedCount = observation.cursor + 1
+    const end = SessionLogOffset(Math.min(observedCount, observation.data.persistedEventCount ?? observedCount))
+    const boundary = editBoundary(await observation.data.readEvents(SessionLogOffset(0), end), request.messageId)
+    if (boundary.kind === 'refused') {
+      throw new RemoteError(
+        'session/edit-unavailable',
+        `message "${request.messageId}" of session "${sessionId}" cannot be edited: ${boundary.reason}`,
+        { sessionId, reason: boundary.reason },
+      )
+    }
+    const content = editedContent(boundary.message.content, request.text)
+    if (!content.some(block => block.type !== 'text' || block.text.trim().length > 0)) {
+      throw new RemoteError('gateway/bad-request', 'edited message must include non-whitespace text or an attachment', {})
+    }
+    let workspace: Workspace | undefined
+    try {
+      workspace = await this.forkWorkspace(observation.header)
+    } catch (error) {
+      throw new RemoteError('gateway/internal', `failed to resolve fork workspace for session "${sessionId}": ${String(error)}`, {})
+    }
+    const childId = brandString<SessionId>(`session-${randomUUID()}`)
+    const composition = await this.agents.composeAgent(this.agents.presetForObservation(observation))
+    try {
+      const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
+      const data = await observation.data.fork(childId, {
+        at: boundary.at,
+        meta: {
+          origin: 'rewind',
+          parentSession: sessionId,
+          ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
+        },
+      })
+      const { agent: child } = await this.ctx.agents.createFromData(data, {
+        mode: 'create',
+        agentOptions: { provider, model },
+        // The inherited queue is canceled before the preset mounts, so its `agent/created` injections are kept.
+        setup: async (agentCtx, agent) => {
+          agent.inbox.clear()
+          return composition.setup(agentCtx, agent)
+        },
+      })
+      return { child, content, workspace }
+    } catch (error) {
+      throw new RemoteError('gateway/internal', `failed to edit a message of session "${sessionId}": ${String(error)}`, {})
+    }
   }
 
   /**

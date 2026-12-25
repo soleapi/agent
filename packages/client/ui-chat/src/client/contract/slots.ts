@@ -68,6 +68,24 @@ export interface AssistantActionOwnerProps {
   messageId: MessageId
 }
 
+/**
+ * Result of editing one sent user message: `sent` once the edited message continues the conversation in the
+ * Session that replaced the source; `refused` for a Host refusal the editor explains; `failed` for any other
+ * failure, which the editor reports generically.
+ */
+export type UserMessageEditOutcome =
+  | { readonly kind: 'sent' }
+  | { readonly kind: 'refused'; readonly reason: 'not-first-in-turn' | 'no-prefix' | 'in-flight' | 'message-not-found' }
+  | { readonly kind: 'failed' }
+
+/**
+ * Edit one sent user message and send it again from its place in the conversation.
+ * @param messageId - durable identity of the edited message.
+ * @param text - replacement text; the message's attachments are kept.
+ * @returns how the edit settled.
+ */
+export type EditUserMessage = (messageId: MessageId, text: string) => Promise<UserMessageEditOutcome>
+
 /** Owner currency of durable user-message actions. */
 export interface UserActionOwnerProps {
   /** Durable identity of the message; a synthetic projection without one offers no actions. */
@@ -253,6 +271,8 @@ export interface ChatNodeOwnerProps {
   /** Open one model request's inspector record; absent without an inspection target. */
   inspectRequest: ((turn: number, step: number) => void) | undefined
   forkAt: (seq: number) => void
+  /** Edit a sent user message and resend it; absent where sent messages cannot be edited. */
+  editMessage?: EditUserMessage | undefined
   /** Session-authorized image loader supplied by the Chat view. */
   loadImage: MessageImageLoader
   /** Turn-process state when this Node belongs to a projected Turn. */
@@ -368,6 +388,8 @@ export interface ChatViewInjected {
     read: () => ChatScrollPosition | null
   }
   forkAt: (seq: number) => void
+  /** Edit a sent user message and resend it in the Session that replaces this one. */
+  editMessage: EditUserMessage
 }
 
 /** Session-owned node sources shared with the view, plus the flow's connection state. */
@@ -380,7 +402,7 @@ export type ChatFlowDataInjected = Pick<ChatViewInjected, 'keyedHooks'> & {
 
 /** Ordered rows and reconciled local echoes rendered inside one Chat viewport. */
 export interface ChatFlowOwnerProps extends Pick<ChatNodeOwnerProps,
-  'cwd' | 'openFile' | 'inspectCall' | 'inspectRequest' | 'forkAt' | 'loadImage'> {
+  'cwd' | 'openFile' | 'inspectCall' | 'inspectRequest' | 'forkAt' | 'editMessage' | 'loadImage'> {
   readonly entries: readonly RenderEntry[]
   readonly pendingInputs: readonly (PendingSubmission | InboxState['next-step'][number])[]
   readonly lastInputTurn: number | undefined

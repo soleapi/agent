@@ -9,12 +9,14 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, UserContentAttachment, UserContentData, UserContentInput,
+  UserMessageEditOutcome,
 } from '../contract/slots.ts'
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
 import { CommandStatusRow } from './CommandStatusRow.tsx'
 import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
+import { UserMessageEditor } from './UserMessageEditor.tsx'
 import a11yCss from './accessibility.module.css'
 import css from './MessageItem.module.css'
 
@@ -207,7 +209,7 @@ const NO_MESSAGE_SOURCE: PropsRenderSlots<'conversation.chat.user.before'>['rend
 
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
-  node, renderSlotChain, content, loadImage, renderFactorySlot, actions,
+  node, renderSlotChain, content, loadImage, renderFactorySlot, actions, renderEditor,
   pending = false, echo = false, batchStart = false,
   referenceLabels, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false,
 }: {
@@ -215,6 +217,11 @@ function UserStyleBubble({
   renderFactorySlot: PropsRenderFactories['renderFactorySlot']
   /** Optional IconActions (or similar) below the bubble; receives the joined text. */
   actions?: (text: string) => ReactNode
+  /**
+   * In-place editor that replaces the text bubble and the actions while present; the attachments stay
+   * above it. Receives the prepared content.
+   */
+  renderEditor?: ((content: UserContentData) => ReactNode) | undefined
   /** Row whose durable source the message-source seat elects above this bubble. */
   node: DecoratedRow
   /** Seat renderer; rows that do not own the seat pass {@link NO_MESSAGE_SOURCE}. */
@@ -246,6 +253,9 @@ function UserStyleBubble({
     ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
     ...(skillNames === undefined ? {} : { skillNames }),
   }), [inputFacts, referenceLabels, skillNames])
+  const editing = useMemo<UserContentData | undefined>(() => renderEditor === undefined
+    ? undefined
+    : { ...prepared, text: '', extraBlocks: [] }, [prepared, renderEditor])
   return (
     <div
       className={css.userRow}
@@ -255,12 +265,12 @@ function UserStyleBubble({
     >
       {renderSlotChain('conversation.chat.user.before', { source: node.data.source, kind: node.kind }, { fallback: null })}
       {renderFactorySlot('conversation.chat.user.content', {
-        content: prepared,
+        content: editing ?? prepared,
         loadImage,
         facts,
         interactive,
       })}
-      {actions?.(prepared.text)}
+      {renderEditor === undefined ? actions?.(prepared.text) : renderEditor(prepared)}
     </div>
   )
 }
@@ -362,7 +372,7 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
  * bubble without asking for it.
  */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, renderSlotChain, renderSlot, t,
+  node, sessionId, editMessage, renderFactorySlot, loadImage, renderSlotChain, renderSlot, useAccess, useSessions, t,
 }: ChatNodeViewProps<'user' | 'steering'> & {
   /** Bound by the `user` keyed registration, the only entry that declares the seat. */
   renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
@@ -371,19 +381,46 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
 }) {
   const data = node.data
   // A steering row shares the renderer without the action list; a synthetic projection names no durable message.
-  const userActions = node.kind === 'user' && data.messageId !== undefined
-    ? renderSlot('conversation.chat.user-actions', { messageId: data.messageId })
-    : null
+  const messageId = node.kind === 'user' ? data.messageId : undefined
+  const userActions = messageId === undefined
+    ? null
+    : renderSlot('conversation.chat.user-actions', { messageId })
+  // Only a main conversation's owner edits: the Host refuses subagent and side sources.
+  const editAllowed = useAccess('session/editMessage')
+  const origin = useSessions(sessions => sessions.byId[sessionId]?.origin)
+  const edit = messageId !== undefined && editMessage !== undefined && editAllowed
+    && origin !== 'subagent' && origin !== 'side'
+    ? editMessage
+    : undefined
+  const [editing, setEditing] = useState(false)
+  const startEdit = useCallback(() => { setEditing(true) }, [])
+  const stopEdit = useCallback(() => { setEditing(false) }, [])
+  const submitEdit = useCallback(async (text: string): Promise<UserMessageEditOutcome> => {
+    if (edit === undefined || messageId === undefined) return { kind: 'failed' }
+    const outcome = await edit(messageId, text)
+    if (outcome.kind === 'sent') setEditing(false)
+    return outcome
+  }, [edit, messageId])
   const renderActions = useCallback((text: string) => (
     <MessageIconActions
       text={text}
       time={data.time}
       clock="start"
       className={css.actions}
+      onEdit={edit === undefined ? undefined : startEdit}
       extraActions={userActions}
       t={t}
     />
-  ), [data.time, t, userActions])
+  ), [data.time, edit, startEdit, t, userActions])
+  const renderEditor = useCallback((content: UserContentData) => (
+    <UserMessageEditor
+      initialText={content.text}
+      keepsAttachments={content.attachments.length > 0 || content.extraBlocks.length > 0}
+      onSubmit={submitEdit}
+      onCancel={stopEdit}
+      t={t}
+    />
+  ), [stopEdit, submitEdit, t])
   return (
     <UserStyleBubble
       node={node}
@@ -396,6 +433,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
       {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
       actions={renderActions}
+      renderEditor={editing && edit !== undefined ? renderEditor : undefined}
     />
   )
 })

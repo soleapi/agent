@@ -8,6 +8,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, vi } from 'vitest'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { ISession, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import {
@@ -35,6 +36,9 @@ import type { TranscriptViewRowInjected } from '../src/client/settings/Transcrip
 usePinnedBrowserLanguages('zh-CN')
 
 const ROOT = 'root-1' as SessionId
+/** The Session that replaces {@link ROOT} after an edit. */
+const EDITED = 'edited-1' as SessionId
+const MESSAGE = brandString<MessageId>('message-1')
 const ATTACHMENT = {
   attachmentId: brandString<AttachmentId>('image-1'),
   mediaType: 'image/png',
@@ -94,9 +98,14 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       type: 'compaction/summary', seq: throughSeq ?? 42, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
     } }] },
   }))
-  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events } })
+  const editMessage = vi.fn<ClientRemote['session']['editMessage']>(
+    () => Promise.resolve({ ok: true, value: { sessionId: EDITED, sourceArchived: true } }),
+  )
+  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events, editMessage } })
   const openSession = vi.fn<(id: SessionId) => void>()
+  const archiveSession = vi.fn<(id: SessionId, options: { stopActivity: boolean }) => Promise<void>>(() => Promise.resolve())
   runtime.ctx.provide('uiWorkspace', {
+    archiveSession,
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(ROOT)
       openSession(ROOT)
@@ -159,6 +168,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
     },
     events, runtime, chat, chatSettings, browserAvailable,
     layout, open, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
+    editMessage, archiveSession,
   }
 }
 
@@ -267,6 +277,114 @@ describe('Chat inject API', () => {
     } finally {
       await b.runtime.dispose()
     }
+  })
+
+  it('edits a message through the Host and opens the listed Session that replaces the source', async () => {
+    const b = await bench()
+    try {
+      const { injected } = b.chatViewApi(b.rootReference)
+      const editing = injected.editMessage(MESSAGE, 'edited text')
+      await vi.waitFor(() => { expect(b.editMessage).toHaveBeenCalledOnce() })
+      const request = b.editMessage.mock.calls[0]?.[0]
+      expect(request).toMatchObject({ sessionId: ROOT, messageId: MESSAGE, text: 'edited text' })
+      expect(request?.clientTimeZone).toBe(new Intl.DateTimeFormat().resolvedOptions().timeZone)
+      // The replacement opens only once the Client lists it, not on another list change.
+      await Promise.resolve()
+      await b.runtime.sessions.add({ id: 'unrelated-1' })
+      expect(b.openSession).not.toHaveBeenCalled()
+      await b.runtime.sessions.add({ id: EDITED })
+      await expect(editing).resolves.toEqual({ kind: 'sent' })
+      expect(b.openSession).toHaveBeenCalledExactlyOnceWith(EDITED)
+      expect(b.archiveSession).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('maps edit refusals and failures, retries a failed source archive, and opens an unattached replacement', async () => {
+    const b = await bench()
+    try {
+      const { injected } = b.chatViewApi(b.rootReference)
+      await b.runtime.sessions.add({ id: EDITED })
+      const error = vi.spyOn(b.runtime.ctx.logger, 'error').mockImplementation(() => {})
+      b.editMessage.mockResolvedValueOnce({
+        ok: false,
+        error: new RemoteError('session/edit-unavailable', 'refused', { sessionId: ROOT, reason: 'not-first-in-turn' }),
+      })
+      await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'refused', reason: 'not-first-in-turn' })
+      b.editMessage.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', 'broken', {}) })
+      await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'failed' })
+      expect(b.openSession).not.toHaveBeenCalled()
+
+      b.editMessage.mockResolvedValueOnce({ ok: true, value: { sessionId: EDITED, sourceArchived: false } })
+      b.archiveSession.mockRejectedValueOnce(new Error('archive offline'))
+      await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'sent' })
+      expect(b.archiveSession).toHaveBeenCalledExactlyOnceWith(ROOT, { stopActivity: true })
+
+      b.editMessage.mockResolvedValueOnce({
+        ok: false,
+        error: new RemoteError('session/workspace-attach-failed', 'unattached', { sessionId: EDITED, workspaceId: 'w' }),
+      })
+      await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'sent' })
+      expect(b.openSession.mock.calls).toEqual([[EDITED], [EDITED]])
+      expect(error).toHaveBeenCalledTimes(3)
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('keeps a main view that moved to another Session while the edit ran', async () => {
+    const b = await bench()
+    try {
+      const { injected } = b.chatViewApi(b.rootReference)
+      const other = await b.runtime.sessions.add({ id: 'other-1' })
+      await b.runtime.sessions.add({ id: EDITED })
+      using viewed = b.runtime.sessions.retain(other, { source: 'mainView' })
+      await viewed.ready
+      await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'sent' })
+      expect(b.openSession).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('releases an edit waiting for its replacement when the Chat plugin is disposed', async () => {
+    const b = await bench()
+    const { injected } = b.chatViewApi(b.rootReference)
+    const editing = injected.editMessage(MESSAGE, 'x')
+    await vi.waitFor(() => { expect(b.editMessage).toHaveBeenCalledOnce() })
+    await Promise.resolve()
+    await b.runtime.dispose()
+    await expect(editing).resolves.toEqual({ kind: 'sent' })
+    expect(b.openSession).not.toHaveBeenCalled()
+  })
+
+  it('logs no archive retry failure that lands after disposal', async () => {
+    const b = await bench()
+    const { injected } = b.chatViewApi(b.rootReference)
+    const error = vi.spyOn(b.runtime.ctx.logger, 'error').mockImplementation(() => {})
+    b.editMessage.mockResolvedValueOnce({ ok: true, value: { sessionId: EDITED, sourceArchived: false } })
+    b.archiveSession.mockImplementationOnce(async () => {
+      await b.runtime.dispose()
+      throw new Error('archive offline')
+    })
+    await expect(injected.editMessage(MESSAGE, 'x')).resolves.toEqual({ kind: 'sent' })
+    expect(error).not.toHaveBeenCalled()
+    expect(b.openSession).not.toHaveBeenCalled()
+  })
+
+  it('touches nothing when an edit response lands after disposal', async () => {
+    const b = await bench()
+    let respond: (value: Awaited<ReturnType<ClientRemote['session']['editMessage']>>) => void = () => {}
+    b.editMessage.mockReturnValueOnce(new Promise((resolve) => { respond = resolve }))
+    const { injected } = b.chatViewApi(b.rootReference)
+    const editing = injected.editMessage(MESSAGE, 'x')
+    await vi.waitFor(() => { expect(b.editMessage).toHaveBeenCalledOnce() })
+    await b.runtime.dispose()
+    respond({ ok: true, value: { sessionId: EDITED, sourceArchived: false } })
+    await expect(editing).resolves.toEqual({ kind: 'failed' })
+    expect(b.archiveSession).not.toHaveBeenCalled()
+    expect(b.openSession).not.toHaveBeenCalled()
   })
 
   it('loads older history and forks through Workspace navigation', async () => {

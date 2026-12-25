@@ -4255,6 +4255,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement that the Agent accepted the prompt.',
       },
       {
+        signature: '@Remote(\'editMessage\') async editMessage(request: SessionEditMessageRequest, signal: AbortSignal): Promise<SessionEditMessageValue>',
+        description: 'Edit one sent user message and send it again in a new Session that continues the conversation from before the message\'s Turn, archiving the source.',
+        parameters: [{ name: 'request', description: 'source Session, edited message, replacement text, and client time zone.' }, { name: 'signal', description: 'caller cancellation before the edit begins.' }],
+        returns: 'the new Session identity and whether the source archive committed.',
+      },
+      {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
         description: 'Read one image from the attachment store after gateway authorization.',
         parameters: [{ name: 'request', description: 'image reference and gateway permission scope; Session existence is not checked.' }],
@@ -11726,6 +11732,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionDataWriteOptions',
     declaration: 'export interface SessionDataWriteOptions {\n    readonly mode: \'write\';\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'SessionEditMessageRequest',
+    declaration: 'export interface SessionEditMessageRequest {\n    readonly sessionId: SessionId;\n    readonly messageId: MessageId;\n    readonly text: string;\n    readonly clientTimeZone?: string;\n}',
+  },
+  {
+    name: 'SessionEditMessageValue',
+    declaration: 'export interface SessionEditMessageValue {\n    readonly sessionId: SessionId;\n    readonly sourceArchived: boolean;\n}',
   },
   {
     name: 'SessionEndInput',

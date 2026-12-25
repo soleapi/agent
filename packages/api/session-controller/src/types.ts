@@ -159,6 +159,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/steer-unavailable': { readonly itemId: MessageId }
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
+    'session/edit-unavailable': { readonly sessionId: SessionId; readonly reason: SessionEditUnavailableReason }
     'session/migration-required': { readonly sessionId: SessionId }
     'subagent/not-found': {
       readonly parentSessionId: SessionId
@@ -273,6 +274,32 @@ export interface SessionForkRequest {
 /** Identity of a newly forked Session. */
 export interface SessionForkValue {
   readonly sessionId: SessionId
+}
+
+/**
+ * Why `session.editMessage` refused a message: `message-not-found` names no stored ordinary user message,
+ * `not-first-in-turn` names a message that a Turn admitted after another user message, `no-prefix` names a
+ * message with no stored event before its Turn to continue from, and `in-flight` means another edit of the
+ * Session is running.
+ */
+export type SessionEditUnavailableReason = 'message-not-found' | 'not-first-in-turn' | 'no-prefix' | 'in-flight'
+
+/** Edit one sent user message and send it again from its position in the conversation. */
+export interface SessionEditMessageRequest {
+  /** Main conversation that holds the message. */
+  readonly sessionId: SessionId
+  /** The stored ordinary `user/message` to edit; it must be the first user message of its Turn. */
+  readonly messageId: MessageId
+  /** Replacement text; the message's attachments are kept. Whitespace-only text requires an attachment. */
+  readonly text: string
+  readonly clientTimeZone?: string
+}
+
+/** The Session that continues the conversation with the edited message, and whether the source was archived. */
+export interface SessionEditMessageValue {
+  readonly sessionId: SessionId
+  /** False when archiving the source failed after the new Session received the edited message. */
+  readonly sourceArchived: boolean
 }
 
 /** Session prompt request. */

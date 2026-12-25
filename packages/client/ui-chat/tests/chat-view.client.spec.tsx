@@ -13,7 +13,7 @@ import { useEffect, useMemo } from 'react'
 import { useMarkdownDelegate, type MarkdownDelegateFenceInfo, type MarkdownMenuTarget } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   AssistantMessageNode, ChatFlowHookContext, ChatFlowOwnerProps, ChatFlowSlotProps,
-  ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot, UserActionOwnerProps, UserBeforeOwnerProps,
+  ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot, EditUserMessage, UserActionOwnerProps, UserBeforeOwnerProps,
   ChatViewSlotProps, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
   LegacyConversationSlice, ModelRetryNode, StartedToolCall, SteeringMessageNode,
   ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode,
@@ -456,6 +456,7 @@ function makeHarness(
     read: () => savedScroll,
   }
   const forkAt = vi.fn()
+  const editMessage = vi.fn<EditUserMessage>(async () => ({ kind: 'sent' }))
   const openCompaction = vi.fn<(seq: number, signal: AbortSignal) => Promise<string | null>>(async () => null)
   const compactionPreview = createSnapshotStore(true)
   const compaction = { openCompaction, useCompactionPreview: bindSnapshotSelector(compactionPreview) }
@@ -601,6 +602,7 @@ function makeHarness(
     loadImage: vi.fn(() => Promise.reject(new Error('not used'))),
     chatScroll,
     forkAt,
+    editMessage,
     // Absent-service default; mention tests override with a real resolver.
     fileMentions: () => undefined,
     t,
@@ -628,7 +630,7 @@ function makeHarness(
     setConnection: (state: ConnectionState) => { connection.set(state) },
     openFile, openUserFile, loadOlder, consumeOlder, prepareOlder, loadThrough, openView,
     setOutline: (value: unknown) => { outlineValue = value },
-    chatScroll, forkAt, openCompaction, toolOwners, fenceCalls, asideRenders, userActionOwners,
+    chatScroll, forkAt, editMessage, openCompaction, toolOwners, fenceCalls, asideRenders, userActionOwners,
     setCompactionPreview: (available: boolean) => { compactionPreview.set(available) },
     setPerformanceUsage: (mode: 'compact' | 'detailed') => { performanceUsage.set(mode) },
     setGrouped: (value: ConversationGroupedView<ProcessGroupData> | undefined) => {
@@ -3967,6 +3969,101 @@ describe('ChatView', () => {
     const syntheticView = render(<none.ChatView {...none.props} />)
     expect(syntheticView.container.querySelectorAll('[data-user-action-probe]')).toHaveLength(0)
     expect(none.userActionOwners).toEqual([])
+  })
+
+  /** A completed Turn whose prompt names a durable message, so the prompt can be edited. */
+  function editablePrompt(): { chat: ChatSnapshot; messageId: MessageId } {
+    const base = chatSnapshotFixture({
+      nodes: [user(1, 'question'), assistant(2, 'answer')],
+      turnTimings: new Map([[1, { startTime: 0 }]]),
+      turnEnds: new Map([[1, 4]]),
+    })
+    const turn = base.timeline.turns.get(1)!
+    const messageId = brandString<MessageId>('m1')
+    const prompt: ChatNode<'user'> = {
+      key: 'fixture:user:1', id: '1', target: 'chat', kind: 'user',
+      anchorSeq: 1, visibility: 'visible', location: { kind: 'turn', turn }, data: { ...user(1, 'question'), messageId },
+    }
+    const chat = new ChatSnapshotBuilder().replace({
+      nodes: [prompt, ...[...base.nodes.values()].filter(node => node.kind !== 'user')], timeline: base.timeline,
+    })
+    return { chat, messageId }
+  }
+
+  it('edits a sent message in place and resends the changed text through editMessage', async () => {
+    const { chat, messageId } = editablePrompt()
+    const h = makeHarness({}, {}, chat)
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    const editor = view.getByRole('textbox', { name: '编辑消息内容' }) as HTMLTextAreaElement
+    expect(editor.value).toBe('question')
+    expect(document.activeElement).toBe(editor)
+    expect(view.getByText('发送此编辑将替换回复，并移除此对话中之后的消息。')).toBeTruthy()
+    // The editor replaces the bubble and its action row; unchanged text cannot be sent.
+    expect(view.queryByRole('button', { name: '编辑消息' })).toBeNull()
+    const send = view.getByRole('button', { name: '发送' }) as HTMLButtonElement
+    expect(send.disabled).toBe(true)
+    fireEvent.change(editor, { target: { value: 'better question' } })
+    expect(send.disabled).toBe(false)
+    // Shift+Enter breaks the line instead of sending.
+    fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
+    expect(h.editMessage).not.toHaveBeenCalled()
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(h.editMessage.mock.calls).toEqual([[messageId, 'better question']])
+    await waitFor(() => { expect(view.queryByRole('textbox', { name: '编辑消息内容' })).toBeNull() })
+    expect(view.getByRole('button', { name: '编辑消息' })).toBeTruthy()
+  })
+
+  it('cancels an edit with Cancel or Escape without sending it', () => {
+    const { chat } = editablePrompt()
+    const h = makeHarness({}, {}, chat)
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    fireEvent.change(view.getByRole('textbox', { name: '编辑消息内容' }), { target: { value: 'draft' } })
+    fireEvent.click(view.getByRole('button', { name: '取消' }))
+    expect(view.queryByRole('textbox', { name: '编辑消息内容' })).toBeNull()
+    expect(view.getByText('question')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    // A reopened editor starts again from the sent text.
+    const editor = view.getByRole('textbox', { name: '编辑消息内容' }) as HTMLTextAreaElement
+    expect(editor.value).toBe('question')
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    expect(view.queryByRole('textbox', { name: '编辑消息内容' })).toBeNull()
+    expect(h.editMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps the draft open and explains a refused or failed edit', async () => {
+    const { chat } = editablePrompt()
+    const h = makeHarness({}, {}, chat)
+    h.editMessage.mockResolvedValueOnce({ kind: 'refused', reason: 'not-first-in-turn' })
+    h.editMessage.mockResolvedValueOnce({ kind: 'failed' })
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    const editor = view.getByRole('textbox', { name: '编辑消息内容' }) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'changed' } })
+    fireEvent.click(view.getByRole('button', { name: '发送' }))
+    expect((await view.findByRole('alert')).textContent).toBe('只能编辑一轮对话中的第一条消息')
+    expect(editor.value).toBe('changed')
+    fireEvent.click(view.getByRole('button', { name: '发送' }))
+    await waitFor(() => { expect(view.getByRole('alert').textContent).toBe('无法发送这次编辑，请稍后再试') })
+    expect(h.editMessage).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers no edit action without editMessage access or in a side conversation', () => {
+    const { chat } = editablePrompt()
+    const denied = makeHarness({}, {}, chat)
+    const useAccess = vi.fn((endpoint: string) => endpoint !== 'session/editMessage')
+    Object.assign(denied.props, { useAccess })
+    const deniedView = render(<denied.ChatView {...denied.props} />)
+    expect(deniedView.getAllByRole('button', { name: '复制' }).length).toBeGreaterThan(0)
+    expect(deniedView.queryByRole('button', { name: '编辑消息' })).toBeNull()
+    expect(useAccess).toHaveBeenCalledWith('session/editMessage')
+    deniedView.unmount()
+    const side = makeHarness({}, {}, chat, {
+      [SID]: { id: SID, origin: 'side', parentId: 'source' as SessionId } as SessionListState['byId'][SessionId],
+    })
+    const sideView = render(<side.ChatView {...side.props} />)
+    expect(sideView.queryByRole('button', { name: '编辑消息' })).toBeNull()
   })
 
   it('keeps final content actions but disables branch when Tool and interrupted Think follow it', () => {
