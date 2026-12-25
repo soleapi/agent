@@ -25,6 +25,7 @@ export function welcomeWindowOptions(platform: NodeJS.Platform, locale: DesktopL
     show: false,
     title: locale.messages.welcomeTitle,
     backgroundColor: platform === 'darwin' || platform === 'win32' ? '#00000000' : '#0A0E1A',
+    ...(platform === 'linux' ? { frame: false, autoHideMenuBar: true } : {}),
     ...(platform === 'darwin' ? {
       titleBarStyle: 'hidden',
       trafficLightPosition: { x: 21, y: 21 },

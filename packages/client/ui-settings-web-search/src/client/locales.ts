@@ -80,7 +80,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
-  title: 'Веб-поиск и загрузка',
+  title: 'Веб-поиск и загрузка страниц',
   description: 'Веб-поиск выполняется через SoleAPI, а веб-страницы компьютер с SoleAPI Agent загружает напрямую.',
   searchName: 'Веб-поиск',
   searchProvider: 'SoleAPI',

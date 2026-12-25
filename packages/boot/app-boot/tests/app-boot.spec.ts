@@ -739,6 +739,7 @@ describe('installFailLoud', () => {
 describe('auditStartupEntries', () => {
   const requiredIds = [
     'agent-loop',
+    'credentials',
     'tool-registry-native',
     'tool-registry-ptc',
     'webserver',

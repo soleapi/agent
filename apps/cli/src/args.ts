@@ -67,7 +67,7 @@ interface ExitInvocation {
   exitCode: number
 }
 
-/** The resolved `dsh` invocation. */
+/** The resolved `sole` invocation. */
 export type DshInvocation = ProfileInvocation | DumpConfigInvocation | DumpConfigSchemaInvocation | PluginInvocation | ExitInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */

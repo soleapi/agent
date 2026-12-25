@@ -96,7 +96,11 @@
     "scripts/dependency-catalog",
     "scripts/tests",
     "docs",
-    ".github/workflows"
+    ".github/workflows",
+    "scripts/review-workbench",
+    "apps/desktop/config/publishing",
+    "scripts/scan-long-comments.ts",
+    "scripts/scan-long-comments.spec.ts"
   ],
   "removed_file_globs": [
     "README.md",

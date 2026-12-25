@@ -15,6 +15,10 @@ import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts
 import { createDocumentPortal } from '@deepseek-ai/dsh-client-ui-renderer/src/client/document-portal.tsx'
 
 type Props = ComponentProps<typeof ModelSelect>
+
+/** The Session's team projection for a session without teamwork. */
+const noTeam: Props['useProjection'] = (_key: string, selector?: (value: undefined) => unknown) => selector?.(undefined)
+
 type SetRoute = Props['setRoute']
 
 const t: Props['t'] = (key, params) => {
@@ -79,8 +83,8 @@ function setup(options: {
     directory.update((snapshot) => { snapshot.current = selection })
     return { ok: true, value: undefined }
   })
-  render(<ModelSelect {...responsiveHooks(options.hooks)} locked={false} available directory={directory} load={vi.fn()} select={select}
-    setRoute={setRoute}
+  render(<ModelSelect {...responsiveHooks(options.hooks)} useProjection={noTeam} locked={false} available directory={directory}
+    load={vi.fn()} select={select} setRoute={setRoute}
     resolveText={text => typeof text === 'string' ? text : text.en} t={t} renderSlot={options.renderSlot ?? renderLabel} />)
   fireEvent.click(trigger())
   return { directory, select, setRoute }
@@ -138,7 +142,7 @@ it('names automatic routing while no group is pinned, and a pinned group without
 })
 
 it.each(['minimax', 'haiku'])('offers no group row for a model without groups to choose between (%s)', (model) => {
-  render(<ModelSelect {...responsiveHooks()} locked={false} available
+  render(<ModelSelect {...responsiveHooks()} useProjection={noTeam} locked={false} available
     directory={createSnapshotStore({ ...state(), current: { provider: 'soleapi', model } })} load={vi.fn()} select={vi.fn()}
     setRoute={vi.fn()} resolveText={text => typeof text === 'string' ? text : text.en} t={t} renderSlot={renderLabel} />)
   fireEvent.click(trigger())

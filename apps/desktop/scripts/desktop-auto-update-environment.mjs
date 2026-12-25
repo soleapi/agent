@@ -5,7 +5,7 @@ import { valid } from 'semver'
 /** Repository whose releases serve the update feed when `SOLEAPI_AGENT_RELEASE_REPOSITORY` is unset. */
 const DEFAULT_RELEASE_REPOSITORY = 'soleapi/agent'
 
-const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])
+const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64'])
 
 /**
  * Resolve the channel embedded in the installer; omitted local settings retain nightly.
@@ -22,7 +22,7 @@ export function resolveDesktopUpdateChannel(env) {
  * Resolve one supported platform and architecture to its update directory.
  * @param {NodeJS.Platform} platform - Target Node.js platform.
  * @param {string} arch - Target Node.js architecture.
- * @returns {'mac-arm64' | 'mac-x64' | 'win-x64'} Update target directory.
+ * @returns {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64'} Update target directory.
  */
 export function resolveDesktopAutoUpdateTarget(platform, arch) {
   const os = platform === 'darwin' ? 'mac' : platform === 'win32' ? 'win' : platform
@@ -56,7 +56,7 @@ export function desktopUpdateMetadataFilename(version, platform, channel = 'nigh
  * @param {NodeJS.ProcessEnv} env - Packaging environment; `SOLEAPI_AGENT_RELEASE_REPOSITORY` overrides `soleapi/agent`.
  * @param {NodeJS.Platform} platform - Target Node.js platform.
  * @param {string} arch - Target Node.js architecture.
- * @returns {{ channel: 'nightly' | 'stable', target: 'mac-arm64' | 'mac-x64' | 'win-x64', origin: string, publicUrl: string, keyPrefix: string }} Resolved updater configuration.
+ * @returns {{ channel: 'nightly' | 'stable', target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64', origin: string, publicUrl: string, keyPrefix: string }} Resolved updater configuration.
  * @throws {Error} When the repository is neither `soleapi/agent` nor an `owner/soleapi-agent` fork.
  */
 export function resolveDesktopAutoUpdateConfig(env, platform, arch) {

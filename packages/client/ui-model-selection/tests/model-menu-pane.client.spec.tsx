@@ -63,8 +63,9 @@ function setup(options: { autoFocus?: boolean; extraOption?: ReactNode; hooks?: 
     }
     return slotOptions?.fallback ?? null
   }
-  render(<ModelSelect setRoute={noRoute} {...responsiveHooks(hooks)} locked={false} available directory={directory} load={vi.fn()}
-    select={select}
+  render(<ModelSelect setRoute={noRoute} {...responsiveHooks(hooks)}
+    useProjection={(_key: string, selector?: (value: undefined) => unknown) => selector?.(undefined)}
+    locked={false} available directory={directory} load={vi.fn()} select={select}
     resolveText={text => typeof text === 'string' ? text : text.en} t={makeTranslate(en)} renderSlot={renderSlot} />)
   const trigger = screen.getByRole('button', { name: /^Select model/ })
   fireEvent.click(trigger)

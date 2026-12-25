@@ -1236,7 +1236,7 @@ it.each(OPTIONAL_BUNDLES)('offers %s switched off and never removable', async (o
 
 it('offers a shipped bundle the web template selects on the Official tab to profiles that predate it', async () => {
   const shipped = '@deepseek-ai/dsh-image-generation'
-  expect(PROFILE_TEMPLATES.web!.bundles).toContain(shipped)
+  expect(PROFILE_TEMPLATES.web.bundles).toContain(shipped)
   const { manager, profile } = await fixture()
   const supplied = join(profile.home, 'node_modules', shipped)
   mkdirSync(supplied, { recursive: true })

@@ -2,7 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type { Agent, AgentHandle, AgentSetup, CreateAgentFromDataOptions } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentSetup, AgentStartOptions } from '@deepseek-ai/dsh-agent'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -57,7 +57,7 @@ function workspaceRegistry(ctx: Context, workspaces: readonly Workspace[] = [], 
 /** Agent creation stand-in: records the child data and options, and publishes an Agent recording follow-ups. */
 function captureCreation(ctx: Context) {
   const followup = vi.fn<(message: UserMessage) => void>()
-  const created: { data?: SessionData; options?: CreateAgentFromDataOptions; events?: readonly { type: string }[] } = {}
+  const created: { data?: SessionData; options?: AgentStartOptions | undefined; events?: readonly { type: string }[] } = {}
   vi.spyOn(ctx.agents, 'createFromData').mockImplementation(async (data: SessionData, options) => {
     created.data = data
     created.options = options

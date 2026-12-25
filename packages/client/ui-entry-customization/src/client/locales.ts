@@ -55,10 +55,10 @@ export const de = {
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
   install: 'Центр плагинов',
-  create: 'Создайте свой плагин',
-  'createPrompt.sidebar': 'Создайте плагин DSH с записью на левой боковой панели.',
-  'createPrompt.conversation': 'Создайте плагин просмотра диалога DSH.',
-  'createPrompt.rightbar': 'Создайте плагин DSH с записью на правой боковой панели.',
+  create: 'Создать свой плагин',
+  'createPrompt.sidebar': 'Создай плагин SoleAPI Agent с пунктом на левой боковой панели.',
+  'createPrompt.conversation': 'Создай плагин SoleAPI Agent с представлением диалога.',
+  'createPrompt.rightbar': 'Создай плагин SoleAPI Agent с пунктом на правой боковой панели.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */

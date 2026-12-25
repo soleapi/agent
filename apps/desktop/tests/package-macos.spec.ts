@@ -33,7 +33,7 @@ async function fixture(arch: 'arm64' | 'x64' = 'arm64') {
   await writeFile(join(appPath, 'payload'), 'signed content')
   await writeMacOSAppUpdateConfig(join(appPath, 'Contents', 'Resources'), {
     publicUrl: `https://github.com/soleapi/agent/releases/download/agent-nightly-mac-${arch}/`,
-  }, 'deepseek-harness-updater')
+  }, 'soleapi-agent-updater')
   const version = '1.2.3-alpha.1'
   const base = `soleapi-agent-${version}-mac-${arch}`
   const request = { arch, artifactsRoot, version, environment }

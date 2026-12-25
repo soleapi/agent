@@ -4,17 +4,22 @@
  * disables, and removes the bundles of the Host's profile through the
  * `pluginManager` Remote and switches their rows in the profile's user layer.
  * A plugin that carries its own configuration renders it on this page through
- * the slots the page declares (`slot-contract.ts`).
+ * the slots the page declares (`slot-contract.ts`). The **Plugin center** entry,
+ * shown while another plugin contributes a `plugins.tab` entry such as Discover,
+ * opens a page of its own for those tabs.
  */
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 // Type-only: the ctx.modules Context merge.
 import type {} from '@deepseek-ai/dsh-client-modules/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: the root `main` keyed slot the page registers into, declared by
 // ui-layout with the panel id brand, and the `sidebar.panellist` list the
 // entry registers into, declared by ui-sidebar.
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: the ctx.remoteAccess Context merge.
@@ -25,15 +30,17 @@ import { installPluginReference } from './plugin-reference.ts'
 // Type-only: the forwarded events' own declaration (`$on`'s key face resolves
 // through the owning package's client-safe types subpath).
 import type {} from '@deepseek-ai/dsh-plugin-manager/types'
-import { PluginCenterPage, PluginManagerPage } from './PluginManagerPage.tsx'
-import { createPluginHeaderRef } from './header-scroll.ts'
+import { BundleFeaturePreview, PluginDetailShell } from './PluginDetailShell.tsx'
+import { PluginCenterPage, PluginEnableButton, PluginManagerPage } from './PluginManagerPage.tsx'
 import { PluginRefreshToast, type PluginRefreshToastFace } from './PluginRefreshToast.tsx'
 import { PluginCenterPanelIcon, PluginsPanelIcon } from './PluginsPanelIcon.tsx'
 import { configLedgerSource } from './config-ledger.ts'
 import { tabLedgerSource } from './tab-ledger.ts'
+import { createSectionLedger, type PluginSectionRegistry } from './section-ledger.ts'
 import { PluginManagerController } from './manager-store.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type PluginManagerLocaleKey } from './locales.ts'
-import { createNavigationStore } from './navigation-store.ts'
+import { createNavigationStore, MINE_SIDEBAR_WIDTH_STORAGE_KEY } from './navigation-store.ts'
+import { followCompletedUpgrades, followRemovedPackages } from './removed-package-selection.ts'
 import type {} from './slot-contract.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -64,17 +71,30 @@ declare module '@deepseek-ai/cordis' {
       openList(): void
       /** Open the plugin center, or the Plugins main list while no plugin contributes a center tab. */
       openCenter(): void
+      /**
+       * Open an entry contributed to the Installed sidebar.
+       * @param sectionId - registered section id.
+       * @param entryId - entry id within that section.
+       */
+      openSection(sectionId: string, entryId: string): void
     }
+
+    /** Registry for workspace sections shown in the Installed Plugins sidebar before the official plugins. */
+    pluginSections: PluginSectionRegistry
   }
 }
 
-export type { PluginCenterFace, PluginCenterPageProps, PluginInstalledFace, PluginManagerPageProps } from './PluginManagerPage.tsx'
+export type { PluginCenterFace, PluginCenterPageProps, PluginManagerPageProps } from './PluginManagerPage.tsx'
 export type { ConfigLedger, OfficialItem, SettingsSectionItem } from './config-ledger.ts'
 export type { PluginManagerFace } from './manager-store.ts'
 export type { PluginManagerLocaleKey } from './locales.ts'
+export type { ContributedSection, PluginSectionRegistry, PluginSectionsFace } from './section-ledger.ts'
 export type {
   ConfigPageForm, PluginActivationOwnerProps, PluginAddActionsProps, PluginTabInstall, PluginTabProps, PluginTabSubpage,
-  PluginTabUpdate, PluginConfigViewProps, PluginDetailProps, PluginPackageRef, PluginRowRef, PluginsSubject,
+  PluginTabUpdate, PluginConfigViewProps, PluginDetailProps, PluginDetailShellAction, PluginDetailShellFact,
+  PluginDetailShellProps, PluginPackageRef, PluginRowRef, PluginsSubject,
+  PluginSectionAction, PluginSectionDetailProps, PluginSectionEntry, PluginSectionRegistration,
+  PluginSectionSnapshot, PluginSectionToggle,
 } from './slot-contract.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -96,10 +116,13 @@ export const CENTER_PANEL_ID = 'plugin-center' as MainPanelId
 /** The child slots the Installed plugins page declares; the plugin center declares only `plugins.tab`. */
 const INSTALLED_CHILDREN = {
   'plugins.add.actions': { kind: 'list', scope: 'root' },
+  'plugins.section.detail': { kind: 'keyed', scope: 'root' },
   'plugins.item': { kind: 'list', scope: 'root' },
+  'plugins.item.preview': { kind: 'keyed', scope: 'root' },
   'plugins.item.control': { kind: 'keyed', scope: 'root' },
   'plugins.bundle.activation': { kind: 'keyed', scope: 'root' },
   'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
+  'plugins.bundle.settings': { kind: 'list', scope: 'root' },
   'plugins.row.config': { kind: 'keyed', scope: 'root' },
   'plugins.detail.actions': { kind: 'list', scope: 'root' },
   'plugins.detail.badge': { kind: 'list', scope: 'root' },
@@ -107,8 +130,11 @@ const INSTALLED_CHILDREN = {
 } as const
 const CENTER_CHILDREN = { 'plugins.tab': { kind: 'list', scope: 'root' } } as const
 
-/** Services required by the sidebar registration, the Remote methods, and access; the inventory says whether the Host manages a profile. */
-export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager', 'remote.pluginInventory', 'remote.pluginRegistryProbe', 'configForms', 'layout', 'remoteAccess', 'modules']
+/** Services required by the sidebar registration, responsive queries, Remote methods, and access. */
+export const inject = [
+  'slots', 'locale', 'theme', 'remote', 'remote:pluginManager', 'remote:pluginInventory',
+  'remote:pluginRegistryProbe', 'configForms', 'layout', 'remoteAccess', 'modules', 'uiResponsive',
+]
 
 /**
  * Contribute the Plugins entry to the sidebar with the management page it
@@ -118,11 +144,22 @@ export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager', 'rem
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-plugin-manager: dictionaries')
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'plugins.detail.shell', scope: 'root', locale: NS,
+  }, PluginDetailShell), 'ui-plugin-manager: detail shell factory')
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'plugins.detail.toggle', scope: 'root', locale: NS,
+  }, PluginEnableButton), 'ui-plugin-manager: detail enable button')
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'plugins.detail.preview', scope: 'root', locale: NS,
+  }, BundleFeaturePreview), 'ui-plugin-manager: detail preview')
   const t = ctx.locale.bind(NS)
   installPluginReference(ctx, t)
   const controller = new PluginManagerController(ctx)
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-manager: controller')
   ctx.provide('pluginChanges', { bundle: packageName => controller.observeChanges(packageName) })
+  const sectionLedger = createSectionLedger()
+  ctx.provide('pluginSections', sectionLedger.registry)
   // The page is a global panel: it belongs to the profile, not to a Session,
   // and the sidebar's entry selects it. What is installed and switched on is
   // the page's own; a plugin's configuration arrives through the slots the
@@ -166,35 +203,48 @@ export function apply(ctx: ClientContext): void {
       }),
     }, PluginRefreshToast))
     yield ctx.slots.inject('main', function* () {
-      const pageStore = (): ReturnType<typeof createNavigationStore> => {
-        const handle = createNavigationStore(), instance = handle.create()
-        return { ...handle, create: () => instance }
-      }
-      const installed = pageStore(), center = pageStore()
+      const sidebarWidthMemory = createSnapshotStore<number | null>(null, { persist: { name: MINE_SIDEBAR_WIDTH_STORAGE_KEY } })
+      const savedWidth = sidebarWidthMemory.getSnapshot()
+      const handle = createNavigationStore(typeof savedWidth === 'number' && Number.isFinite(savedWidth) ? savedWidth : null)
+      const instance = handle.create()
+      const installed: typeof handle = { ...handle, create: () => instance }
+      const centerHandle = createNavigationStore(), centerInstance = centerHandle.create()
+      const center: typeof centerHandle = { ...centerHandle, create: () => centerInstance }
+      let lastWidth = instance.getSnapshot().sidebarWidth
+      yield instance.subscribe(() => {
+        const width = instance.getSnapshot().sidebarWidth
+        if (width === lastWidth) return
+        lastWidth = width
+        sidebarWidthMemory.set(width)
+      })
+      yield followRemovedPackages(face.hooks.pluginManager, instance.actions.forgetRemovedPackages)
+      yield followCompletedUpgrades(face.hooks.pluginManager, instance.actions.openUpgradedPackage)
       const openBundle = (packageName: string): void => {
         ctx.layout.selectPanel(PANEL_ID)
-        installed.create().actions.setView({ kind: 'package', name: packageName })
+        instance.actions.setDetailTab(packageName, 'settings')
+        instance.actions.setView({ kind: 'package', name: packageName })
       }
       const openList = (): void => {
         ctx.layout.selectPanel(PANEL_ID)
-        installed.create().actions.setView({ kind: 'list' })
+        instance.actions.setView({ kind: 'list' })
       }
       const openItem = (id: string): void => {
+        openList()
+        instance.actions.setView({ kind: 'item', id })
+      }
+      const openSection = (sectionId: string, entryId: string): void => {
         ctx.layout.selectPanel(PANEL_ID)
-        installed.create().actions.setView({ kind: 'item', id })
+        instance.actions.setView({ kind: 'section', sectionId, entryId })
       }
       const openCenter = (): void => {
         if (tabs.getSnapshot().length === 0) { openList(); return }
         ctx.layout.selectPanel(CENTER_PANEL_ID)
-        center.create().actions.setView({ kind: 'list' })
       }
       yield ctx.slots.register({
         name: 'main', key: PANEL_ID, locale: NS, store: installed, children: INSTALLED_CHILDREN,
         inject: () => ({
           ...face,
-          openCenter,
-          createHeaderRef: createPluginHeaderRef,
-          hooks: { ...face.hooks, clientSync: ctx.modules.entries.state },
+          hooks: { ...face.hooks, sections: sectionLedger.source, clientSync: ctx.modules.entries.state },
           retryClient: () => { void ctx.modules.entries.retry().catch((error: unknown) => { ctx.logger.error(error) }) },
         }),
       }, PluginManagerPage)
@@ -202,14 +252,9 @@ export function apply(ctx: ClientContext): void {
       // sidebar entry depends on a contribution.
       yield ctx.slots.register({
         name: 'main', key: CENTER_PANEL_ID, locale: NS, store: center, children: CENTER_CHILDREN,
-        inject: () => ({ ...face, createHeaderRef: createPluginHeaderRef, openInstalledPackage: openBundle }),
+        inject: () => ({ ...face, openInstalledPackage: openBundle }),
       }, PluginCenterPage)
-      yield ctx.layout.panelInfo.subscribe(() => {
-        const active = ctx.layout.panelInfo.getSnapshot().activePanelId
-        if (active !== PANEL_ID) installed.create().actions.setView({ kind: 'list' })
-        if (active !== CENTER_PANEL_ID) center.create().actions.setView({ kind: 'list' })
-      })
-      const disposeNavigation = ctx.reflect.provide('pluginNavigation', { openList, openItem, openBundle, openCenter })
+      const disposeNavigation = ctx.reflect.provide('pluginNavigation', { openList, openItem, openSection, openBundle, openCenter })
       yield () => { void disposeNavigation() }
     })
     yield ctx.slots.inject('sidebar.panellist', function* () {

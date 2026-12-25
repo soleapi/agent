@@ -1,6 +1,3 @@
-- navigation "位置":
-  - button "返回插件": 插件
-  - text: 网页搜索与获取
 - heading "网页搜索与获取" [level=3]
 - paragraph: 联网搜索走 SoleAPI，网页由运行 SoleAPI Agent 的电脑直接获取。
 - list:

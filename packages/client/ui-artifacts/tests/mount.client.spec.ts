@@ -57,7 +57,7 @@ async function fixture() {
     restore: ok({ version: 3 }), ask: ok('answer'), layout: ok([]), arrangeBoards: ok([{ board: 'b', x: 1, y: 2 }]),
     boardDefaults: ok({ width: 1280, height: 800, gap: 80 }),
   }
-  ctx.provide('remote.artifacts', remote)
+  ctx.provide('remote:artifacts', remote)
   const unregister = vi.fn()
   const register = vi.fn((_definition: { readonly canOpen: (address: string) => boolean; readonly title: () => string }) => unregister)
   ctx.provide('sidebarRightTabs', { register } as never)
@@ -364,7 +364,7 @@ it('opens the tab of an artifact made while its session was off screen once the 
     const late = 'art_k4_0123abcd'
     // The Host's reading record of `s`: turn 2 ended while the user was in another session.
     let reading = { sessionId: 's', readTurn: 1, completedTurn: 2, failed: false, manualUnread: false }
-    b.ctx.provide('uiSession.sessionStatus', {
+    b.ctx.provide('uiSession:sessionStatus', {
       readingReady: createSnapshotStore(true), readingOf: (sessionId: string) => sessionId === 's' ? reading : undefined,
     } as never)
     b.mounted.set('other')

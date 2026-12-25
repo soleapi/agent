@@ -46,7 +46,6 @@ import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
 export function bundleBusy(state: PluginManagerState, packageName: string): boolean {
   return state.busy.includes(packageName) || state.update?.packageName === packageName
     || (state.install.subject?.name === packageName && (isInstallPending(state.install.phase) || state.install.phase === 'checking'))
-
 }
 
 /** The action a failed notice names. */
@@ -310,12 +309,8 @@ export function failedChange(change: PluginUpdateResult['result']): boolean {
 export interface PluginManagerState {
   /** `unavailable` when the Host runs without a managed profile; `error` keeps the last packages. */
   readonly status: 'idle' | 'loading' | 'ready' | 'error' | 'unavailable'
-  /**
-   * Manual refresh feedback: `refreshing` until reads settle and the 400 ms minimum elapses;
-   * `failed` after a failed refresh without cached inventory; otherwise `idle`, including
-   * cached refresh failures reported by toast. Background reads do not start the spinner.
-   */
-  readonly refreshStatus: 'idle' | 'refreshing' | 'failed'
+  /** Manual refresh stays busy for at least 400 ms. Retrying an existing read error preserves its sidebar action on failure. */
+  readonly refreshStatus: 'idle' | 'refreshing' | 'retrying'
   /**
    * What a manual refresh is waiting for: its reads, then the version check of the `current`th of `total` registry
    * packages; `null` outside a manual refresh and once its reads and checks settled.
@@ -567,7 +562,7 @@ export class PluginManagerController {
   readonly details: BundleDetailController
 
   /**
-   * @param ctx - the tab plugin's context, whose `remote.pluginManager` and `remote.pluginInventory` namespaces answer.
+   * @param ctx - the tab plugin's context, whose `remote:pluginManager` and `remote:pluginInventory` namespaces answer.
    */
   constructor(
     private readonly ctx: ClientContext,
@@ -667,7 +662,7 @@ export class PluginManagerController {
       setEnabled: (packageName, enabled) => {
         const pkg = this.getSnapshot().packages.find(pkg => pkg.name === packageName)
         if (enabled && pkg?.availability === 'missing' && pkg.installTarget !== undefined) {
-          this.openCatalogInstall(pkg, pkg.installTarget, true)
+          this.prepareCatalogInstall(pkg, pkg.installTarget, true, resolveText)
           return
         }
         void this.run(packageName, { packageName, action: enabled ? 'enable' : 'disable' }, async () => {
@@ -679,22 +674,7 @@ export class PluginManagerController {
         const pkg = this.getSnapshot().packages.find(pkg => pkg.name === packageName)
         const target = pkg?.installTarget
         if (pkg === undefined || target === undefined || pkg.availability === 'installation') return
-        if (!pkg.installed) {
-          this.openCatalogInstall(pkg, target, pkg.enabled)
-          return
-        }
-        // An installed package is removed before another version is installed. Without HMR a running bundle stays
-        // installed, and the installation over it waits for the restart.
-        void this.run(packageName, { packageName, action: 'uninstall' }, async () => {
-          const removed = await this.ctx.remote.pluginManager.removeBundle(packageName)
-          if (removed.ok && removed.value.error?.code === 'stop-profile') {
-            this.openCatalogInstall(pkg, target, pkg.enabled)
-            return
-          }
-          // A failed removal throws; without HMR a removal waits for the restart, and the installation follows it.
-          this.applied(removed, packageName)
-          this.openCatalogInstall(pkg, target, pkg.enabled)
-        })
+        this.prepareCatalogInstall(pkg, target, pkg.enabled, resolveText)
       },
       uninstall: (packageName) => {
         this.pendingConfirm = () => this.run(packageName, { packageName, action: 'uninstall' }, async () => {
@@ -716,21 +696,24 @@ export class PluginManagerController {
         if (this.getSnapshot().versions[packageName] === undefined) void this.checkVersions(packageName)
       },
       openUpdate: (packageName, version) => {
-        const check = this.getSnapshot().versions[packageName]
-        if (this.getSnapshot().update?.phase === 'running' || check?.phase !== 'done' || check.list.status !== 'listed') return
+        const state = this.getSnapshot()
+        const check = state.versions[packageName]
+        if (state.update?.phase === 'running'
+          || check?.phase !== 'done' || check.list.status !== 'listed') return
         this.openUpdateDialog(packageName, check.list.installed, version)
       },
       openTabUpdate: ({ packageName, version }) => {
         const { packages, update } = this.getSnapshot()
         const pkg = packages.find(item => item.name === packageName)
-        if (update?.phase === 'running' || pkg?.update !== 'registry' || pkg.version === undefined) return
+        if (update?.phase === 'running'
+          || pkg?.update !== 'registry' || pkg.version === undefined) return
         this.openUpdateDialog(packageName, pkg.version, version)
       },
       runUpdate: () => { void this.runUpdate() },
       approveUpdateBuildsAndRetry: () => {
         const update = this.getSnapshot().update
         const pending = update === null ? [] : pendingUpdateBuilds(update)
-        if (pending.length > 0) void this.runUpdate(pending)
+        if (pending.length > 0) void this.runUpdate(pending, 'done')
       },
       closeUpdate: () => { if (this.getSnapshot().update?.phase !== 'running') this.patch({ update: null }) },
       toggleUpdateOutput: () => {
@@ -805,20 +788,26 @@ export class PluginManagerController {
   /**
    * Hand the confirmed update, or a failed one retried with build approval, to the Host, keep its outcome, then read the
    * package and its versions again.
-   * @param approvedBuilds - the pending build scripts the person allowed on the failed outcome.
+   * @param approvedBuilds - the pending build scripts allowed on retry.
+   * @param expectedPhase - phase required before starting (default `'confirm'`).
    */
-  private async runUpdate(approvedBuilds?: readonly string[]): Promise<void> {
+  private async runUpdate(approvedBuilds?: readonly string[], expectedPhase: 'confirm' | 'done' = 'confirm'): Promise<void> {
     const update = this.getSnapshot().update
-    if (this.disposed || update === null || update.phase !== (approvedBuilds === undefined ? 'confirm' : 'done')) return
+    if (this.disposed || update === null || update.phase !== expectedPhase) return
     const requestId = randomUUID() as PluginInstallRequestId
     const running: UpdateState = { ...update, phase: 'running', steps: [], requestId, result: null, outputOpen: false }
     this.patch({ update: running })
     const approval = approvedBuilds === undefined ? {} : { approvedBuilds: [...approvedBuilds] }
     const answer = await this.ctx.remote.pluginManager.updateBundle(update.packageName, update.to, { requestId, ...approval })
+    // Refresh inventory while the update is still running so removal tracking never mistakes a mid-update snapshot for uninstall.
+    await this.load()
     // Nothing closes or replaces a running update before its answer; after disposal `patch` publishes nothing.
     const current = this.getSnapshot().update as UpdateState
-    this.patch({ update: { ...current, phase: 'done', ...answer.ok ? { result: answer.value } : { lost: answer.error.message } } })
-    await this.load()
+    const succeeded = answer.ok && answer.value.step === 'install' && !failedChange(answer.value.result)
+    this.patch({
+      update: { ...current, phase: 'done', ...answer.ok ? { result: answer.value } : { lost: answer.error.message } },
+      ...succeeded ? { highlight: update.packageName } : {},
+    })
     await this.checkVersions(update.packageName)
   }
 
@@ -906,10 +895,11 @@ export class PluginManagerController {
    * without clearing cached cards; a failed read checks nothing.
    */
   private async refresh(): Promise<void> {
-    if (this.disposed || this.getSnapshot().refreshStatus === 'refreshing') return
+    const { status, refreshStatus } = this.getSnapshot()
+    if (this.disposed || refreshStatus !== 'idle') return
     const startedAt = Date.now()
     this.patch({
-      refreshStatus: 'refreshing',
+      refreshStatus: status === 'error' ? 'retrying' : 'refreshing',
       refreshProgress: { phase: 'loading' },
       ...this.getSnapshot().notice?.kind === 'refresh-failed' ? { notice: null } : {},
     })
@@ -931,10 +921,16 @@ export class PluginManagerController {
   /** Publish refresh feedback only before disposal. */
   private settleRefresh(): void {
     if (this.disposed) return
-    const failed = this.getSnapshot().status === 'error'
-    this.patch(failed && this.hasCachedInventory
-      ? { status: 'ready', refreshStatus: 'idle', notice: { kind: 'refresh-failed', seq: ++this.noticeSeq } }
-      : { refreshStatus: failed ? 'failed' : 'idle' })
+    const { status, refreshStatus } = this.getSnapshot()
+    if (status === 'error') {
+      this.patch({
+        status: this.hasCachedInventory && refreshStatus !== 'retrying' ? 'ready' : 'error',
+        refreshStatus: 'idle',
+        notice: { kind: 'refresh-failed', seq: ++this.noticeSeq },
+      })
+    } else {
+      this.patch({ refreshStatus: 'idle' })
+    }
   }
 
   private async read(): Promise<void> {
@@ -964,7 +960,6 @@ export class PluginManagerController {
         this.hasCachedInventory = true
         this.patch({
           status: 'ready',
-          refreshStatus: this.getSnapshot().refreshStatus === 'refreshing' ? 'refreshing' : 'idle',
           packages: sortPackages(bundles.value.map(bundle => packageView(bundle, plugins.value))),
         })
         this.dropStaleVersions()
@@ -996,8 +991,29 @@ export class PluginManagerController {
     return this.disposed || signal.aborted
   }
 
+  /** Remove an existing dependency before installation; a startup-only running copy is replaced over its files. */
+  private prepareCatalogInstall(
+    pkg: PackageView, target: NonNullable<BundleInfo['installTarget']>, enabled: boolean, resolveText: PluginManagerFace['resolveText'],
+  ): void {
+    if (!pkg.installed) {
+      this.openCatalogInstall(pkg, target, enabled, resolveText)
+      return
+    }
+    void this.run(pkg.name, { packageName: pkg.name, action: 'uninstall' }, async () => {
+      const removed = await this.ctx.remote.pluginManager.removeBundle(pkg.name)
+      if (removed.ok && removed.value.error?.code === 'stop-profile') {
+        this.openCatalogInstall(pkg, target, enabled, resolveText)
+        return
+      }
+      this.applied(removed, pkg.name)
+      this.openCatalogInstall(pkg, target, enabled, resolveText)
+    })
+  }
+
   /** Reuse the install dialog with an exact catalog target and an explicit selection outcome. */
-  private openCatalogInstall(pkg: PackageView, target: NonNullable<BundleInfo['installTarget']>, enabled: boolean): void {
+  private openCatalogInstall(
+    pkg: PackageView, target: NonNullable<BundleInfo['installTarget']>, enabled: boolean, resolveText: PluginManagerFace['resolveText'],
+  ): void {
     if (this.disposed) return
     const { phase } = this.getSnapshot().install
     if (phase === 'checking' || isInstallPending(phase)) {
@@ -1005,8 +1021,10 @@ export class PluginManagerController {
       return
     }
     this.abortInspect()
+    const title = (pkg.meta?.title === undefined ? '' : resolveText(pkg.meta.title).trim()) || pkg.name
+    const confirmed = { title, version: target.version }
     const subject: InstallSubject = { name: pkg.name, version: target.version, spec: target.spec, selection: enabled }
-    this.patch({ install: { ...IDLE_INSTALL, open: true, spec: subject.spec, subject } })
+    this.patch({ install: { ...IDLE_INSTALL, open: true, spec: subject.spec, confirmed, subject } })
     void this.runInstall()
   }
 
@@ -1047,7 +1065,8 @@ export class PluginManagerController {
     const controller = new AbortController()
     this.inspectAbort = controller
     this.patchInstall({
-      phase: 'checking', inputError: null, subject: catalogSubject ?? null, runs: [], detailsOpen: false,
+      phase: catalogSubject === undefined ? 'checking' : 'starting',
+      inputError: null, subject: catalogSubject ?? null, runs: [], detailsOpen: false,
       installed: null, installedVersion: null, restartRequired: false, failure: null, approvedBuilds: [], logPath: null,
     })
     if (catalogSubject !== undefined) {
@@ -1099,7 +1118,7 @@ export class PluginManagerController {
       void this.reconcileInstall()
       return
     }
-    this.settleInstall(result.value)
+    await this.settleInstall(result.value, request)
   }
 
   /** A recovery call shares the Host's active result; absent results are explicitly unknown. */
@@ -1115,7 +1134,8 @@ export class PluginManagerController {
       return
     }
     if (result.value !== null) {
-      this.settleInstall(result.value)
+      request.replyLost = false
+      await this.settleInstall(result.value, request)
       return
     }
     this.request = undefined
@@ -1124,37 +1144,47 @@ export class PluginManagerController {
     void this.load()
   }
 
-  private settleInstall(result: ChangeResult): void {
-    const { runs } = this.getSnapshot().install
-    this.request = undefined
+  private async settleInstall(result: ChangeResult, request: InstallRequest): Promise<void> {
     if (result.application === 'cancelled') {
       this.offerSpecAgain({ kind: 'cancelled', seq: ++this.noticeSeq })
-    } else if (result.application === 'failed') {
+      void this.load()
+      return
+    }
+    if (result.application !== 'failed') {
+      // Refresh inventory before transitioning to `done` so removal tracking and post-install UI observe the installed bundle.
+      request.cancellation = undefined
+      this.patchInstall({ phase: 'applying' })
+      await this.load()
+      if (this.disposed) return
+    }
+    const { runs } = this.getSnapshot().install
+    this.request = undefined
+    if (result.application === 'failed') {
       const packages = result.packageResult
       this.patchInstall({
         phase: 'failed', runs: settledRuns(runs, packages?.exitCode ?? null),
         failure: failureOf(result.error, packages?.kind, result.pendingBuilds, result.stage, result.enabled),
         logPath: result.packageResult?.logPath ?? null,
       })
-    } else {
-      this.patchInstall({
-        phase: 'done', runs: settledRuns(runs, 0), failure: null,
-        installed: result.bundle ?? null,
-        installedVersion: result.version ?? null,
-        restartRequired: result.application === 'restart-required',
-        ...result.restartReason === undefined ? {} : { restartReason: result.restartReason },
-        logPath: result.packageResult?.logPath ?? null,
-        approvedBuilds: result.approvedBuilds ?? [],
-      })
+      this.notifyHiddenInstall('failed')
+      void this.load()
+      return
     }
+    this.patchInstall({
+      phase: 'done', runs: settledRuns(runs, 0), failure: null,
+      installed: result.bundle ?? null,
+      installedVersion: result.version ?? null,
+      restartRequired: result.application === 'restart-required',
+      ...result.restartReason === undefined ? {} : { restartReason: result.restartReason },
+      logPath: result.packageResult?.logPath ?? null,
+      approvedBuilds: result.approvedBuilds ?? [],
+    })
     const completed = this.getSnapshot().install
-    if (completed.phase === 'done' && completed.subject?.selection !== undefined && result.bundle !== undefined) {
+    if (completed.subject?.selection !== undefined && result.bundle !== undefined) {
       this.applied({ ok: true, value: result }, result.bundle)
       this.patch({ highlight: result.bundle })
     }
-    const phase = this.getSnapshot().install.phase
-    if (phase === 'done' || phase === 'failed') this.notifyHiddenInstall(phase)
-    void this.load()
+    this.notifyHiddenInstall('done')
   }
 
   private installUncertain(uncertainty: NonNullable<InstallState['failure']>['uncertainty'] & string, reason: string): void {

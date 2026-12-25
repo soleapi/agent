@@ -802,7 +802,7 @@ describe('Task manager catalog', () => {
     fireEvent.click(dailyRow)
     const detail = screen.getByRole('complementary', { name: dictionary['detail.label'] })
     expect(within(detail).getByRole('button', { name: `${dictionary['rule.repeat']} ${dictionary['rule.daily']}` })).toBeDefined()
-    expect(within(detail).getByRole('button', { name: dictionary['timing.time'] }).textContent).toBe('23:00:00')
+    expect(within(detail).getByRole('button', { name: dictionary['timing.time'] }).textContent).toBe('23:00')
     expect(within(detail).queryByText(dictionary['frequency.once'], { exact: true })).toBeNull()
   })
 
@@ -1591,6 +1591,7 @@ describe('Task manager details', () => {
     expect(detail.querySelector(`.${css.detailScroll}`)?.contains(footer)).toBe(false)
     // The overflow menu and the close control sit in the top strip, not in the heading row.
     const strip = detail.querySelector(`.${css.detailTabsBar}`)!
+    expect(strip.matches(`.${css.createBar}`)).toBe(false)
     expect(strip.contains(within(detail).getByRole('button', { name: dictionary['detail.more'] }))).toBe(true)
     expect(strip.contains(within(detail).getByRole('button', { name: dictionary['detail.close'] }))).toBe(true)
     expect(detail.querySelector('header')?.contains(strip)).toBe(false)
@@ -1969,8 +1970,8 @@ describe('Mock detail metrics shared with the task list', () => {
     const headingTitle = /\.pageHeading h1\s*\{([^}]*)\}/.exec(stylesheet)?.[1] ?? ''
     // The first-level title step is the Plugins page's `pageTitle`, not the
     // mock's larger page heading; the equality case below pins that pair.
-    expect(headingTitle).toMatch(/font-size:\s*27px;/)
-    expect(headingTitle).toMatch(/line-height:\s*34px;/)
+    expect(headingTitle).toMatch(/font-size:\s*20px;/)
+    expect(headingTitle).toMatch(/line-height:\s*28px;/)
     // The mock's `.list-tools` and `.tab`.
     expect(rule('filters')).toMatch(/gap:\s*8px 12px;/)
     expect(rule('filters')).toMatch(/margin-bottom:\s*14px;/)
@@ -2071,9 +2072,9 @@ describe('Mock detail metrics shared with the task list', () => {
       expect(oursStyle.fontSize).toBe(theirsStyle.fontSize)
       expect(oursStyle.lineHeight).toBe(theirsStyle.lineHeight)
       expect(oursStyle.fontWeight).toBe(theirsStyle.fontWeight)
-      expect(oursStyle.fontSize).toBe('27px')
-      expect(oursStyle.lineHeight).toBe('34px')
-      expect(oursStyle.fontWeight).toBe('650')
+      expect(oursStyle.fontSize).toBe('20px')
+      expect(oursStyle.lineHeight).toBe('28px')
+      expect(oursStyle.fontWeight).toBe('500')
     } finally {
       sheet.remove()
       oursWrapper.remove()
@@ -2387,7 +2388,7 @@ describe('timing pickers', () => {
     expect(clockColumn('timing.hour')).toBeDefined()
     expect(screen.queryByRole('listbox', { name: en['timing.second'] })).toBeNull()
     fireEvent.click(within(clockColumn('timing.minute')).getByRole('option', { name: '05' }))
-    expect(timeButton().textContent).toBe('23:05:00')
+    expect(timeButton().textContent).toBe('23:05')
     clickSave()
     expect(h.props.hostActions.edit).toHaveBeenCalledExactlyOnceWith({
       id: daily.id, action: 'update', expectedUpdatedAt: daily.updatedAt,
@@ -2408,7 +2409,7 @@ describe('timing pickers', () => {
     const walked = within(hour).getByRole('option', { name: '22' })
     expect(document.activeElement).toBe(walked)
     fireEvent.keyDown(walked, { key: 'Enter' })
-    expect(timeButton().textContent).toBe('22:00:00')
+    expect(timeButton().textContent).toBe('22:00')
     expect(document.activeElement).toBe(within(hour).getByRole('option', { name: '22' }))
   })
 

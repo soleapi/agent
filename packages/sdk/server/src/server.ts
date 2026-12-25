@@ -150,7 +150,7 @@ export class HarnessSdkJsonRpcServer {
   private readonly commandTasks = new Set<Promise<CommandExecution | undefined>>()
   private readonly queryInvocation = new AsyncLocalStorage<QueryActivity>()
   private readonly queryActivities = new Set<QueryActivity>()
-  private readonly goalLifetime: { dispose(): Promise<void> }
+  private readonly goalLifetime: Pick<Fiber, 'dispose'>
   private readonly disposers: (() => void)[] = []
   private shutdownTask: Promise<Record<string, never>> | undefined
   private shuttingDown = false

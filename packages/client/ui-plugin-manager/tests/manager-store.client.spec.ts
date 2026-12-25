@@ -66,7 +66,7 @@ function deferred<T>() {
 
 /** A configuration ledger with nothing registered, as the page binds it beside the store. */
 const NO_CONFIG: HostObservable<ConfigLedger> = {
-  getSnapshot: () => ({ items: [], bundles: new Set(), rows: new Set(), sections: [] }),
+  getSnapshot: () => ({ items: [], itemControls: new Set(), bundles: new Set(), rows: new Set(), sections: [] }),
   subscribe: () => () => {},
 }
 
@@ -99,7 +99,10 @@ function bench(overrides: Partial<Record<string, ReturnType<typeof vi.fn>>> = {}
   const state = () => controller.getSnapshot()
   /** The request id of the run the dialog just handed to the Host. */
   const started = async (): Promise<PluginInstallRequestId> => {
-    await vi.waitFor(() => { expect(state().install.phase).toBe('starting') })
+    await vi.waitFor(() => {
+      expect(state().install.phase).toBe('starting')
+      expect(state().install.requestId).toBeDefined()
+    })
     return state().install.requestId as PluginInstallRequestId
   }
   return { plugins, inventory, probe, controller, face, state, started }
@@ -293,7 +296,7 @@ describe('PluginManagerController', () => {
     expect(state().notice).toBeNull()
   })
 
-  it.each(['refused', 'rejected'] as const)('keeps a %s first refresh failure inline without a toast', async (failure) => {
+  it.each(['refused', 'rejected'] as const)('reports a %s first refresh failure by toast and keeps the inventory error', async (failure) => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
     const listBundles = failure === 'refused'
@@ -302,8 +305,27 @@ describe('PluginManagerController', () => {
     const { face, state } = bench({ listBundles })
     face.refresh()
     await vi.advanceTimersByTimeAsync(400)
-    expect(state().refreshStatus).toBe('failed')
-    expect(state()).toMatchObject({ status: 'error', packages: [], notice: null })
+    expect(state()).toMatchObject({ status: 'error', refreshStatus: 'idle', packages: [], notice: { kind: 'refresh-failed' } })
+  })
+
+  it('preserves a failed background read through a failed retry even with cached cards', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { plugins, face, state, controller } = bench()
+    await controller.load()
+    const cached = state().packages
+    plugins.listBundles.mockResolvedValueOnce(refused('gateway/internal', 'offline'))
+    await controller.load()
+    plugins.listBundles.mockResolvedValueOnce(refused('gateway/internal', 'offline'))
+    face.refresh()
+    face.refresh()
+    await vi.advanceTimersByTimeAsync(399)
+    expect(state()).toMatchObject({ status: 'error', refreshStatus: 'retrying', notice: null })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state()).toMatchObject({ status: 'error', refreshStatus: 'idle', packages: cached, notice: { kind: 'refresh-failed', seq: 1 } })
+    face.refresh()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(state()).toMatchObject({ status: 'ready', refreshStatus: 'idle', notice: null })
   })
 
   it('treats an empty successful inventory as cached for refresh failures', async () => {
@@ -331,8 +353,7 @@ describe('PluginManagerController', () => {
     plugins.listBundles.mockResolvedValueOnce(refused('gateway/internal', 'offline'))
     face.refresh()
     await vi.advanceTimersByTimeAsync(400)
-    expect(state().refreshStatus).toBe('failed')
-    expect(state()).toMatchObject({ status: 'error', packages: [], notice: null })
+    expect(state()).toMatchObject({ status: 'error', refreshStatus: 'idle', packages: [], notice: { kind: 'refresh-failed' } })
   })
 
   it('preserves unrelated notices when a manual refresh starts and succeeds', async () => {
@@ -361,13 +382,14 @@ describe('PluginManagerController', () => {
     })
     face.refresh()
     await vi.advanceTimersByTimeAsync(400)
-    expect(state().refreshStatus).toBe('failed')
+    expect(state().notice?.kind).toBe('refresh-failed')
+    face.dismissNotice()
     const gate = deferred<ReturnType<typeof ok<BundleInfo[]>>>()
     plugins.listBundles.mockReturnValueOnce(gate.promise)
     const loading = controller.load()
     await vi.advanceTimersByTimeAsync(0)
     expect(plugins.listBundles).toHaveBeenCalledTimes(2)
-    expect(state().refreshStatus).toBe('failed')
+    expect(state()).toMatchObject({ status: 'error', refreshStatus: 'idle', notice: null })
     gate.resolve(ok([BUNDLE]))
     await loading
     expect(state()).toMatchObject({ status: 'ready', refreshStatus: 'idle', notice: null })
@@ -1543,14 +1565,82 @@ it.each(['registry', 'source'] as const)('installs a typed Official catalog name
   expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled: false, requestId: state().install.requestId })
 })
 
+it('offers an Official install the Host cancelled again with its confirmed version and selection', async () => {
+  const { controller, plugins, face, state } = bench({
+    listBundles: vi.fn().mockResolvedValue(ok([CATALOG])),
+    installBundle: vi.fn().mockResolvedValue(ok({ ...APPLIED, changed: false, application: 'cancelled', stage: 'install' })),
+  })
+  await controller.load()
+  face.setEnabled(CATALOG.name, true)
+  await vi.waitFor(() => { expect(state().install.phase).toBe('idle') })
+  expect(plugins.installBundle).toHaveBeenCalledOnce()
+  expect(state().install).toMatchObject({
+    open: true, spec: CATALOG.installTarget!.spec, confirmed: { title: CATALOG.name, version: '2.0.0' },
+    subject: { name: CATALOG.name, selection: true },
+  })
+})
+
+it('carries the description the Host read for a typed package into the installation subject', async () => {
+  const { controller, plugins, face, state } = bench({
+    inspect: vi.fn(() => Promise.resolve(ok({ status: 'accepted' as const, name: 'dsh-new', version: '1.0.0', description: 'A sidebar.' }))),
+  })
+  await controller.load()
+  face.openInstall()
+  face.editInstallSpec('dsh-new')
+  face.runInstall()
+  await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
+  expect(state().install.subject).toEqual({ spec: 'dsh-new', name: 'dsh-new', version: '1.0.0', description: 'A sidebar.' })
+})
+
 it('installs an absent Official entry directly at the host target and enables it through the normal installer', async () => {
   const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([CATALOG])) })
   await controller.load()
   face.setEnabled(CATALOG.name, true)
+  expect(state().install.confirmed).toEqual({ title: CATALOG.name, version: '2.0.0' })
   await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
   expect(plugins.inspect).not.toHaveBeenCalled()
   expect(plugins.installBundle).toHaveBeenCalledWith(CATALOG.installTarget!.spec, { enabled: true, requestId: state().install.requestId })
   expect(state().install.subject).toEqual({ name: CATALOG.name, spec: CATALOG.installTarget!.spec, selection: true, version: '2.0.0' })
+})
+
+it.each(['registry', 'source'] as const)('repairs a missing installed catalog package before enabling it from %s', async (mode) => {
+  const spec = mode === 'source' ? 'link:/workspace/subagent-codex' : CATALOG.installTarget!.spec
+  const entry: BundleInfo = { ...CATALOG, installed: true, removable: true,
+    installTarget: { spec, version: '2.0.0' }, error: { code: 'operation-error', diagnostic: 'package files are missing' } }
+  const removal = deferred<ReturnType<typeof ok<ChangeResult>>>()
+  const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([entry])),
+    removeBundle: vi.fn(() => removal.promise) })
+  onTestFinished(() => { removal.resolve(ok(APPLIED)) })
+  await controller.load()
+  face.setEnabled(entry.name, true)
+  expect(plugins.removeBundle).toHaveBeenCalledExactlyOnceWith(entry.name)
+  expect(plugins.installBundle).not.toHaveBeenCalled()
+  expect(state().busy).toContain(entry.name)
+  removal.resolve(ok(APPLIED))
+  await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
+  expect(plugins.installBundle).toHaveBeenCalledWith(spec, { enabled: true, requestId: state().install.requestId })
+  expect(state().install.subject?.selection).toBe(true)
+})
+
+it('does not install a missing catalog package after its removal was refused', async () => {
+  const entry: BundleInfo = { ...CATALOG, installed: true, removable: true, error: { code: 'operation-error' } }
+  const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([entry])),
+    removeBundle: vi.fn().mockResolvedValue(ok({ ...APPLIED, changed: false, application: 'failed', error: { code: 'not-removable' } })),
+  })
+  await controller.load()
+  face.setEnabled(entry.name, true)
+  await vi.waitFor(() => { expect(state().notice).toMatchObject({ kind: 'failed', error: { code: 'not-removable' } }) })
+  expect(plugins.installBundle).not.toHaveBeenCalled()
+})
+
+it('uses the localized bundle title as the confirmed install label when catalog metadata provides one', async () => {
+  const titled: BundleInfo = { ...CATALOG, meta: { title: { en: 'Codex Subagent', zh: 'Codex 子智能体' } } }
+  const { controller, plugins, face, state } = bench({ listBundles: vi.fn().mockResolvedValue(ok([titled])) })
+  await controller.load()
+  face.update(titled.name)
+  expect(state().install.phase).toBe('starting')
+  expect(state().install.confirmed).toEqual({ title: 'Codex Subagent', version: '2.0.0' })
+  await vi.waitFor(() => { expect(plugins.installBundle).toHaveBeenCalledOnce() })
 })
 
 it.each(['before', 'after'] as const)('completes an Official install when inventory refresh finishes %s installation', async (order) => {
@@ -1575,10 +1665,48 @@ it.each(['before', 'after'] as const)('completes an Official install when invent
     await refresh
   }
   installing.resolve(result)
+  if (order === 'after') {
+    await vi.waitFor(() => { expect(state().install.phase).toBe('applying') })
+    refreshing.resolve(ok([installed]))
+    await refresh
+  }
   await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-  refreshing.resolve(ok([installed]))
-  await refresh
   await controller.load()
+})
+
+it('refreshes inventory before publishing done on install settlement and drops settlement after disposal', async () => {
+  const installed: BundleInfo = { ...CATALOG, availability: 'profile', installed: true, enabled: true, removable: true, version: '2.0.0' }
+  const reload = deferred<ReturnType<typeof ok<BundleInfo[]>>>()
+  const listBundles = vi.fn().mockResolvedValueOnce(ok([CATALOG])).mockReturnValueOnce(reload.promise)
+  const { controller, face, state } = bench({
+    listBundles,
+    installBundle: vi.fn().mockResolvedValue(ok({ ...APPLIED, bundle: CATALOG.name, version: '2.0.0' })),
+  })
+  onTestFinished(() => { reload.resolve(ok([installed])) })
+  await controller.load()
+  face.setEnabled(CATALOG.name, true)
+  await vi.waitFor(() => { expect(state().install.phase).toBe('applying') })
+  expect(state().packages.find(pkg => pkg.name === CATALOG.name)?.installed).toBe(false)
+  reload.resolve(ok([installed]))
+  await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
+  expect(state().packages.find(pkg => pkg.name === CATALOG.name)?.installed).toBe(true)
+
+  // Disposing while the post-install inventory refresh is in flight skips `done`.
+  const reloadTwo = deferred<ReturnType<typeof ok<BundleInfo[]>>>()
+  const second = bench({
+    listBundles: vi.fn().mockResolvedValueOnce(ok([CATALOG])).mockReturnValueOnce(reloadTwo.promise),
+    installBundle: vi.fn().mockResolvedValue(ok({ ...APPLIED, bundle: CATALOG.name, version: '2.0.0' })),
+  })
+  onTestFinished(() => { reloadTwo.resolve(ok([installed])) })
+  await second.controller.load()
+  second.face.setEnabled(CATALOG.name, true)
+  await vi.waitFor(() => { expect(second.state().install.phase).toBe('applying') })
+  const snapshotBeforeDispose = second.state()
+  second.controller.dispose()
+  reloadTwo.resolve(ok([installed]))
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(second.state()).toBe(snapshotBeforeDispose)
 })
 
 it.each([true, false])('updates an Official entry with enabled=%s by removing it, then using the same exact installer', async (enabled) => {
@@ -1832,7 +1960,7 @@ describe('version checks and updates', () => {
     const listBundles = vi.fn(() => Promise.resolve(refused('gateway/internal', 'offline')))
     const { face, state } = bench({ listVersions, listBundles })
     face.refresh()
-    await vi.waitFor(() => { expect(state().refreshStatus).toBe('failed') })
+    await vi.waitFor(() => { expect(state().notice?.kind).toBe('refresh-failed') })
     expect(state().refreshProgress).toBeNull()
     expect(listVersions).not.toHaveBeenCalled()
   })
@@ -1879,6 +2007,7 @@ describe('version checks and updates', () => {
     const reads = plugins.listBundles.mock.calls.length
     answer.resolve(ok(UPDATED))
     await vi.waitFor(() => { expect(state().update).toMatchObject({ phase: 'done', result: UPDATED, steps: ['checking', 'removing'] }) })
+    expect(state().highlight).toBe('dsh-better-sidebar')
     expect(plugins.listBundles.mock.calls.length).toBeGreaterThan(reads)
     // The package's versions are read again for the version now installed.
     await vi.waitFor(() => { expect(listVersions).toHaveBeenCalledTimes(2) })
@@ -1976,6 +2105,7 @@ describe('version checks and updates', () => {
     await vi.waitFor(() => { expect(state().update).toMatchObject({ phase: 'done', result: UPDATED }) })
     await vi.waitFor(() => { expect(listVersions).toHaveBeenCalledWith('dsh-better-sidebar') })
   })
+
 })
 
 

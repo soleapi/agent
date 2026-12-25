@@ -33,7 +33,7 @@ import { TurnCards } from './turn-cards.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 
 /** Required Client services; `theme` publishes the `useTheme` prop the panel, cards, and library read. */
-export const inject = ['remote', 'remote.artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'theme']
+export const inject = ['remote', 'remote:artifacts', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'theme']
 
 /** Main panel and sidebar entry id of the library. */
 export const LIBRARY_PANEL = 'artifacts' as MainPanelId
@@ -204,7 +204,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   ctx.effect(() => followArrivals({
     mounted: ctx.sidebarRight.mounted,
     // Optional: without the Session status table, no turn is known to be unseen.
-    status: () => ctx.get('uiSession.sessionStatus') as UiSessionStatus | undefined,
+    status: () => ctx.get('uiSession:sessionStatus') as UiSessionStatus | undefined,
     library: library.state,
     versions: data.versions,
     watched: callId => builds.call(callId) !== undefined,

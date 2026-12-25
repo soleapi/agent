@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -15,6 +16,7 @@ import { AccountMenu } from './AccountMenu.tsx'
 import { EndpointRow, type AccountSettings, type EndpointRowInjected } from './EndpointRow.tsx'
 import { AccountSection, type AccountSnapshot, type AccountSectionInjected } from './AccountSection.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type AccountKey } from './locales.ts'
+import { HeroGreeting, type HeroGreetingInjected } from './HeroGreeting.tsx'
 import { AccountAvatarLoader } from './account-avatar.ts'
 import { AccountDisplayConfig, ACCOUNT_CONFIG_GLOBAL } from '../account-config.ts'
 export type { AccountSectionInjected, AccountSectionProps } from './AccountSection.tsx'
@@ -41,7 +43,7 @@ const ACCOUNT_NS = 'deepseek-account'
 
 /** Services required by account settings; `uiResponsive` owns the desktop introduction's `useMediaQuery` prop. */
 export const inject = [
-  'slots', 'locale', 'remote', 'remote.account', 'remote.models', 'theme', 'configForms', 'remoteAccess', 'uiResponsive',
+  'slots', 'locale', 'remote', 'remote:account', 'remote:models', 'theme', 'configForms', 'remoteAccess', 'uiResponsive',
 ]
 /** Register account UI in Desktop and plain Web clients. @param ctx - client plugin context. */
 export function apply(ctx: Context): void {
@@ -210,6 +212,10 @@ export function apply(ctx: Context): void {
     },
     selectEndpoint: id => endpoint.set('endpoint', id),
   }
+  ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('conversation.hero.headline', () => ctx.slots.register({
+    name: 'conversation.hero.headline', id: 'account-greeting', locale: 'settings.account',
+    inject: (): HeroGreetingInjected => ({ hooks: { account: operations.hooks.account } }),
+  }, HeroGreeting)))
   ctx.effect(() => ctx.configForms.whileServed([ACCOUNT_NS], () => ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item', id: 'soleapi-endpoint', order: 50, locale: 'settings.account', inject: () => endpointFace,
   }, EndpointRow))), 'account: endpoint row')

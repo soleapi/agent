@@ -32,7 +32,7 @@ async function fixture(removeResult: () => Promise<{ ok: boolean }>) {
   const remove = vi.fn(removeResult)
   type Listing = { ok: true; value: typeof MODELS } | { ok: false; error: { message: string } }
   const models = vi.fn(async (): Promise<Listing> => ({ ok: true, value: MODELS }))
-  ctx.provide('remote.imageGeneration', { delete: remove, models })
+  ctx.provide('remote:imageGeneration', { delete: remove, models })
   const settings = createSnapshotStore({ status: 'ready', value: { defaultModel: 'gpt-image-2' }, base: undefined, user: undefined, writable: true, revision: 7 })
   const mutate = vi.fn(async () => true)
   const forms = vi.fn(() => ({

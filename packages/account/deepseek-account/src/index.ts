@@ -58,6 +58,7 @@ export interface Config {
 }
 /** Deployment choices after defaults; `endpoint` follows Settings writes. */
 interface ResolvedConfig extends Required<Omit<Config, 'endpoint'>> {
+  /** URL of the published endpoint model requests are sent to, as Settings last wrote it; empty follows the site default. */
   endpoint: Volatile<string>
 }
 /** Validated deployment choices. */

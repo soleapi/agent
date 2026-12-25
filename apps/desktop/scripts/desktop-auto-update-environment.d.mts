@@ -1,7 +1,7 @@
 /** Resolve the Desktop update channel and its GitHub Releases feed. */
 
 /** Directory name of one supported Desktop release target. */
-export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64'
+export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64'
 
 /** Public updater URL for one release target. */
 export interface DesktopAutoUpdateConfig {

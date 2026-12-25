@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.tsx'
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { WelcomeApi } from '../welcome-api.ts'
+import type { WelcomeApi, WelcomeNotice } from '../welcome-api.ts'
 import { AsciiField } from './AsciiField.tsx'
 
 type Page = 'entry' | 'account'
@@ -16,7 +16,7 @@ type Page = 'entry' | 'account'
  */
 export function Welcome({ api }: { api: WelcomeApi }) {
   const { messages: m } = api
-  const [expiryNotice, setExpiryNotice] = useState(false)
+  const [notice, setNotice] = useState<WelcomeNotice>()
   const [page, setPage] = useState<Page>('entry')
   const pageRef = useRef<Page>('entry')
   const [attempt, setAttempt] = useState<AccountView['attempt']>(null)
@@ -48,7 +48,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     document.title = m.welcomeTitle
     const takeNotice = (): void => {
       void api.takeNotice().then((notice) => {
-        if (mounted.current && notice === 'session-expired') setExpiryNotice(true)
+        if (mounted.current && notice !== undefined) setNotice(notice)
       }).catch((_closedChannel: unknown) => {
         // A closed Welcome IPC channel must not interrupt the sign-in page.
       })
@@ -120,10 +120,10 @@ export function Welcome({ api }: { api: WelcomeApi }) {
   const heading = page === 'entry' ? 'welcome-heading' : 'auth-status'
   const status = page === 'entry' ? 'idle' : failed ? 'failed' : 'busy'
   const brandWord = m.welcomeBrand.split(' ')[0] ?? m.welcomeBrand
-  const dismissExpiry = useCallback((): void => { setExpiryNotice(false) }, [])
+  const dismissNotice = useCallback((): void => { setNotice(undefined) }, [])
 
   return <>
-    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiry} />}
+    {notice !== undefined && <Toast text={notice === 'session-expired' ? m.welcomeSessionExpired : m.welcomeCredentialsReset} onDone={dismissNotice} />}
     <AsciiField pattern={status === 'idle' ? 'ribbon' : status === 'busy' ? 'vortex' : 'planet'}
       palette={status === 'failed' ? 'ember' : 'sapphire'} word={brandWord} />
     <div className="titlebar" aria-hidden="true" />

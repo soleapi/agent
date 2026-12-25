@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { RemoteError, responsiveHooks, SlotTestRuntime, type ResponsiveHookOptions } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type { TeamProjection } from '@deepseek-ai/dsh-agent-team/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ComponentProps } from 'react'
 import type { OwnerOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ModelDirectoryState } from '../src/client/directory.ts'
-import { ModelSelect } from '../src/client/ModelSelect.tsx'
+import { ModelSelect as ModelSelectSlot } from '../src/client/ModelSelect.tsx'
 import css from '../src/client/ModelSelect.module.css'
 import { modelVendor } from '../src/client/vendor.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -25,6 +26,18 @@ const Portal = createDocumentPortal(document)
 /** A route pin the fixture never expects. */
 const noRoute = vi.fn(async () => ({ ok: true as const, value: undefined }))
 
+/**
+ * The seat with the Session's team projection bound: absent unless `team` says whether teamwork is on.
+ * @param props - the seat's props, and whether teamwork is on.
+ * @returns the seat.
+ */
+function ModelSelect({ team, ...props }: Omit<ComponentProps<typeof ModelSelectSlot>, 'useProjection'> & { team?: boolean }) {
+  const projection: TeamProjection | undefined = team === undefined ? undefined : { enabled: team, tasks: [] }
+  const useProjection = (_key: 'agentTeam', select?: (value: TeamProjection | undefined) => unknown) =>
+    select === undefined ? projection : select(projection)
+  return <ModelSelectSlot {...props} useProjection={useProjection} />
+}
+
 // The seat's key domain is model ∪ common; the stub mirrors the real lookup
 // chain: package dictionary, then common vocabulary, then the key.
 const t: Props['t'] = (key, params) => {
@@ -36,7 +49,12 @@ const t: Props['t'] = (key, params) => {
     : template.replace(/\{(\w+)\}/g, (match, name: string) => name in params ? String(params[name]) : match)
 }
 
-const renderLabel: Props['renderSlot'] = (_name, _owner, options) => options?.fallback ?? null
+const renderLabel: Props['renderSlot'] = (name, owner, options) => {
+  if (name === 'conversation.input.model.teamIcon' && 'size' in owner && typeof owner.size === 'number') {
+    return <svg data-icon="dsw-icon-agents-outline-regular" width={owner.size} height={owner.size} />
+  }
+  return options?.fallback ?? null
+}
 
 /** Session options a plugin contributes: a switch and a plain menu row. */
 const renderOptions: Props['renderSlot'] = (name, _owner, options) => name === 'conversation.input.model.options'
@@ -384,6 +402,66 @@ describe('ModelSelect trigger', () => {
     act(() => { directory.update((snapshot) => { snapshot.groups = groups; snapshot.routable = true }) })
     expect(screen.getByRole('button', { name: /选择模型，当前/ }).textContent).toBe('DeepSeek FlashHigh')
     expect(directory.getSnapshot().current).toEqual(selected)
+  })
+})
+
+describe('ModelSelect team mode', () => {
+  it('keeps the compact Models icon when teamwork is enabled without an icon contribution', () => {
+    renderSelect({ team: true, renderSlot: (_name, _owner, options) => options?.fallback ?? null })
+    const button = screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash · High · Team' })
+    expect(button.querySelector('[data-icon="dsw-icon-data-outline-regular"]')?.getAttribute('width')).toBe('16')
+    expect(button.textContent).toBe('DeepSeek-V4-FlashHigh')
+  })
+
+  it('shows the Team icon beside the effort while keeping the effort editable in the panel', async () => {
+    const directory = createSnapshotStore(state())
+    const select = movingSelect(directory)
+    const props: Props = { ...responsiveHooks(), setRoute: noRoute, renderSlot: renderLabel, locked: false, available: true,
+      directory, load: vi.fn(), resolveText, select, t }
+    const view = render(<ModelSelect {...props} team />)
+    const button = screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash · High · Team' })
+    expect(button.title).toBe('DeepSeek-V4-Flash · High · Team')
+    expect(button.textContent).toBe('DeepSeek-V4-FlashHigh')
+    expect(button.querySelectorAll('[data-icon="dsw-icon-agents-outline-regular"]')).toHaveLength(2)
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('radio', { name: 'Max' }))
+    await act(async () => {})
+    expect(button.textContent).toBe('DeepSeek-V4-FlashMax')
+    expect(button.title).toBe('DeepSeek-V4-Flash · Max · Team')
+    view.rerender(<ModelSelect {...props} team={false} />)
+    expect(button.textContent).toBe('DeepSeek-V4-FlashMax')
+    expect(button.title).toBe('DeepSeek-V4-Flash · Max')
+    expect(select).toHaveBeenCalledExactlyOnceWith({
+      provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'max',
+    })
+  })
+
+  it.each(['model', 'provider'])('keeps Team beside the fallback while the selected %s is absent and restores it when the catalog returns', (removed) => {
+    const directory = createSnapshotStore(state())
+    renderSelect({ directory, team: true })
+    expect(screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash · High · Team' })).toBeTruthy()
+    act(() => {
+      directory.update((snapshot) => {
+        snapshot.groups = removed === 'provider' ? [] : snapshot.groups.map(group => ({ ...group, models: [] }))
+        snapshot.routable = false
+      })
+    })
+    const fallback = screen.getByRole('button', { name: '请选择模型 · Team' })
+    expect(fallback.textContent).toBe('请选择模型')
+    expect(fallback.title).toBe('请选择模型 · Team')
+    expect(fallback.querySelector('[data-icon="dsw-icon-agents-outline-regular"]')).not.toBeNull()
+    act(() => { directory.set(state()) })
+    expect(screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash · High · Team' })).toBeTruthy()
+  })
+
+  it('shows Team beside the fallback only after the model directory finishes loading', () => {
+    const directory = createSnapshotStore<ModelDirectoryState>(state({ current: null, groups: [], status: 'loading' }))
+    renderSelect({ directory, team: true })
+    const loading = screen.getByRole('button', { name: '正在加载模型…' })
+    expect(loading.textContent).toBe('正在加载模型…')
+    act(() => { directory.set(state({ current: null, groups: [], routable: false })) })
+    const fallback = screen.getByRole('button', { name: '请选择模型 · Team' })
+    expect(fallback.textContent).toBe('请选择模型')
   })
 })
 

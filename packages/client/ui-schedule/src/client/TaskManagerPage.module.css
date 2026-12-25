@@ -85,7 +85,7 @@
 }
 
 /* The first-level page title, on the Plugins page's own `pageTitle` step
-   (27px/34px/650, -0.02em): this page and that page are sibling first-level entries, so
+   (20px/28px/500): this page and that page are sibling first-level entries, so
    their titles share one size. The theme carries no size token for this step,
    which is why every first-level page states the same literal. */
 .pageHeading h1 {
@@ -93,10 +93,9 @@
   min-width: 0;
   max-width: 100%;
   margin: 0;
-  font-size: 27px;
-  line-height: 34px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
 }
 
 /* The Plugins toolbar: the heading's trailing group on its 16px gap. */
@@ -696,7 +695,28 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
-.createTitle { margin: 0; font: inherit; font-weight: 500; }
+/* Creation has no detail views, so its bar is the panel's title row: the page
+   heading's 28px top inset puts the title on the page title's row, no rule runs
+   under it, and without the strip's 44px minimum the scrolling region's lead-in
+   starts the form level with the list. */
+.createBar {
+  align-items: flex-start;
+  height: auto;
+  min-height: 0;
+  padding-top: 28px;
+  border-bottom: 0;
+}
+
+/* The same macOS frame clearance `.pageHeading` adds above that inset. */
+:global([data-platform='darwin']) .createBar {
+  padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
+}
+
+/* The title's one-line box (its 28px line and 2px padding on each side), so
+   the 28px close control stays on the first line when a translated title wraps. */
+.createBar .detailActions {
+  min-height: 32px;
+}
 
 .detailTabs {
   display: flex;

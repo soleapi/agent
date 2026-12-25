@@ -11,6 +11,7 @@
     "src/types.ts"
   ],
   "references": [
+    { "path": "../../llm/auxiliary-model" },
     { "path": "../../team/agent-team" },
     { "path": "../../skill/artifacts" },
     { "path": "../../skill/image-generation" },
@@ -30,7 +31,7 @@
       "path": "../../credentials/credentials"
     },
     {
-      "path": "../../context/file-reference"
+      "path": "../../context/file-reference/tsconfig.client.json"
     },
     {
       "path": "../../context/session-reference"

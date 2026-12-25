@@ -1,8 +1,8 @@
 /** Discover: search one plugin market index, read an entry's page, and install or update a version. */
 import { useCallback, useEffect, useId, useMemo, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
-  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCodeOutlineRegular, IconCopyOutlineRegular,
-  IconEllipsisOutlineRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular,
+  Button, FailureNotice, useRetryNotice, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCodeOutlineRegular,
+  IconCopyOutlineRegular, IconEllipsisOutlineRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular,
   IconRefreshOutlineRegular, IconSearchOutlineRegular,
   IconSlidersTwoOutlineRegular, IconWarningOutlineRegular, Input, Menu, Modal, Pill,
   PluginArtworkDefault, StateDot, Tag, Tooltip, writeClipboard,
@@ -792,6 +792,8 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
   const { query, value } = listing
   const [text, setText] = useState(query.text)
   const [menu, setMenu] = useState<OpenMenu>(null)
+  const { message, ...feedback } = useRetryNotice(listing.failure === null ? undefined : t(FAILURE_KEYS[listing.failure]),
+    listing.status === 'loading' || listing.status === 'more', face.retry)
   const [opened, setOpened] = useState<MarketListingEntry | null>(null)
   useEffect(() => {
     if (text === query.text) return undefined
@@ -920,19 +922,15 @@ function Browser({ state, listing, t, face, hooks, language, onInstall, onUpdate
           ))}
         </div>
       )}
-      {listing.failure === null ? null : (
-        <div className={css.failure}>
-          <p className={css.error} role="alert">
-            <StateDot state="error" />{t(FAILURE_KEYS[listing.failure])}
-          </p>
-          <Button variant="outline" size="sm" onClick={face.retry}>{t('retry')}</Button>
-        </div>
+      {message === undefined ? null : (
+        <FailureNotice message={message} retryLabel={t('retry')} {...feedback} />
       )}
       {value === null
-        ? listing.status === 'loading' ? <ListSkeleton label={t('loading')} /> : null
+        // Without a read to show, the page waits under the skeleton unless the read failed.
+        ? message === undefined ? <ListSkeleton label={t('loading')} /> : null
         : value.total === 0
           // Results are published together with the query they answer.
-          ? <p className={css.muted}>{t(unfiltered(listing.answered as DiscoverQuery) ? 'emptyIndex' : 'noMatches')}</p>
+          ? message === undefined && <p className={css.muted}>{t(unfiltered(listing.answered as DiscoverQuery) ? 'emptyIndex' : 'noMatches')}</p>
           : (
             <>
               <ul className={css.cards} aria-busy={busy}>
@@ -976,15 +974,12 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
     install({ spec: version.install.spec, title: entryTitle(entry, face), version: version.version })
   }, [install, face])
   let body: ReactNode
-  if (state.status === 'idle' || state.status === 'loading') {
+  const { message, ...feedback } = useRetryNotice(state.status === 'error' ? t('sourcesFailed') : undefined,
+    state.status === 'loading', props.reload)
+  if (message !== undefined) {
+    body = <FailureNotice message={message} retryLabel={t('retry')} {...feedback} />
+  } else if (state.status === 'idle' || state.status === 'loading') {
     body = <ListSkeleton label={t('loading')} />
-  } else if (state.status === 'error') {
-    body = (
-      <div className={css.failure}>
-        <p className={css.error} role="alert"><StateDot state="error" />{t('sourcesFailed')}</p>
-        <Button variant="outline" size="sm" onClick={props.reload}>{t('retry')}</Button>
-      </div>
-    )
   } else if (state.listing === null) {
     body = (
       <div className={css.empty}>

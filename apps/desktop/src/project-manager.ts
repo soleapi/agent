@@ -47,7 +47,7 @@ function workspaceFile(overrides: Readonly<Record<string, string>> = {}): string
     : `${CORE_BUILD_PACKAGE}@${coreBuildSpec.replace('file:./', 'file:')}`
   // The Feishu and Tencent Meeting connector CLIs are denied as in the repository workspace; the Feishu connector
   // downloads its binary itself when enabled.
-  return `packages:\n  - .\n\n${overrideSection}${WORKSPACE_SETTINGS}allowBuilds:\n  node-pty: true\n  koffi: true\n  fs-ext: true\n  ${JSON.stringify(coreBuildKey)}: true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n  '@larksuite/cli': false\n  '@tencentcloud/tmeet': false\n`
+  return `packages:\n  - .\n\n${overrideSection}${WORKSPACE_SETTINGS}allowBuilds:\n  node-pty: true\n  koffi: false\n  fs-ext: true\n  ${JSON.stringify(coreBuildKey)}: true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n  '@larksuite/cli': false\n  '@tencentcloud/tmeet': false\n`
 }
 
 function migrateProfileSettings(projectDir: string): void {

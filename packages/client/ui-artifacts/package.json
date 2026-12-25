@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-artifacts",
   "description": "Artifact panel with a board canvas and sandboxed frames, the artifact tool cards, and the Artifacts library page with its sidebar entry",
-  "version": "0.3.0-rc.4",
+  "version": "0.4.0-alpha.1",
   "publishConfig": {
     "access": "public"
   },

@@ -188,8 +188,8 @@ function VersionList({ list, checkedAt, t, busy, onUpdate }: {
 }
 
 /**
- * The Versions section of an updatable bundle's page. It checks once when the page opens and folds the newer versions
- * behind a summary row.
+ * Version information heading and optional update panel. An updatable bundle checks once when the page opens and folds
+ * the newer versions SoleAPI offers behind a summary row.
  */
 export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdate }: {
   readonly pkg: PackageView
@@ -205,7 +205,6 @@ export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdat
   const { name } = pkg
   const listsVersions = pkg.update === 'registry'
   useEffect(() => { if (listsVersions) onEnsure(name) }, [name, listsVersions, onEnsure])
-  if (!listsVersions) return null
   const done = check?.phase === 'done' ? check : undefined
   const summary = summaryOf(check, t)
   const refused = done?.list.status === 'refused' ? done.list : undefined
@@ -218,42 +217,45 @@ export function VersionSection({ pkg, check, t, busy, onEnsure, onCheck, onUpdat
     </span>
   )
   return (
-    <section className={`${css.detailSection} ${css.panel}`} data-plugin-versions>
+    <div className={css.versionOverview}>
       <div className={css.sectionHead}>
         <h4 className={css.sectionTitle}>{t('versionsTitle')}</h4>
         <span className={css.versionSpacer} />
-        {refused === undefined ? (
+        {listsVersions && refused === undefined ? (
           <Button variant="ghost" size="sm" icon={<IconRefreshOutlineRegular size={13} />} disabled={check?.phase !== 'done'} onClick={onCheck}>
             {t('versionsRecheck')}
           </Button>
         ) : null}
       </div>
-      <div className={css.versionPanel}>
-        {listed !== undefined && summary.newer > 0 ? (
-          <button type="button" className={css.versionSummary} aria-expanded={expanded} onClick={() => { setOpen(!open) }}>
-            <Glyph tone={summary.tone}>{summary.glyph}</Glyph>
-            {text}
-            <span className={css.versionSummaryEnd}>
-              {expanded ? t('versionsCollapse') : t('versionsNewerCount', { count: String(summary.newer) })}
-              <IconChevronDownOutlineRegular className={css.detailsChevron} aria-hidden="true" />
-            </span>
-          </button>
-        ) : (
-          <div className={css.versionSummary} role="status">
-            <Glyph tone={summary.tone}>{summary.glyph}</Glyph>
-            {text}
-            {refused === undefined ? null : (
+      {listsVersions && (
+        <div className={css.versionPanel}>
+          {listed !== undefined && summary.newer > 0 ? (
+            <button type="button" className={css.versionSummary} aria-expanded={expanded} onClick={() => { setOpen(!open) }}>
+              <Glyph tone={summary.tone}>{summary.glyph}</Glyph>
+              {text}
               <span className={css.versionSummaryEnd}>
-                <Button variant="outline" size="sm" onClick={onCheck}>{t('retry')}</Button>
+                {expanded && t('versionsCollapse')}
+                {!expanded && t('versionsNewerCount', { count: String(summary.newer) })}
+                <IconChevronDownOutlineRegular className={css.detailsChevron} aria-hidden="true" />
               </span>
-            )}
-          </div>
-        )}
-        {expanded && listed !== undefined && done !== undefined
-          ? <VersionList list={listed} checkedAt={done.checkedAt} t={t} busy={busy} onUpdate={onUpdate} />
-          : null}
-      </div>
-    </section>
+            </button>
+          ) : (
+            <div className={css.versionSummary} role="status">
+              <Glyph tone={summary.tone}>{summary.glyph}</Glyph>
+              {text}
+              {refused !== undefined && (
+                <span className={css.versionSummaryEnd}>
+                  <Button variant="outline" size="sm" onClick={onCheck}>{t('retry')}</Button>
+                </span>
+              )}
+            </div>
+          )}
+          {expanded && listed !== undefined && done !== undefined && (
+            <VersionList list={listed} checkedAt={done.checkedAt} t={t} busy={busy} onUpdate={onUpdate} />
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 

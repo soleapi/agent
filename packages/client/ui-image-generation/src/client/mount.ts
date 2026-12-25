@@ -19,7 +19,7 @@ import { ImageToolCard, type ImageToolCardInjected } from './ImageToolCard.tsx'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 
 /** Required Client services. */
-export const inject = ['remote', 'remote.imageGeneration', 'slots', 'locale', 'configForms']
+export const inject = ['remote', 'remote:imageGeneration', 'slots', 'locale', 'configForms']
 
 /** Main panel and sidebar entry id of the gallery. */
 export const GALLERY_PANEL = 'image-gallery' as MainPanelId

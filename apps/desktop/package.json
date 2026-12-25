@@ -1,13 +1,14 @@
 {
   "name": "@deepseek-ai/dsh-desktop",
   "description": "Electron desktop shell for a bundled dsh runtime and external plugins",
-  "version": "0.3.0-rc.4",
+  "version": "0.4.0-alpha.1",
   "private": true,
   "license": "MIT",
   "author": {
     "name": "SoleAPI"
   },
   "type": "module",
+  "desktopName": "soleapi-agent.desktop",
   "main": "lib/main.js",
   "scripts": {
     "build": "tsc-compat -b && pnpm run bundle",
@@ -38,7 +39,10 @@
     "package:linux:x64": "tsx scripts/package-target.ts linux-x64",
     "package:win:x64": "tsx scripts/package-target.ts win-x64",
     "package:win:x64:unsigned": "tsx scripts/package-target.ts win-x64 --unsigned",
-    "package:win:x64:dir": "tsx scripts/package-target.ts win-x64 --dir"
+    "package:win:x64:dir": "tsx scripts/package-target.ts win-x64 --dir",
+    "package:win:arm64": "tsx scripts/package-target.ts win-arm64",
+    "package:win:arm64:unsigned": "tsx scripts/package-target.ts win-arm64 --unsigned",
+    "package:win:arm64:dir": "tsx scripts/package-target.ts win-arm64 --dir"
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
@@ -83,11 +87,13 @@
     "vite": "^6.4.3",
     "@deepseek-ai/dsh-client-ui-theme": "workspace:*",
     "@deepseek-ai/dsh-client-shortcuts": "workspace:*",
+    "@deepseek-ai/dsh-subprocess": "workspace:*",
     "@deepseek-ai/dsh-atomic-write": "workspace:*",
     "@deepseek-ai/dsh-plugin-manager": "workspace:*",
     "zod": "4.6.6",
     "@deepseek-ai/dsh-util-file-drag": "workspace:*",
     "@deepseek-ai/dsh-client-ui-file-actions": "workspace:*",
+    "@deepseek-ai/dsh-credentials-local": "workspace:*",
     "@deepseek-ai/dsh-util-values": "workspace:*"
   }
 }

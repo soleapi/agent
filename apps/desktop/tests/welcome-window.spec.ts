@@ -68,6 +68,7 @@ describe('desktop welcome window', () => {
       expect(options.backgroundMaterial).toBe('acrylic')
       expect(options.titleBarOverlay).toMatchObject({ height: 42, symbolColor: '#F4F6FB' })
     } else {
+      expect(options).toMatchObject({ frame: false, autoHideMenuBar: true })
       expect(options.backgroundColor).toBe('#0A0E1A')
       expect(options.vibrancy).toBeUndefined()
       expect(options.backgroundMaterial).toBeUndefined()

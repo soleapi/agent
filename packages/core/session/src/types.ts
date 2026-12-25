@@ -16,6 +16,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import './retired-events.ts'
 
 export * from './surface.ts'
 
@@ -281,58 +282,6 @@ export type RequestHeaderReason = 'initial' | 'resume' | 'change' | 'series'
  */
 export interface SessionEventMap {
   /**
-   * Records that the DeepSeek session-log endpoint accepted one delivery through `throughSeq`. No plugin writes this
-   * event anymore; logs recorded before its removal, and the committed format migrations, still contain it.
-   */
-  'session-log-deepseek/delivery-accepted': {
-    /** Session identity the accepted delivery carried; inherited fork markers retain the parent's id. */
-    sessionId: SessionId
-    /** Accepted Session format generation; absence identifies version 0. */
-    sessionFormatVersion?: number
-    /** Last canonical event included in the accepted request. */
-    throughSeq: SessionSeq
-  }
-  /**
-   * One human remark about this session; log-only. No plugin writes this event anymore; logs recorded before its
-   * removal, and the committed format migrations, still contain it.
-   */
-  'feedback/record': {
-    /** Free-text remark with surrounding whitespace removed; never empty when present. */
-    readonly text?: string
-    /** Category the human filed the remark under. */
-    readonly category?: 'task-result' | 'instruction-following' | 'product-interaction' | 'service-stability'
-      | 'resource-cost' | 'security-privacy-permission' | 'other'
-  }
-  /**
-   * Secret-free auxiliary DeepSeek search request recorded before dispatch. No plugin writes this event anymore; logs
-   * recorded before its removal, and the committed format migrations, still contain it.
-   */
-  'web/deepseek-search-llm-request': {
-    /** Fully resolved Messages endpoint. */
-    readonly endpoint: string
-    /** `anthropic-version` header value. */
-    readonly apiVersion: string
-    /** Exact JSON body sent to the provider. */
-    readonly body: {
-      readonly model: string
-      readonly max_tokens: number
-      readonly messages: readonly [{
-        readonly role: 'user'
-        readonly content: readonly [{
-          readonly type: 'text'
-          readonly text: string
-        }]
-      }]
-      readonly tools: readonly [{
-        readonly type: 'web_search_20250305'
-        readonly name: 'web_search'
-        readonly max_uses: number
-      }]
-      /** Thinking mode for the auxiliary turn; absent means the request omitted the field. */
-      readonly thinking?: { readonly type: 'disabled' }
-    }
-  }
-  /**
    * Opens turn `turn` before the loop claims queued input or runs pre-step.
    * Rejection, empty input, cancellation, or failure may close it with no
    * step; otherwise the following identified `user/message` event or batch
@@ -477,6 +426,58 @@ export interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /**
+   * Records that the DeepSeek session-log endpoint accepted one delivery through `throughSeq`. No plugin writes this
+   * event anymore; logs recorded before its removal, and the committed format migrations, still contain it.
+   */
+  'session-log-deepseek/delivery-accepted': {
+    /** Session identity the accepted delivery carried; inherited fork markers retain the parent's id. */
+    sessionId: SessionId
+    /** Accepted Session format generation; absence identifies version 0. */
+    sessionFormatVersion?: number
+    /** Last canonical event included in the accepted request. */
+    throughSeq: SessionSeq
+  }
+  /**
+   * One human remark about this session; log-only. No plugin writes this event anymore; logs recorded before its
+   * removal, and the committed format migrations, still contain it.
+   */
+  'feedback/record': {
+    /** Free-text remark with surrounding whitespace removed; never empty when present. */
+    readonly text?: string
+    /** Category the human filed the remark under. */
+    readonly category?: 'task-result' | 'instruction-following' | 'product-interaction' | 'service-stability'
+      | 'resource-cost' | 'security-privacy-permission' | 'other'
+  }
+  /**
+   * Secret-free auxiliary DeepSeek search request recorded before dispatch. No plugin writes this event anymore; logs
+   * recorded before its removal, and the committed format migrations, still contain it.
+   */
+  'web/deepseek-search-llm-request': {
+    /** Fully resolved Messages endpoint. */
+    readonly endpoint: string
+    /** `anthropic-version` header value. */
+    readonly apiVersion: string
+    /** Exact JSON body sent to the provider. */
+    readonly body: {
+      readonly model: string
+      readonly max_tokens: number
+      readonly messages: readonly [{
+        readonly role: 'user'
+        readonly content: readonly [{
+          readonly type: 'text'
+          readonly text: string
+        }]
+      }]
+      readonly tools: readonly [{
+        readonly type: 'web_search_20250305'
+        readonly name: 'web_search'
+        readonly max_uses: number
+      }]
+      /** Thinking mode for the auxiliary turn; absent means the request omitted the field. */
+      readonly thinking?: { readonly type: 'disabled' }
+    }
+  }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */
