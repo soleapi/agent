@@ -165,6 +165,15 @@ it('pins another group, keeps the panel open, and closes the menu once the pin l
   expect(select).not.toHaveBeenCalled()
 })
 
+it('closes the group menu when the pointer chooses another model, and keeps the panel open', async () => {
+  const { select } = setup({ route: 'g2' })
+  pointerClick(groupRow())
+  await act(async () => { pointerClick(screen.getByRole('menuitemradio', { name: /^MiniMax/ })) })
+  expect(select).toHaveBeenCalledWith({ provider: 'soleapi', model: 'minimax' })
+  expect(sideMenu()).toBeNull()
+  expect(screen.getByRole('dialog')).not.toBeNull()
+})
+
 it('only closes the menu for the group already in use', () => {
   const { setRoute } = setup({ route: 'g2' })
   pointerClick(groupRow())

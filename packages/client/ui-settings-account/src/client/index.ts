@@ -12,6 +12,7 @@ import type { AccountUpdate, AccountDetails } from '@deepseek-ai/dsh-deepseek-ac
 import { authorizeUrlWithTheme } from './authorize-url.ts'
 import { BrowserLogin } from './browser-login.ts'
 import { AccountMenu } from './AccountMenu.tsx'
+import { EndpointRow, type AccountSettings, type EndpointRowInjected } from './EndpointRow.tsx'
 import { AccountSection, type AccountSnapshot, type AccountSectionInjected } from './AccountSection.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type AccountKey } from './locales.ts'
 import { AccountAvatarLoader } from './account-avatar.ts'
@@ -34,6 +35,9 @@ declare module '@deepseek-ai/cordis' {
     }
   }
 }
+
+/** Host settings entry of the account plugin. */
+const ACCOUNT_NS = 'deepseek-account'
 
 /** Services required by account settings; `uiResponsive` owns the desktop introduction's `useMediaQuery` prop. */
 export const inject = [
@@ -196,6 +200,19 @@ export function apply(ctx: Context): void {
       throw result.error
     },
   }
+  const endpoint = ctx.configForms.get<AccountSettings>(ACCOUNT_NS)
+  const endpointFace: EndpointRowInjected = {
+    hooks: { endpoint },
+    listEndpoints: async () => {
+      const result = await ctx.remote.account.listEndpoints()
+      if (!result.ok) throw new Error('account endpoints failed')
+      return result.value
+    },
+    selectEndpoint: id => endpoint.set('endpoint', id),
+  }
+  ctx.effect(() => ctx.configForms.whileServed([ACCOUNT_NS], () => ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+    name: 'settings.general.item', id: 'soleapi-endpoint', order: 50, locale: 'settings.account', inject: () => endpointFace,
+  }, EndpointRow))), 'account: endpoint row')
   ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.launcher', () => ctx.slots.register({
     name: 'settings.launcher', locale: 'settings.account', inject: () => operations,
   }, AccountMenu)))

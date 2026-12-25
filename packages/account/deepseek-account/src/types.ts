@@ -103,6 +103,14 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+/** One address the site publishes for model requests. */
+export interface AccountEndpoint {
+  /** Name an administrator gave it on the site. */
+  name: string
+  /** Origin, without a path or trailing slash. */
+  url: string
+}
+
 /**
  * The account credential released for one request destination, as the request
  * carries it. Host-only: it holds the token and never crosses the Remote.

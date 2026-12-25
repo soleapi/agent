@@ -85,6 +85,20 @@ export function catalogReasoningEfforts(provider: string, id: string): PiAiReaso
 }
 
 /**
+ * How the installed catalog says one Anthropic model takes its reasoning setting, in profile form, so a gateway
+ * route that serves the same model sends what the vendor's own route would.
+ * @param id - the vendor's model id.
+ * @returns whether the model takes an effort level instead of a token budget and whether it accepts `temperature`,
+ *   or undefined when the catalog lists no model by the id.
+ */
+export function catalogAnthropicThinking(id: string): { forceAdaptiveThinking: boolean; supportsTemperature: boolean } | undefined {
+  const model = catalogModels('anthropic').get(id)
+  if (model === undefined) return undefined
+  const compat = (model as Model<'anthropic-messages'>).compat
+  return { forceAdaptiveThinking: compat?.forceAdaptiveThinking === true, supportsTemperature: compat?.supportsTemperature !== false }
+}
+
+/**
  * Resolve transcript update modes from the exact model's protocol capabilities.
  * @param model - Materialized pi-ai model, including catalog compatibility flags.
  * @returns Update modes consumed by prompt admission and tool-history projection.

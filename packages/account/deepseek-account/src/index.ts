@@ -3,13 +3,16 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypt
 import type { ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { promises as streamPromises } from 'node:stream'
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
+// Type-only: the Loader's `loader/volatile-update` event.
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
-import type { AccountDetails, AccountRequestCredential, AccountView, AccountUpdate, SignInAttemptId, SignInAttemptView } from './types.ts'
+import type { AccountDetails, AccountRequestCredential, AccountView, AccountEndpoint, AccountUpdate, SignInAttemptId, SignInAttemptView } from './types.ts'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import type { AuthorizationSession } from '@deepseek-ai/dsh-authorization'
+import { EndpointList } from './endpoints.ts'
 import { exchangeSoleapi, soleapiConsent, soleapiGrant, readSoleapiUsage, revokeSoleapi } from './soleapi.ts'
 import { AccountUnauthorizedError, PlatformAuthError, platformOrigin, loginOrigin } from './protocol.ts'
 
@@ -22,6 +25,10 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'deepseek-account/signed-out'(): void
+    /** Settings selected another endpoint, or the site changed its list; {@link DeepSeekAccount.endpointFor} already follows it.
+     * @mode emit
+     */
+    'deepseek-account/endpoint-updated'(): void
   }
 }
 
@@ -31,8 +38,15 @@ const KEY = credentialKey('soleapi-agent', 'account')
 
 /** Deployment site and request deadlines. */
 export interface Config {
-  /** SoleAPI site origin serving browser consent, the account API, and inference. */
+  /** SoleAPI site origin serving browser consent, the account API, and the list of endpoints for model requests. */
   platformOrigin?: string
+  /**
+   * URL of the published endpoint model requests are sent to; empty, or an endpoint the site no longer lists, follows the
+   * site's default. Settings changes it without remounting.
+   */
+  endpoint?: string
+  /** Age at which the site's endpoint list is read again. */
+  endpointRefreshMs?: number
   /** Allow HTTP only on loopback for local development sites. */
   allowLoopbackHttp?: boolean
   /** Deadline for each account HTTP request. */
@@ -42,9 +56,15 @@ export interface Config {
   /** Upper bound for the entire local attempt. */
   attemptTimeoutMs?: number
 }
+/** Deployment choices after defaults; `endpoint` follows Settings writes. */
+interface ResolvedConfig extends Required<Omit<Config, 'endpoint'>> {
+  endpoint: Volatile<string>
+}
 /** Validated deployment choices. */
-const Config = Schema.object({
+const Config: Schema<Config, ResolvedConfig> = Schema.object({
   platformOrigin: Schema.string().default('https://soleapi.com'),
+  endpoint: Schema.string().default('').volatile(),
+  endpointRefreshMs: Schema.number().min(1_000).max(86_400_000).default(600_000),
   allowLoopbackHttp: Schema.boolean().default(false),
   requestTimeoutMs: Schema.number().min(1).max(120_000).default(30_000),
   balanceTimeoutMs: Schema.number().min(1).max(120_000).default(30_000),
@@ -68,6 +88,8 @@ export class DeepSeekAccount extends TypertRemoteService {
   static inject = ['credentials', 'authorization']
   static Config = Config
   private readonly origin: string
+  private readonly endpoint: Volatile<string>
+  private readonly endpointList: EndpointList
   private expirationTimer: ReturnType<typeof setTimeout> | undefined
   private readonly requestTimeout: number
   private readonly balanceTimeout: number
@@ -83,14 +105,24 @@ export class DeepSeekAccount extends TypertRemoteService {
   private closed = false
   private removing: Promise<AccountView> | undefined
 
-  /** @param ctx - Host with authorization and credentials services. @param config - deployment options. */
-  constructor(ctx: Context, config: Config = {}) {
+  /** @param ctx - Host with authorization and credentials services. @param config - deployment options resolved by `Config`. */
+  constructor(ctx: Context, config: ResolvedConfig) {
     super(ctx, 'deepseekAccount', { namespace: 'account' })
-    const resolved = Config(config)
-    this.origin = platformOrigin(resolved.platformOrigin, resolved.allowLoopbackHttp)
-    this.requestTimeout = resolved.requestTimeoutMs
-    this.balanceTimeout = resolved.balanceTimeoutMs
-    this.attemptTimeout = resolved.attemptTimeoutMs
+    // Cordis resolves the config with `Config`; resolving again would detach `endpoint` from Settings updates.
+    this.origin = platformOrigin(config.platformOrigin, config.allowLoopbackHttp)
+    this.endpoint = config.endpoint
+    this.endpointList = new EndpointList({
+      site: this.origin, allowLoopbackHttp: config.allowLoopbackHttp,
+      requestTimeoutMs: config.requestTimeoutMs, refreshMs: config.endpointRefreshMs,
+      changed: () => { ctx.emit('deepseek-account/endpoint-updated') },
+    }, this.logoutLifetime.signal)
+    this.endpointList.persist(ctx)
+    this.requestTimeout = config.requestTimeoutMs
+    this.balanceTimeout = config.balanceTimeoutMs
+    this.attemptTimeout = config.attemptTimeoutMs
+    ctx.on('loader/volatile-update', (paths) => {
+      if (paths.some(path => path[0] === 'endpoint')) ctx.emit('deepseek-account/endpoint-updated')
+    })
     ctx.authorization.registerFlow({
       key: KEY, label: 'SoleAPI', methods: [{ id: 'browser', label: 'SoleAPI' }],
       run: (session) => {
@@ -265,14 +297,32 @@ export class DeepSeekAccount extends TypertRemoteService {
   }
 
   /**
-   * Resolve a credential only for the inference origin allowed by the provider.
+   * Resolve where a provider configured for `site` sends its model requests. Host-only.
+   * @param site - SoleAPI origin the provider is configured with.
+   * @returns the endpoint selected in Settings, or the site's default, when `site` is this account's site; otherwise `site`.
+   */
+  async endpointFor(site: string): Promise<string> {
+    return site === this.origin ? await this.endpointList.resolve(this.endpoint.get()) : site
+  }
+
+  /**
+   * List the endpoints the site publishes for model requests.
+   * @returns the site's list in its order, the default first; empty when the site configures none.
+   */
+  @Remote
+  async listEndpoints(): Promise<AccountEndpoint[]> {
+    return [...await this.endpointList.current()]
+  }
+
+  /**
+   * Resolve a credential only for the site and the endpoints it published.
    * @param url - actual request destination or API base URL.
    * @returns stored token, or undefined for other origins or a signed-out account.
    */
   private async resolveToken(url: string): Promise<string | undefined> {
     if (this.closed || this.removing !== undefined) return undefined
     const destination = new URL(url)
-    if (destination.origin !== this.origin || destination.username || destination.password) return undefined
+    if (!this.endpointList.accepts(destination.origin) || destination.username || destination.password) return undefined
     const record = await this.ctx.credentials.readRecord(KEY)
     if (record === undefined) return undefined
     if (record.kind !== 'grant') throw new PlatformAuthError('storage')

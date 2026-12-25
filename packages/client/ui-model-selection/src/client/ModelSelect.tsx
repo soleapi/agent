@@ -1,15 +1,16 @@
 /**
  * ModelSelect: the composer's named model seat (`conversation.input.model`).
  * One panel shows every choice at once: a model search field (catalogs above
- * four entries), the model list, whose rows carry the model's company tile,
+ * four entries), the model list, whose rows carry the model's company logo,
  * its price multiplier, and its company name, the reasoning effort levels as
  * one segmented row, the current model's group, whose choices open in a menu
  * beside the panel so the panel keeps its height, then the session options
  * plugins add. The trigger shows the model name and the
  * effort in the caption tone.
- * Choosing a model closes the panel; choosing an effort level or a group keeps
- * it open. The search field keeps focus while ↑/↓ cycle the highlighted model
- * and Enter accepts it; elsewhere ↑/↓ move between rows, ←/→ between effort
+ * Choosing a model with the pointer keeps the panel open, so the effort levels
+ * and the group of the new model can be set next; choosing one with the keyboard
+ * closes it. Choosing an effort level or a group keeps it open. The search
+ * field keeps focus while ↑/↓ cycle the highlighted model and Enter accepts it; elsewhere ↑/↓ move between rows, ←/→ between effort
  * levels, and Tab between sections without leaving the panel. → or Enter on
  * the group opens its menu, where ↑/↓ move and ←, Escape, or Tab return to
  * the group row. Escape closes the group menu or leaves a plugin detail pane
@@ -63,7 +64,7 @@ const MAIN_PANE: Pane = { kind: 'main' }
  * root button of a detail pane just left, or, once a choice that keeps the
  * panel open settles, the search field or the control the keyboard chose with.
  */
-type FocusIntent = 'enter' | 'search' | 'effort' | 'route' | ModelMenuPaneRef
+type FocusIntent = 'enter' | 'search' | 'model' | 'effort' | 'route' | ModelMenuPaneRef
 
 /** Width and tallest height of the group menu beside the panel. */
 const FLYOUT_WIDTH = 220
@@ -117,6 +118,7 @@ const OFF_HIDDEN_PROVIDERS: ReadonlySet<string> = new Set(['deepseek-account', '
  */
 function intentTarget(intent: Exclude<FocusIntent, 'enter'>, menu: HTMLElement | null, search: HTMLInputElement | null): HTMLElement | null | undefined {
   if (intent === 'search') return search
+  if (intent === 'model') return menu?.querySelector<HTMLElement>('[data-model-menu-model][aria-checked="true"]:not([disabled])')
   if (intent === 'effort') return menu?.querySelector<HTMLElement>('[data-model-menu-effort][aria-checked="true"]:not([disabled])')
   if (intent === 'route') return menu?.querySelector<HTMLElement>('[data-model-menu-cell="route"]:not([disabled])')
   return Array.from(menu?.querySelectorAll<HTMLButtonElement>('[data-model-menu-pane]') ?? [])
@@ -313,7 +315,7 @@ export function ModelSelect(
     const intent = focusIntent.current ?? (changedSearchMode && pane.kind === 'main' ? 'enter' : null)
     if (!open || intent === null) return
     // Settled selections wait until the rows they disabled accept focus again.
-    if ((intent === 'search' || intent === 'effort' || intent === 'route') && (busy || pendingRoute !== null)) return
+    if (typeof intent === 'string' && intent !== 'enter' && (busy || pendingRoute !== null)) return
     focusIntent.current = null
     const menu = menuRef.current
     if (intent === 'enter') {
@@ -486,7 +488,7 @@ export function ModelSelect(
     if (inSearch && event.key === 'Enter') {
       event.preventDefault()
       const highlighted = visibleModels[activeModelIndex]
-      if (!busy && highlighted !== undefined) choose(highlighted)
+      if (!busy && highlighted !== undefined) choose(highlighted, false)
       return
     }
     // Tab walks the sections and keeps the browser's traversal out while the panel is open.
@@ -537,7 +539,7 @@ export function ModelSelect(
    * the keyboard chose with. A control the choice disables cannot hold focus
    * meanwhile, so the trigger holds it, without a ring.
    */
-  const settleFocus = (control: 'effort' | 'route'): void => {
+  const settleFocus = (control: 'model' | 'effort' | 'route'): void => {
     const active = document.activeElement
     if (active === searchRef.current && searchRef.current !== null) {
       focusIntent.current = 'search'
@@ -549,25 +551,27 @@ export function ModelSelect(
     triggerRef.current?.focus()
   }
 
-  /** Send a selection; a model closes the panel once it lands, an effort level keeps it open. */
-  const submit = (selection: ModelSelection, keepOpen: boolean): void => {
+  /** Send a selection; the panel closes once it lands, unless `keepOpen` names the control that made the choice. */
+  const submit = (selection: ModelSelection, keepOpen?: 'model' | 'effort'): void => {
     lastActionRef.current = 'select'
-    if (keepOpen) {
-      settleFocus('effort')
+    if (keepOpen !== undefined) {
+      settleFocus(keepOpen)
     } else {
       // Disabled rows cannot retain focus while a selection is pending.
       setSelectionFocus(true)
       triggerRef.current?.focus()
     }
-    void select(selection).then((result) => { settleSelection(result, keepOpen) })
+    void select(selection).then((result) => { settleSelection(result, keepOpen !== undefined) })
   }
 
-  const choose = (selection: ModelSelection): void => {
+  const choose = (selection: ModelSelection, keepOpen: boolean): void => {
+    // The group menu lists the choices of the model in use.
+    setRoutesFlyout(null)
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
-      closeAfterSelection()
+      if (!keepOpen) closeAfterSelection()
       return
     }
-    submit(selection, false)
+    submit(selection, keepOpen ? 'model' : undefined)
   }
 
   const chooseEffort = (effort: string | undefined): void => {
@@ -576,7 +580,7 @@ export function ModelSelect(
       provider: state.current.provider,
       model: state.current.model,
       ...effort === undefined ? {} : { reasoningEffort: effort },
-    }, true)
+    }, 'effort')
   }
 
   type Choice = (typeof choices)[number]
@@ -702,6 +706,7 @@ export function ModelSelect(
         ref={(node) => { modelRefs.current[index] = node }}
         type="button"
         role="menuitemradio"
+        data-model-menu-model=""
         aria-checked={selected}
         id={`${id}-model-${index}`}
         tabIndex={showSearch || index !== activeModelIndex ? -1 : 0}
@@ -715,9 +720,14 @@ export function ModelSelect(
         key={`${group.id}\u0000${model.id}`}
         title={model.name}
         disabled={busy}
-        onClick={() => { choose({ provider: group.id, model: model.id }) }}
+        // A keyboard activation reports no clicks.
+        onClick={(event) => { choose({ provider: group.id, model: model.id }, event.detail !== 0) }}
       >
-        <span className={css.tile} style={tile} aria-hidden="true">{modelInitial(model)}</span>
+        <span className={css.tile} style={tile} aria-hidden="true">
+          {vendor === undefined
+            ? modelInitial(model.name)
+            : <svg className={css.mark} viewBox="0 0 24 24"><path d={vendor.mark} fill="currentColor" /></svg>}
+        </span>
         <span className={css.optionCopy}>
           <span className={css.modelName}>{renderModelLabel(group.provider, model, 'option', selected)}</span>
         </span>

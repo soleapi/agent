@@ -1,7 +1,7 @@
 /** Model group pins: catalog routes, the Settings write, and the group header each request carries. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createVolatile, updateVolatile, type Volatile } from '@deepseek-ai/cosmokit'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { WebSearchProvider } from '@deepseek-ai/dsh-web'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import * as soleapi from '../src/index.ts'
@@ -25,6 +25,7 @@ const CATALOG = {
 afterEach(() => { vi.unstubAllGlobals() })
 
 async function mount(modelGroups: Record<string, string> = {}) {
+  const endpoint = { origin: ORIGIN }
   const requests: { url: string; groups: string | null }[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input)
@@ -37,7 +38,9 @@ async function mount(modelGroups: Record<string, string> = {}) {
   await ctx.plugin(LlmRuntime)
   class Account extends Service {
     constructor(inner: Context) { super(inner, 'deepseekAccount') }
-    resolveRequestCredential() {
+    endpointFor() { return Promise.resolve(endpoint.origin) }
+    resolveRequestCredential(url: string) {
+      expect([ORIGIN, endpoint.origin]).toContain(new URL(url).origin)
       return Promise.resolve({ headers: { authorization: 'Bearer sole_oat_test' }, revoked: new AbortController().signal, reject: async () => {} })
     }
   }
@@ -79,7 +82,7 @@ async function mount(modelGroups: Record<string, string> = {}) {
     await search!.search({ query: 'q', llm: { provider: 'soleapi', model } })
     return requests.at(-1)!.groups
   }
-  return { ctx, update, requests, searchGroups }
+  return { ctx, update, requests, searchGroups, endpoint }
 }
 
 it('lists groups to choose between and pins one through Settings, renaming the model and routing its requests', async () => {
@@ -125,4 +128,25 @@ it('announces a pin edited in the settings document', async () => {
   expect(updated).not.toHaveBeenCalled()
   ctx.emit('loader/volatile-update', [['modelGroups']])
   expect(updated).toHaveBeenCalledWith('soleapi')
+})
+
+it('reads the catalog and sends requests at the endpoint selected in Settings, without a restart', async () => {
+  const { ctx, requests, searchGroups, endpoint } = await mount()
+  await searchGroups('opus')
+  expect(requests.every(request => request.url.startsWith(`${ORIGIN}/`))).toBe(true)
+  requests.length = 0
+  endpoint.origin = 'https://direct.example'
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  ctx.emit('deepseek-account/endpoint-updated')
+  expect(updated).toHaveBeenCalledWith('soleapi')
+  await searchGroups('opus')
+  try {
+    for await (const _chunk of ctx.llm.stream({
+      provider: 'soleapi', model: 'opus',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })) { /* The fixture answers without a stream; only the destination matters. */ }
+  } catch { /* The unreadable answer may also reject the stream; the request is already recorded. */ }
+  expect([...new Set(requests.map(request => new URL(request.url).pathname))].sort()).toEqual(['/v1/agent/models', '/v1/messages'])
+  expect(requests.every(request => request.url.startsWith('https://direct.example/'))).toBe(true)
 })

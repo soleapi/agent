@@ -95,6 +95,16 @@
   min-height: 28px;
 }
 
+.previewToggle {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.previewToggle[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+
 .liveFile {
   display: flex;
   align-items: baseline;

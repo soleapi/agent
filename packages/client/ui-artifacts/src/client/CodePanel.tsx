@@ -140,7 +140,7 @@ export function CodePanel({ version, files, history, load, save, onEditing, t }:
           ))}
         </select>
         {save !== undefined && editing === null && compare.state === 'off' && (
-          <Button size="sm" variant="toolbar" onClick={startEdit}>{t('edit')}</Button>
+          <Button size="sm" variant="outline" onClick={startEdit}>{t('edit')}</Button>
         )}
         {editing !== null && (
           <>

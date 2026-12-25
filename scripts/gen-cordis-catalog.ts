@@ -1122,6 +1122,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   AccountNotification: 'account.md',
   AccountNotificationAction: 'account.md',
   AccountNotificationEvent: 'account.md',
+  AccountEndpoint: 'account.md',
   AccountRequestCredential: 'account.md',
   ChatHistoryExportAccess: 'account.md',
   AccountUserId: 'account.md',

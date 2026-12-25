@@ -18,6 +18,8 @@ import ImageGeneration, { GALLERY_FILE_PATH } from '../src/index.ts'
 import { png } from './fixtures.ts'
 
 const ORIGIN = 'https://soleapi.example'
+/** Endpoint the account selected for {@link ORIGIN}: gateway requests go here, the public catalog stays on the site. */
+const ENDPOINT = 'https://api.soleapi.example'
 const TOOLS = ['generate_image', 'list_image_models']
 const CATALOG = { code: 0, data: { list: [
   { canonicalName: 'gpt-image-2.6-sunburst', displayName: 'GPT-Image-2.6 Sunburst', providerFamily: 'openai',
@@ -84,8 +86,9 @@ async function harness(script: StreamChunk[][], options: HarnessOptions = {}) {
   const reject = vi.fn(async () => {})
   class Account extends Service {
     constructor(inner: Context) { super(inner, 'deepseekAccount') }
+    endpointFor(site: string) { return Promise.resolve(site === ORIGIN ? ENDPOINT : site) }
     resolveRequestCredential(url: string) {
-      expect(url.startsWith(ORIGIN)).toBe(true)
+      expect(url.startsWith(ENDPOINT)).toBe(true)
       return Promise.resolve(options.signedIn === false ? undefined
         : { headers: { authorization: 'Bearer sole_oat_test' }, revoked: new AbortController().signal, reject })
     }
@@ -131,7 +134,7 @@ describe('image generation', () => {
     expect(declared(adapter.requests[0])).toEqual([])
     expect(declared(adapter.requests[1])).toEqual(TOOLS)
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ url: `${ORIGIN}/v1/images/generations`, authorization: 'Bearer sole_oat_test' })
+    expect(calls[0]).toMatchObject({ url: `${ENDPOINT}/v1/images/generations`, authorization: 'Bearer sole_oat_test' })
     expect(JSON.parse(calls[0]?.body as string)).toEqual({ model: 'gpt-image-2.6-sunburst', prompt: 'a red fox', n: 1, stream: true, size: '2560x1440' })
     const images = await ctx.imageGeneration.gallery.list()
     expect(images).toHaveLength(1)
@@ -162,7 +165,7 @@ describe('image generation', () => {
     })
     adapter.script.push(call('generate_image', { prompt: 'make it blue', model: 'gemini-3.1-flash-image', reference_images: [first!.id, 'photo.png'] }), done)
     await turn(agent)
-    expect(calls.at(-1)?.url).toBe(`${ORIGIN}/v1beta/models/gemini-3.1-flash-image:generateContent`)
+    expect(calls.at(-1)?.url).toBe(`${ENDPOINT}/v1beta/models/gemini-3.1-flash-image:generateContent`)
     const parts = (JSON.parse(calls.at(-1)?.body as string) as { contents: { parts: object[] }[] }).contents[0]!.parts
     expect(parts).toEqual([
       { inlineData: { mimeType: 'image/png', data: Buffer.from(png(16, 9)).toString('base64') } },
@@ -252,7 +255,7 @@ describe('image generation', () => {
     // The settings service keys page policies by the owner's own fiber; compare identities, since printing a Fiber walks Context proxies.
     expect(Object.is((owner as Fiber).ctx.fiber, live.fiber.ctx.fiber)).toBe(true)
     await turn(agent)
-    expect(calls.at(-1)?.url).toBe(`${ORIGIN}/v1/images/generations`)
+    expect(calls.at(-1)?.url).toBe(`${ENDPOINT}/v1/images/generations`)
     await live.update({ defaultModel: 'gemini-3.1-flash-image' })
     const gemini = Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: Buffer.from(png(2, 2)).toString('base64') } }] } }] })
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -264,7 +267,7 @@ describe('image generation', () => {
     adapter.script.push(call('list_image_models'), call('generate_image', { prompt: 'second' }), done)
     await turn(agent)
     expect(results(adapter.requests.at(-2)).at(-1)).toContain('Default model: gemini-3.1-flash-image')
-    expect(calls.at(-1)?.url).toBe(`${ORIGIN}/v1beta/models/gemini-3.1-flash-image:generateContent`)
+    expect(calls.at(-1)?.url).toBe(`${ENDPOINT}/v1beta/models/gemini-3.1-flash-image:generateContent`)
     expect((await ctx.imageGeneration.gallery.list())[0]).toMatchObject({ prompt: 'second', model: 'gemini-3.1-flash-image' })
   })
 

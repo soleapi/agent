@@ -103,7 +103,7 @@ export type {
   PiAiReasoningEfforts,
   PiAiThinkingFormat,
 } from './catalog.ts'
-export { catalogReasoningEfforts } from './models.ts'
+export { catalogAnthropicThinking, catalogReasoningEfforts } from './models.ts'
 
 /** Configuration for one pi-ai provider route; the `providers` dict key IS the route. */
 export interface PiAiProviderProfile {

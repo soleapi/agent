@@ -1,6 +1,6 @@
 /** Transcript card of one `artifact_create` or `artifact_edit` call. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconEyeOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
@@ -351,7 +351,10 @@ export function ArtifactToolCard(props: ArtifactToolCardProps) {
           <div className={css.liveHead}>
             <TextShimmer active>{heading}</TextShimmer>
             {(session !== undefined || !editing && progress.entry !== undefined) && (
-              <Button size="sm" variant="toolbar" aria-pressed={previewing} onClick={togglePreviewing}>{t('livePreview')}</Button>
+              <Button size="sm" variant="outline" className={css.previewToggle} icon={<IconEyeOutlineRegular size={14} />}
+                aria-pressed={previewing} onClick={togglePreviewing}>
+                {t('livePreview')}
+              </Button>
             )}
           </div>
           {session !== undefined && <TeamProgress session={session} classes={TEAM} t={t} />}

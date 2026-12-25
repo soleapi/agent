@@ -38,6 +38,7 @@ export const inject = ['llm']
 export function apply(ctx: Context): void {
   ctx.llm.registerAdapter(['image-generation-mock'], new ScriptedAdapter())
   ctx.provide('deepseekAccount', {
+    endpointFor: async (site: string) => site,
     resolveRequestCredential: async (url: string) => url.startsWith(process.env.DSH_SOLEAPI_ORIGIN ?? '\0')
       ? { headers: { authorization: 'Bearer sole_oat_fixture' }, revoked: new AbortController().signal, reject: async () => {} }
       : undefined,

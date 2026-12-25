@@ -312,7 +312,7 @@
   cursor: default;
 }
 
-/* The company tile: its letter on its color, a neutral fill for an unknown company. */
+/* The company tile: its logo on its color; an unknown company gets the model's first letter on a neutral fill. */
 .tile {
   display: grid;
   flex: none;
@@ -327,6 +327,11 @@
   font-size: 12px;
   line-height: 1;
   font-weight: 600;
+}
+
+.mark {
+  width: 14px;
+  height: 14px;
 }
 
 .option:disabled .tile {

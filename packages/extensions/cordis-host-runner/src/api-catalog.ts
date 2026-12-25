@@ -1324,6 +1324,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'balance outcome, or null if signed out or the grant changed during the query.',
       },
       {
+        signature: 'async endpointFor(site: string): Promise<string>',
+        description: 'Resolve where a provider configured for `site` sends its model requests. Host-only.',
+        parameters: [{ name: 'site', description: 'SoleAPI origin the provider is configured with.' }],
+        returns: 'the endpoint selected in Settings, or the site\'s default, when `site` is this account\'s site; otherwise `site`.',
+      },
+      {
+        signature: '@Remote async listEndpoints(): Promise<AccountEndpoint[]>',
+        description: 'List the endpoints the site publishes for model requests.',
+        parameters: [],
+        returns: 'the site\'s list in its order, the default first; empty when the site configures none.',
+      },
+      {
         signature: 'async resolveRequestCredential(url: string): Promise<AccountRequestCredential | undefined>',
         description: 'Release the account credential for one request to `url` as the request carries it, together with its invalidation, which runs on the account service mounted when it is called, and the signal this service aborts when it signs out of that credential. Host-only.',
         parameters: [{ name: 'url', description: 'actual request destination or API base URL.' }],
@@ -6666,6 +6678,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'event', description: 'Session, operation, target, input route and request completion.' }],
   },
   {
+    name: 'deepseek-account/endpoint-updated',
+    mode: 'emit',
+    signature: '\'deepseek-account/endpoint-updated\'(): void',
+    summary: 'Settings selected another endpoint, or the site changed its list; DeepSeekAccount.endpointFor already follows it.',
+    description: 'Settings selected another endpoint, or the site changed its list; DeepSeekAccount.endpointFor already follows it.',
+    parameters: [],
+  },
+  {
     name: 'deepseek-account/session-expired',
     mode: 'emit',
     signature: '\'deepseek-account/session-expired\'(): void',
@@ -7296,6 +7316,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'AccountDetails',
     declaration: 'export interface AccountDetails {\n    readonly profile: {\n        readonly status: \'ready\';\n        readonly value: AccountProfile;\n    } | {\n        readonly status: \'failed\';\n    };\n    readonly balance: {\n        readonly status: \'ready\';\n        readonly value: readonly AccountWallet[];\n        readonly soleapiUsage?: SoleapiUsage;\n    } | {\n        readonly status: \'failed\';\n    };\n}',
+  },
+  {
+    name: 'AccountEndpoint',
+    declaration: 'export interface AccountEndpoint {\n    name: string;\n    url: string;\n}',
   },
   {
     name: 'AccountLinks',

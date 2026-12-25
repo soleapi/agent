@@ -11,6 +11,7 @@ import type { OwnerOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ModelDirectoryState } from '../src/client/directory.ts'
 import { ModelSelect } from '../src/client/ModelSelect.tsx'
 import css from '../src/client/ModelSelect.module.css'
+import { modelVendor } from '../src/client/vendor.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -442,27 +443,30 @@ describe('ModelSelect panel', () => {
     expect(trigger().querySelector(`.${css.multiplier}`)).toBeNull()
     fireEvent.click(trigger())
     const tile = (row: HTMLElement) => row.querySelector<HTMLElement>(`.${css.tile}`)!
+    const check = (row: HTMLElement) => row.querySelector<HTMLElement>(`.${css.check}`)!
     const vendor = (row: HTMLElement) => row.querySelector<HTMLElement>(`.${css.vendor}`)
 
     const claude = screen.getByRole('menuitemradio', { name: 'Claude Opus' })
-    expect(tile(claude).textContent).toBe('C')
+    expect(tile(claude).textContent).toBe('')
+    expect(tile(claude).querySelector('path')?.getAttribute('d')).toBe(modelVendor({ id: 'claude', name: '' })?.mark)
     expect(tile(claude).getAttribute('aria-hidden')).toBe('true')
     expect(tile(claude).style.getPropertyValue('--dsh-model-tile')).toBe('#d97757')
     expect(vendor(claude)?.textContent).toBe('Anthropic')
     expect(vendor(claude)?.getAttribute('aria-hidden')).toBe('true')
     expect(claude.className.split(' ')).not.toContain(css.selected)
-    expect(claude.querySelector('svg')).toBeNull()
+    expect(check(claude).querySelector('svg')).toBeNull()
 
     const minimax = screen.getByRole('menuitemradio', { name: 'MiniMax ×0.6' })
-    expect(tile(minimax).textContent).toBe('M')
+    expect(tile(minimax).querySelector('path')?.getAttribute('d')).toBe(modelVendor({ id: 'minimax', name: '' })?.mark)
     expect(vendor(minimax)?.textContent).toBe('MiniMax')
     expect(minimax.querySelector('[data-model-id="minimax"]')?.textContent).toBe('MiniMax ×0.6')
     expect(minimax.querySelector(`.${css.multiplier}`)?.textContent).toBe('×0.6')
     expect(minimax.className.split(' ')).toContain(css.selected)
-    expect(minimax.querySelector('svg')).not.toBeNull()
+    expect(check(minimax).querySelector('svg')).not.toBeNull()
 
     const mystery = screen.getByRole('menuitemradio', { name: 'mystery 2' })
     expect(tile(mystery).textContent).toBe('M')
+    expect(tile(mystery).querySelector('svg')).toBeNull()
     expect(tile(mystery).style.getPropertyValue('--dsh-model-tile')).toBe('')
     expect(vendor(mystery)).toBeNull()
     expect(tile(screen.getByRole('menuitemradio', { name: '***' })).textContent).toBe('')
@@ -470,7 +474,7 @@ describe('ModelSelect panel', () => {
 })
 
 describe('ModelSelect model choice', () => {
-  it('spins on the trigger and the chosen row until the selection lands, then closes to the trigger without a ring', async () => {
+  it('spins on the trigger and the chosen row until the selection lands, then closes to the trigger without a ring after a keyboard choice', async () => {
     const directory = createSnapshotStore(state({ groups: twoModels() }))
     const { select, settle } = holdSelect(directory)
     renderSelect({ directory, select })
@@ -518,7 +522,40 @@ describe('ModelSelect model choice', () => {
     expect(spinners()).toHaveLength(0)
   })
 
-  it('closes at once when the model in use is chosen', async () => {
+  it('keeps the panel open on the new model after a pointer choice', async () => {
+    const directory = createSnapshotStore(state({ groups: twoModels() }))
+    const { select, settle } = holdSelect(directory)
+    renderSelect({ directory, select })
+    fireEvent.click(trigger())
+    const pro = screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Pro' })
+    fireEvent.click(pro, { detail: 1 })
+    expect(pro.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    await settle()
+    expect(screen.getByRole('dialog')).not.toBeNull()
+    expect(pro.getAttribute('aria-checked')).toBe('true')
+    // The row that made the choice takes the keyboard back once it is enabled again.
+    expect(document.activeElement).toBe(pro)
+  })
+
+  it('leaves the keyboard in the search field after a pointer choice', async () => {
+    const directory = createSnapshotStore(state({ groups: modelGroups(5) }))
+    const { select, settle } = holdSelect(directory)
+    renderSelect({ directory, select })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Model 2' }), { detail: 1 })
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+  })
+
+  it('stays open when the pointer chooses the model in use', () => {
+    const { select } = renderSelect({ directory: createSnapshotStore(state({ groups: twoModels() })) })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }), { detail: 1 })
+    expect(screen.getByRole('dialog')).not.toBeNull()
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('closes at once when the keyboard chooses the model in use', async () => {
     const { select } = renderSelect({ directory: createSnapshotStore(state({ groups: twoModels() })) })
     fireEvent.click(trigger())
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }))

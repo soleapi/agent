@@ -11,7 +11,7 @@ import { WebError, type WebSearchProvider, type WebSearchRequest } from '@deepse
 import { LlmAdapter, LlmError, resolveImageAttachmentAccess, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type PreparedAdapterCall, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter, type PiAiModelProfile, type PiAiProviderProfile, type PiAiReasoningEfforts } from '@deepseek-ai/dsh-llm-pi-ai'
 import { authContextFrom, credentialStoreFrom } from '@deepseek-ai/dsh-llm-pi-ai/auth'
-import { catalogReasoningEfforts, resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/config'
+import { catalogAnthropicThinking, catalogReasoningEfforts, resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/config'
 import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import { chooseSearchModel, parseSearchResponse, searchRequest, type SearchTarget } from './web-search.ts'
@@ -23,7 +23,7 @@ export const inject = ['credentials', 'deepseekAccount', 'llm']
 
 /** Deployment choices for the SoleAPI data plane. */
 export interface Config {
-  /** SoleAPI origin that issued the stored credential. */
+  /** SoleAPI origin that issued the stored credential; the account's endpoint choice decides where requests go. */
   origin: string
   /** Interval between successful catalog reloads. */
   catalogRefreshMs?: number
@@ -140,13 +140,38 @@ const offWire = {
 // catalog's own levels apply; a model it does not list gets levels every protocol accepts, and no "off" that would send
 // a value the model may reject. pi-ai refuses levels offering nothing beyond "off", so such a list counts as unconfigured.
 function reasoningEfforts(model: Model): PiAiReasoningEfforts {
+  const unusable = unusableLevels(model)
   const known = catalogReasoningEfforts(vendor[model.protocol], model.id)
-  const levels = model.reasoningLevels.filter(isGatewayLevel).map(word => thinkingLevel[word])
-  if (!levels.some(level => level !== 'off')) return known ?? { low: 'low', medium: 'medium', high: 'high' }
+  const levels = model.reasoningLevels.filter(isGatewayLevel).map(word => thinkingLevel[word]).filter(level => !unusable.includes(level))
+  if (!levels.some(level => level !== 'off')) {
+    return known === undefined
+      ? { low: 'low', medium: 'medium', high: 'high' }
+      : Object.fromEntries(Object.entries(known).filter(([level]) => !unusable.includes(level)))
+  }
   return Object.fromEntries(levels.map((level) => {
     const wire = known?.[level]
     return [level, wire !== undefined ? wire : level === 'off' ? offWire[model.protocol] : level]
   }))
+}
+
+/**
+ * Whether a Claude model takes an effort level rather than a token budget, which cannot tell `xhigh` or `max` from
+ * `high`. Claude takes levels from version 4.6 on; the version decides for models newer than the installed catalog.
+ */
+function takesEffortLevel(id: string): boolean {
+  const known = catalogAnthropicThinking(id)
+  if (known !== undefined) return known.forceAdaptiveThinking
+  const [, major, minor] = /^claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id) ?? []
+  return Number(major) > 4 || Number(major) === 4 && Number(minor) >= 6
+}
+
+/**
+ * Levels a Messages model cannot tell apart from another one: effort names start at `low`, and a token budget is the
+ * same for `xhigh` and `max` as for `high`.
+ */
+function unusableLevels(model: Model): readonly string[] {
+  if (model.protocol !== 'messages') return []
+  return takesEffortLevel(model.id) ? ['minimal'] : ['xhigh', 'max']
 }
 
 /** The group a model's requests are pinned to, while the catalog still lists it for the model. */
@@ -171,11 +196,16 @@ function describe(model: Model): PiAiModelProfile {
     ...(model.maxOutputTokens === null ? {} : { maxTokens: model.maxOutputTokens }),
     input: model.capabilities.image === true ? ['text', 'image'] : ['text'],
     reasoningEfforts: model.capabilities.reasoning === true ? reasoningEfforts(model) : false,
+    ...(model.protocol === 'messages' && takesEffortLevel(model.id)
+      ? { compat: { forceAdaptiveThinking: true, supportsTemperature: catalogAnthropicThinking(model.id)?.supportsTemperature ?? false } }
+      : {}),
   }
 }
 
 /** A catalog generation binds model metadata to the SDK's protocol dispatch. */
 interface Snapshot {
+  /** Endpoint the catalog came from and `transport` sends to; a later switch starts a new generation. */
+  readonly endpoint: string
   readonly models: ReadonlyMap<string, Model>
   readonly defaultModel: string | null
   readonly transport: PiAiAdapter
@@ -217,7 +247,8 @@ class SoleapiAdapter extends LlmAdapter {
     this.lifetime.abort()
   }
 
-  credentialsChanged(): void {
+  /** Drop the catalog after the account or its endpoint changed, and read it again. */
+  catalogChanged(): void {
     this.generation++
     this.snapshot = undefined
     this.pending = undefined
@@ -231,22 +262,23 @@ class SoleapiAdapter extends LlmAdapter {
     return { id: provider, name: 'SoleAPI' }
   }
 
-  private async credential() {
-    return this.ctx.deepseekAccount.resolveRequestCredential(this.origin)
+  private async credential(endpoint = this.origin) {
+    return this.ctx.deepseekAccount.resolveRequestCredential(endpoint)
   }
 
-  private async streamTransport(model: string) {
-    const { fetch: fetchGateway, revoked } = await this.gateway(model)
+  private async streamTransport(endpoint: string, model: string) {
+    const { fetch: fetchGateway, revoked } = await this.gateway(endpoint, model)
     // The SDK expects nonempty key input even when the gateway transport owns the Authorization header.
     return { apiKey: 'soleapi-agent', fetch: fetchGateway, revoked }
   }
 
   /**
-   * A fetch bound to the signed-in credential that only reaches this site and invalidates a rejected grant.
+   * A fetch bound to the signed-in credential that only reaches one endpoint and invalidates a rejected grant.
+   * @param endpoint - origin the requests are sent to.
    * @param model - the catalog model the requests run, whose pinned group they are sent to.
    */
-  private async gateway(model?: string): Promise<{ fetch: typeof fetch; revoked: AbortSignal }> {
-    const credential = await this.credential()
+  private async gateway(endpoint: string, model: string): Promise<{ fetch: typeof fetch; revoked: AbortSignal }> {
+    const credential = await this.credential(endpoint)
     const authorization = credential?.headers.authorization
     if (credential === undefined || authorization === undefined || !authorization.startsWith('Bearer sole_oat_')) {
       throw new LlmError('Sign in to SoleAPI to run a model', 'ACCOUNT_SIGN_IN_REQUIRED')
@@ -254,7 +286,7 @@ class SoleapiAdapter extends LlmAdapter {
     const fetchGateway: typeof fetch = async (input, options) => {
       const request = input instanceof Request ? input : undefined
       const url = new URL(input instanceof Request ? input.url : input)
-      if (url.origin !== this.origin || url.username || url.password) {
+      if (url.origin !== endpoint || url.username || url.password) {
         throw new LlmError('SoleAPI transport rejected the request destination', 'INVALID_CONFIG')
       }
       const headers = new Headers(options?.headers ?? request?.headers)
@@ -301,13 +333,13 @@ class SoleapiAdapter extends LlmAdapter {
     })
     let fetchGateway: typeof fetch
     try {
-      fetchGateway = (await this.gateway(target.model)).fetch
+      fetchGateway = (await this.gateway(current.endpoint, target.model)).fetch
     } catch (error) {
       throw new WebError('Sign in to SoleAPI to search the web', 'WEB_PROVIDER_UNAVAILABLE', { cause: error })
     }
     let response: Response
     try {
-      response = await fetchGateway(new URL(http.path, this.origin), {
+      response = await fetchGateway(new URL(http.path, current.endpoint), {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...http.headers },
         body: JSON.stringify(http.body),
@@ -348,11 +380,12 @@ class SoleapiAdapter extends LlmAdapter {
 
   private async fetchCatalog(): Promise<Snapshot | undefined> {
     const generation = this.generation
-    const credential = await this.credential()
+    const endpoint = await this.ctx.deepseekAccount.endpointFor(this.origin)
+    const credential = await this.credential(endpoint)
     if (credential === undefined || credential.revoked.aborted) return undefined
     const previous = this.snapshot
     const signal = AbortSignal.any([credential.revoked, this.lifetime.signal, AbortSignal.timeout(this.config.requestTimeoutMs)])
-    const response = await fetch(new URL('/v1/agent/models', this.origin), {
+    const response = await fetch(new URL('/v1/agent/models', endpoint), {
       headers: { ...credential.headers, ...this.groupHeader, 'user-agent': 'soleapi-agent' },
       redirect: 'error', signal,
     })
@@ -369,7 +402,7 @@ class SoleapiAdapter extends LlmAdapter {
     for (const model of models.values()) {
       const route = routes[model.protocol] ??= {
         api: api[model.protocol],
-        baseURL: this.origin + (model.protocol === 'messages' ? '' : model.protocol === 'gemini' ? '/v1beta' : '/v1'),
+        baseURL: endpoint + (model.protocol === 'messages' ? '' : model.protocol === 'gemini' ? '/v1beta' : '/v1'),
         models: [],
       }
       route.models?.push(describe(model))
@@ -378,7 +411,7 @@ class SoleapiAdapter extends LlmAdapter {
     const transport = new PiAiAdapter({
       profiles: () => profiles,
       resolveApiKey: () => Promise.resolve(undefined),
-      streamTransport: ({ model }) => this.streamTransport(model),
+      streamTransport: ({ model }) => this.streamTransport(endpoint, model),
       auth: { credentials: credentialStoreFrom(this.ctx), authContext: authContextFrom(this.ctx) },
       resolveAttachments: () => this.ctx.get('attachments'),
       resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
@@ -386,7 +419,7 @@ class SoleapiAdapter extends LlmAdapter {
       ),
     })
     const snapshot = {
-      models, defaultModel: parsed.data.defaultModel, transport,
+      endpoint, models, defaultModel: parsed.data.defaultModel, transport,
       expires: Date.now() + this.config.catalogRefreshMs, revoked: credential.revoked,
     }
     this.snapshot = snapshot
@@ -532,8 +565,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   })
   ctx.on('credentials/record-updated', (key) => {
-    if (key === record) adapter.credentialsChanged()
+    if (key === record) adapter.catalogChanged()
   })
+  ctx.on('deepseek-account/endpoint-updated', () => { adapter.catalogChanged() })
   // A pin edited in the settings document renames the model and changes its route.
   ctx.on('loader/volatile-update', (paths) => {
     if (paths.some(path => path[0] === 'modelGroups')) ctx.emit('llm/models-updated', provider)

@@ -48,7 +48,7 @@ export const GALLERY_FILE_PATH = '/api/image-generation/file'
 
 /** Deployment settings of the image tools and gallery, after schema defaults have been applied. */
 export interface ResolvedConfig {
-  /** SoleAPI origin the gateway requests and the public model catalog are sent to. */
+  /** SoleAPI origin serving the public model catalog; gateway requests go to the endpoint the account selected for it. */
   origin: string
   /** Absolute gallery directory. */
   root: string
@@ -422,7 +422,7 @@ export default class ImageGeneration extends TypertRemoteService {
   /** Gateway transport: the signed-in credential, the request deadline, and invalidation of a rejected grant. */
   private gateway(): GatewayFetch {
     return async (path, init, signal) => {
-      const url = new URL(path, this.origin)
+      const url = new URL(path, await this.ctx.deepseekAccount.endpointFor(this.origin))
       const credential = await this.ctx.deepseekAccount.resolveRequestCredential(url.href)
       if (credential === undefined || credential.revoked.aborted) throw signInRequired()
       const response = await fetch(url, {

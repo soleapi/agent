@@ -883,7 +883,7 @@ export function ArtifactView(
         <div className={css.linkAsk} role="alertdialog" aria-label={t('askTitle')}>
           <span className={css.askText}>{t('askBody', { prompt: ask.prompt })}</span>
           <Button size="sm" variant="primary" onClick={allowAsk}>{t('askAllow')}</Button>
-          <Button size="sm" variant="toolbar" onClick={allowAsksAlways}>{t('askAlways')}</Button>
+          <Button size="sm" variant="outline" onClick={allowAsksAlways}>{t('askAlways')}</Button>
           <Button size="sm" variant="ghost" onClick={denyAsk}>{t('askDeny')}</Button>
         </div>
       )}

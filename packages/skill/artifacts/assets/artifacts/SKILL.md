@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Make a web page, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document that the user views beside the conversation, keeps in a versioned local library, and asks you to revise. Load first to enable the artifact_* tools whenever the user asks for something to look at or use rather than text in the reply, before asking the user anything about its design.
+description: 'Make a web page, website, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document on the canvas (画布) beside the conversation, kept in a versioned local library (Artifacts) for the user to view and revise. The artifact_* tools stay hidden until this skill loads: load it first whenever the user mentions the canvas, 画布, or Artifacts, or asks for something to look at or use rather than text in the reply, before asking the user anything about its design.'
 ---
 
 # Artifacts

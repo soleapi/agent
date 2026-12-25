@@ -19,7 +19,7 @@ body{margin:0;min-height:100dvh}
 .card[hidden],.pending[hidden]{display:none}
 body[data-qr-pending]{background:light-dark(#fff,#171717)}
 .pending{display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
-.wordmark{font-size:16px;line-height:24px;font-weight:500;letter-spacing:.08em;color:light-dark(#0f1115,#f9fafb)}
+.wordmark{font-size:16px;line-height:24px;font-weight:500;color:light-dark(#0f1115,#f9fafb)}
 .pending-status{font-size:12px;line-height:18px;color:light-dark(#81858c,#adb2b8)}
 .spinner{box-sizing:border-box;width:24px;height:24px;border:2px solid light-dark(rgb(0 0 0 / 10%),rgb(255 255 255 / 12%));border-top-color:light-dark(#0f1115,#f9fafb);border-radius:50%;corner-shape:round;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}

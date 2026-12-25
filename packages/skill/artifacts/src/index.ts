@@ -18,6 +18,7 @@ import { BUNDLED_SKILL_RANK, type SkillCandidate, type SkillDefinition, type Ski
 import { defineTool, ToolContextUnavailableError, type ToolExecution } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { applyEdits, checkPath } from './edit.ts'
 import { PageAsk } from './ask.ts'
@@ -86,9 +87,14 @@ const MAX_PROBLEMS = 50
 const MAX_PROBLEM_TEXT = 1000
 const SKILL_URL = new URL('../assets/artifacts/SKILL.md', import.meta.url)
 const SKILL_BASE = { kind: 'directory', path: fileURLToPath(new URL('../assets/artifacts/', import.meta.url)) } as const
+/** System prompt text that routes page requests to the skill; the catalog entry alone is often passed over for plain files. */
+const GUIDANCE = 'When the user asks for something new to look at or use, such as a website, web page, app, tool, game, dashboard, UI design, or diagram, '
+  + 'or mentions the canvas (画布) or Artifacts, call `skill` with the name `artifacts` before any other tool, then build it with the artifact_* tools, '
+  + 'which appear once that skill loads. Do this even when the working directory is empty or holds files from an earlier, similar request. '
+  + 'Write files in the working directory instead only when the user asks for files or a project there, or asks to change a project that is already there.'
 const SKILL: SkillCandidate = {
   name: SKILL_NAME,
-  description: 'Make a web page, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document that the user views beside the conversation, keeps in a versioned local library, and asks you to revise. Load first to enable the artifact_* tools whenever the user asks for something to look at or use rather than text in the reply.',
+  description: 'Make a web page, website, interactive tool, dashboard, UI mock-up, SVG graphic, or Markdown document on the canvas (画布) beside the conversation, kept in a versioned local library (Artifacts) for the user to view and revise. The artifact_* tools stay hidden until this skill loads: load it first whenever the user mentions the canvas, 画布, or Artifacts, or asks for something to look at or use rather than text in the reply, before asking the user anything about its design.',
   invocation: { modelInvocable: true, userInvocable: true },
   provider: SKILL_NAME,
   source: 'bundled',
@@ -212,7 +218,7 @@ export type ArtifactPublishResult = {
 
 /** Artifact tools, the store, and the `artifacts` Remote namespace. */
 export default class Artifacts extends TypertRemoteService {
-  static inject = ['tools', 'agents', 'skills', 'workingDirectory', 'llm']
+  static inject = ['tools', 'agents', 'skills', 'systemPrompt', 'workingDirectory', 'llm']
   static Config: z<Config, ResolvedConfig> = z.object({
     root: z.string().required(),
     activationSkills: z.array(z.string().pattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).min(1).default([SKILL_NAME]),
@@ -258,6 +264,12 @@ export default class Artifacts extends TypertRemoteService {
       maxOutputTokens: config.askMaxOutputTokens, perMinute: config.askPerMinute,
     }, async (record) => { await this.store.appendAsk(record.artifact, record) })
     ctx.skills.registerProvider(() => skillProvider)
+    ctx.systemPrompt.section({
+      name: 'artifacts',
+      order: ctx.systemPrompt.getSectionOrder('TOOL_ARTIFACTS'),
+      // An Agent without the skill tool cannot follow the instruction.
+      text: ({ scope }) => ctx.tools.get('skill', scope) === undefined ? '' : GUIDANCE,
+    })
     this.registerTools(ctx)
   }
 

@@ -15,6 +15,9 @@
       "path": "../../../vendor/cordis"
     },
     {
+      "path": "../../../vendor/loader"
+    },
+    {
       "path": "../../util/brand"
     },
     {
@@ -28,6 +31,9 @@
     },
     {
       "path": "../../host/webserver"
+    },
+    {
+      "path": "../../storage/storage-domain"
     },
     {
       "path": "../../typert/protocol"

@@ -45,14 +45,14 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-async function harness(script: StreamChunk[][], config: Partial<Config> = {}) {
+async function harness(script: StreamChunk[][], config: Partial<Config> = {}, skillTool = true) {
   const ctx = new Context()
   const root = await mkdtemp(join(tmpdir(), 'artifacts-plugin-'))
   onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true, tools: { mode: 'native' } })
   const loop = await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(SkillRegistry)
-  await ctx.plugin(ToolSkill)
+  if (skillTool) await ctx.plugin(ToolSkill)
   const plugin = ctx.plugin(Artifacts, { root: join(root, 'artifacts'), maxFileBytes: 4096, ...config })
   await plugin
   const adapter = new ScriptedAdapter(script)
@@ -121,6 +121,14 @@ describe('artifacts plugin', () => {
       { id, version: 1, title: 'Todo', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 77 }], turn: 1 },
       { id, version: 2, title: 'Tasks', boards: [{ id: 'main', name: 'Todo', kind: 'html' }], files: [{ path: 'app.js', bytes: 9 }, { path: 'index.html', bytes: 78 }], note: 'Rename', changedFiles: 2, turn: 2 },
     ])
+  })
+
+  it.each([[true, 1], [false, 0]])('tells an Agent to load the skill for page requests only while it has the skill tool (%s)', async (skillTool, sections) => {
+    const { agent, adapter } = await harness([done], {}, skillTool)
+    await turn(agent)
+    const system = adapter.requests[0]?.messages.flatMap(message => message.role === 'system'
+      ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : []) ?? []
+    expect(system.filter(text => text.includes('call `skill` with the name `artifacts` before any other tool'))).toHaveLength(sections)
   })
 
   it('records the turn of each Agent version and the boards an edit adds, and no turn for a call outside one', async () => {

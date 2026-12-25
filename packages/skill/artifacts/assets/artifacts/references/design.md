@@ -43,8 +43,9 @@ It takes 35 to 55% of the first screen, fills its box, and never pushes the esse
 
 ## Colour
 
-- If the subject has colours of its own (plants, food, sea, a place, a sport, a craft, a brand the user named), they lead, pushed to a clear and particular shade. If not, use a card at the end.
+- If the subject has colours of its own (plants, food, sea, a place, a sport, a craft, a brand the user named), they lead, pushed to a clear and particular shade. If not, choose a palette yourself, as described under "When the subject has no look of its own".
 - Commit. Pale grey or off-white grounds with one timid blue are the machine default; choose pure white with a strong colour, a deep tone, or a real colour as the ground.
+- Green is for subjects that are green themselves, such as plants, farming, or a pitch, or for a user who asks for it. It is not a neutral choice for software, tools, or games.
 - One colour dominates, one supports, one sharp accent marks what matters; neutrals lean toward the dominant hue. Use colour in large flat fields that reach the screen's edges: a full-width band behind the title or the picture, a solid column, a coloured footer. Carry it through the lower sections so the page is one piece.
 - Text is plainly dark on light or light on dark, small labels included; nothing sits on a pattern, image, or glass.
 - Support light and dark with `light-dark()` and an explicit `body` background; the dark theme is the same idea at night, not an inverted page. The page follows the user's appearance, which can change while it is open; charts and canvases take their colours from `data-theme` on `<html>` and redraw when it changes. A page that is one visual world (a night scene, an arcade screen, a party poster) may keep one palette in both themes and set its `color-scheme`.
@@ -53,7 +54,7 @@ It takes 35 to 55% of the first screen, fills its box, and never pushes the esse
 
 Pages are offline, but the bundled "Inter", "Inter Tight", "Archivo" (weight and width), "Libre Franklin", and "JetBrains Mono" load by name alone; never add a `<link>`, `@import`, or font URL. They are Latin only, so every stack continues with the system faces: `"Archivo", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`.
 
-- Display at weight 800 or 900, text at 400 to 500, in a card's families below or the bundled ones nearest the subject's own lettering. Chinese and Japanese system faces stop near 600, so their titles get size and colour instead of more weight.
+- Display at weight 800 or 900, text at 400 to 500, in the bundled family nearest the subject's own lettering. Chinese and Japanese system faces stop near 600, so their titles get size and colour instead of more weight.
 - Condensed (`"Archivo"` at `font-stretch: 75%`) or serif display only when the subject's own lettering is like that (a race programme, a book, a menu).
 - Mono only for code and columns of figures: `"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
 
@@ -124,11 +125,12 @@ body{background:var(--bg);color:var(--ink);font:16px/1.55 "Inter",system-ui,-app
 
 ## When the subject has no look of its own
 
-Software, business, money, data, and office work bring no colours or lettering of their own, and left alone they all come out white with one accent. For those, use the first card that can carry the content: its ground, its colour fields, its type, and the spirit of its layout. Each family is followed by the system stack from Type.
+Software, business, money, data, and office work bring no colours or lettering of their own. There is no house palette for them: the choice is yours, made fresh for each page.
 
-- **Signal:** white ground, black ink, signal red `#e3001b`, one warm grey; night `#101010`. Display `"Archivo"` at weight 800 to 900 and `font-stretch` 112% to 125%, text `"Inter"`; huge figures hanging in a wide left column, a thick black rule across the top of each section.
-- **Field green:** a deep green band `#0d3b2e` behind the title and picture, mint `#a7f3c9` for the lead marks, white text on the band, white ground below with green ink; night keeps the band and darkens the ground to `#0a1612`. Display `"Inter Tight"` 800, text `"Inter"`.
-- **Sky and orange:** pale sky ground `#dcebff`, ink `#0b1b33`, orange `#ff5a1f` for the one thing that matters, white panels; night `#0b1424`. `"Libre Franklin"` for display at 800 and for text; large rounded colour blocks, figures in ink at display size.
+- Start from the people and the moment: who uses this, where, for how long, and what they must notice first. A wall screen in a control room, a desk tool used all day, and a report read once call for different grounds, density, and type.
+- Think of three directions that differ in ground, main hue, and type, not three tints of one. Drop the one you would give any similar page, then take the one that fits these readers best.
+- A new artifact does not take its look from the user's earlier ones unless they ask for a match or a series.
+- When the user turns a look down, change the ground, the main hue, the type, and the layout together, not only the accent.
 
 ## Write in parts
 

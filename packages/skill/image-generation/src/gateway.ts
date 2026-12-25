@@ -62,7 +62,7 @@ export interface ImageResult {
 }
 
 /**
- * Send one gateway request: `path` below the SoleAPI origin, with the signed-in credential.
+ * Send one gateway request: `path` below the selected SoleAPI endpoint, with the signed-in credential.
  * @returns the gateway response, whatever its status.
  */
 export type GatewayFetch = (path: string, init: { readonly method: 'POST'; readonly body: string | FormData }, signal: AbortSignal) => Promise<Response>
