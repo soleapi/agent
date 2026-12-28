@@ -8,7 +8,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { UiSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SidebarRightOpenTab } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -204,7 +203,7 @@ export function registerArtifactsUi(ctx: Context, config: SyncedConfig<Artifacts
   ctx.effect(() => followArrivals({
     mounted: ctx.sidebarRight.mounted,
     // Optional: without the Session status table, no turn is known to be unseen.
-    status: () => ctx.get('uiSession:sessionStatus') as UiSessionStatus | undefined,
+    status: () => ctx.get('uiSession:sessionStatus'),
     library: library.state,
     versions: data.versions,
     watched: callId => builds.call(callId) !== undefined,

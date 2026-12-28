@@ -414,7 +414,7 @@
   white-space: nowrap;
 }
 
-.overviewByline > * + *::before {
+.overviewByline > span:not(:first-child)::before {
   content: '·';
   margin-right: 6px;
 }
@@ -497,7 +497,7 @@
   gap: 0 8px;
 }
 
-.metaFacts > * + *::before {
+.metaFacts > span:not(:first-child)::before {
   content: '·';
   margin-right: 8px;
   color: var(--dsw-alias-label-dimmed);
@@ -723,7 +723,7 @@
   gap: 0 6px;
 }
 
-.keywords > * + *::before {
+.keywords > span:not(:first-child)::before {
   content: '·';
   margin-right: 6px;
   color: var(--dsw-alias-label-dimmed);

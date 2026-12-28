@@ -23,8 +23,13 @@ def show(rev: str, path: str) -> dict | None:
     return json.loads(r.stdout) if r.returncode == 0 else None
 
 
-def vkey(spec: str) -> tuple[int, ...]:
-    return tuple(int(n) for n in re.findall(r"\d+", spec)) or (-1,)
+def vkey(spec: str) -> tuple:
+    """Semver order of the first version in a spec; a prerelease sorts before its release (7.1.0-beta < 7.1.0)."""
+    m = re.search(r"(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?", spec)
+    if m is None:
+        return ((-1,), False, ())
+    pre = m.group(2)
+    return (tuple(int(n) for n in m.group(1).split(".")), pre is None, tuple(int(n) for n in re.findall(r"\d+", pre or "")))
 
 
 def main() -> None:

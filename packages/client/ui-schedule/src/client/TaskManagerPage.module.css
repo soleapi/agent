@@ -336,7 +336,7 @@
   display: none;
 }
 
-.listRows > li + li {
+.listRows > li:not(:first-child) {
   border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
@@ -876,7 +876,7 @@
   margin: 0;
 }
 
-.retentionRule p + p {
+.retentionRule p:not(:first-child) {
   margin-top: 6px;
 }
 

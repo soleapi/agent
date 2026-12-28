@@ -7,7 +7,7 @@ import type {
 } from '@deepseek-ai/dsh-artifacts/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
-import { vi } from 'vitest'
+import { type Mock, vi } from 'vitest'
 import { createBoardViews } from '../src/client/board-views.ts'
 import type { ArtifactData } from '../src/client/data.ts'
 import type { FrameHandlers, FrameInspection } from '../src/client/frame/bridge.ts'
@@ -93,7 +93,19 @@ export function snapshot(
   }
 }
 
-export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: ArtifactComment[] = []) {
+/** Fake Artifact data and the spies on its frame hub that specs inspect. */
+export interface FakeData {
+  data: ArtifactData
+  handlers: FrameHandlers[]
+  connect: Mock<(...args: Parameters<ArtifactData['hub']['connect']>) => unknown>
+  openLink: Mock
+  inspect: Mock<() => Promise<FrameInspection | undefined>>
+  disconnect: Mock
+  theme: Mock
+  viewport: Mock
+}
+
+export function fakeData(versions: Record<number, ArtifactSnapshot>, comments: ArtifactComment[] = []): FakeData {
   const handlers: FrameHandlers[] = []
   const inspect = vi.fn(async (): Promise<FrameInspection | undefined> => ({ selector: 'body > h1', snippet: 'Todo', scrollX: 0, scrollY: 10 }))
   const disconnect = vi.fn()

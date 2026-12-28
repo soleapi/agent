@@ -2015,7 +2015,7 @@ describe('Mock detail metrics shared with the task list', () => {
     expect(card).toMatch(/border-radius:\s*var\(--dsw-radius-lg\);/)
     expect(card).toMatch(/background:\s*var\(--dsw-alias-bg-layer-1\);/)
     expect(card).toMatch(/box-shadow:\s*var\(--dsw-shadow-sm\);/)
-    expect(stylesheet).toMatch(/\.listRows > li \+ li\s*\{[^}]*border-top:\s*0\.5px solid var\(--dsw-alias-border-l2\);/)
+    expect(stylesheet).toMatch(/\.listRows > li:not\(:first-child\)\s*\{[^}]*border-top:\s*0\.5px solid var\(--dsw-alias-border-l2\);/)
     const row = rule('row')
     expect(row).toMatch(/gap:\s*14px;/)
     expect(row).toMatch(/width:\s*100%;/)

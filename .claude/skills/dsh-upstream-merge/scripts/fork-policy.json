@@ -100,7 +100,8 @@
     "scripts/review-workbench",
     "apps/desktop/config/publishing",
     "scripts/scan-long-comments.ts",
-    "scripts/scan-long-comments.spec.ts"
+    "scripts/scan-long-comments.spec.ts",
+    "apps/desktop/tests/packaged-chat"
   ],
   "removed_file_globs": [
     "README.md",
